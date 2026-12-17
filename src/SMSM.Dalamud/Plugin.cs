@@ -65,6 +65,7 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "打开 SMSM 原生 Shader 控制面板（支持 /smsm toggle 与 /smsm rescan）。",
         });
 
+        _pluginInterface.UiBuilder.DisableGposeUiHide = true;
         _pluginInterface.UiBuilder.Draw += DrawUi;
         _pluginInterface.UiBuilder.OpenConfigUi += OpenMainUi;
         _pluginInterface.UiBuilder.OpenMainUi += OpenMainUi;
