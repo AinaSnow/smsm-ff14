@@ -79,7 +79,7 @@ float4 main(float4 position : SV_POSITION0,
 
         float blades = d2Shape.y;
         float rotation = d2Shape.z;
-        float radiusScale = clamp(d2Shape.w, 0.4, 3.0);
+        float radiusScale = clamp(d2Shape.w, 0.5, 1.35);
         float highlightK = max(d2Optics.x, 0.0);
         float catsEye = saturate(d2Optics.y);
         float rimBubble = saturate(d2Optics.z);
@@ -156,9 +156,8 @@ float4 main(float4 position : SV_POSITION0,
 
             float cocW = SmoothRingWeight(s.w, rNorm) * catsEyeMask;
 
-            // Dramatic soap-bubble rim: hollow out the interior and light up the outer ring.
-            float rimW = lerp(1.0, 0.22, rimBubble * (1.0 - rNorm))
-                       + rimBubble * 6.0 * smoothstep(0.68, 0.96, rNorm);
+            // Gentle rim emphasis capped to prevent discrete-tap ghosting around silhouettes.
+            float rimW = 1.0 + rimBubble * 1.2 * smoothstep(0.68, 0.96, rNorm);
 
             float cw = cocW * rimW * HighlightWeight(rgb, highlightK);
             colourSum += rgb * cw;

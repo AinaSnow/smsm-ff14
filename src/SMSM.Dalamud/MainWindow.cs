@@ -205,7 +205,7 @@ public sealed class MainWindow : Window
             }
 
             var radius = config.BokehRadiusScale;
-            if (ImGui.SliderFloat("散景光斑大小", ref radius, 0.50f, 3.00f, "%.2fx"))
+            if (ImGui.SliderFloat("散景光斑大小", ref radius, 0.50f, 1.35f, "%.2fx"))
             {
                 config.BokehRadiusScale = radius;
                 changed = true;
