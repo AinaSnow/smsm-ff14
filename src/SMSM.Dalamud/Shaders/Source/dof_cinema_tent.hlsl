@@ -62,5 +62,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     float3 finalRgb = weightSum > 1e-5 ? sqrt(max(accumLin / weightSum, 0.0)) : center.rgb;
-    OutDof[tid.xy] = float4(finalRgb, 1.0);
+    // Alpha = inFocusMask (1 = sharp in-focus, 0 = blurred bokeh) so ToneMapping keeps sharpening ONLY on sharp subjects.
+    float inFocusMask = saturate(1.0 - (centerCoc - 1.2) * 0.5);
+    OutDof[tid.xy] = float4(finalRgb, inFocusMask);
 }

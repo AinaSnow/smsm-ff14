@@ -77,13 +77,6 @@ void main (
   float4 fDest;
 
   color = sInput.T.Sample(sInput.S_s, v1.xy);
-  // Phase 2/3: SMSM Compute Cinema DoF (t122), enabled when IniParams[4].x > 0.5.
-  if (IniParams.Load(int2(4, 0)).x > 0.5)
-  {
-    float4 dofColor = CinemaDofTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
-    if (!any(isnan(dofColor)) && !any(isinf(dofColor)))
-      color = dofColor;
-  }
   // S2c = S2b with a lighter default level added (user found medium a bit heavy).
   // S2b = S2 with highlight protection: sharpening fades out where the brightest of the
   // 13 taps approaches display white, so lamps keep soft glow and no dark rim.
@@ -125,6 +118,14 @@ void main (
     float3 s2High = s2Max + s2Overshoot * s2Range;
     // Back to linear (u = 1 maps to the upper bound), then limit.
     color.rgb = clamp(s2U / max(1 - s2U, 1e-6), s2Low, s2High);
+  }
+  // Phase 2/3: SMSM Compute Cinema DoF (t122) applied AFTER S2c sharpening so blurred background
+  // never inherits sharp-edge outlines from sInput.T, while in-focus characters keep full S2c sharpening.
+  if (IniParams.Load(int2(4, 0)).x > 0.5)
+  {
+    float4 dofColor = CinemaDofTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+    if (!any(isnan(dofColor)) && !any(isinf(dofColor)))
+      color.rgb = lerp(dofColor.rgb, color.rgb, saturate(dofColor.a));
   }
   // Phase 3: Half-res Compute SSGI + Contact SSAO (true linear space, reflectance-modulated).
   // IniParams[3]: x = enable (0/1), y = giBlend (0..3), z = aoBlend (0..1), w = debugMode (0=normal, 1=GI, 2=AO).

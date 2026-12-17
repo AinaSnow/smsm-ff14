@@ -206,9 +206,11 @@ void main(uint3 tid : SV_DispatchThreadID)
 
         float3 sLin = ToLinear(sRaw);
 
-        // Soap-bubble vintage rim emphasis: outer aperture ring glows brighter while center softens.
-        float rimW = lerp(1.0, 0.45, rim * (1.0 - rNorm))
-                   + rim * 2.4 * smoothstep(0.72, 0.96, rNorm);
+        // Soap-bubble vintage rim emphasis: apply primarily to bright highlights so dark background NPCs stay creamy.
+        float sLuma = dot(sLin, float3(0.2126, 0.7152, 0.0722));
+        float rimHighlight = saturate((sLuma - 0.35) * 1.2);
+        float rimW = lerp(1.0, 0.55, rim * rimHighlight * (1.0 - rNorm))
+                   + rim * rimHighlight * 2.4 * smoothstep(0.72, 0.96, rNorm);
 
         float hw = w * rimW * HighlightWeight(sLin, HighlightBoost);
         linAccum += sLin * hw;
