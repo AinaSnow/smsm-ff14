@@ -155,10 +155,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         try
         {
-            // Fast filter: FF14's g_CameraParameter is exactly 944 bytes.
+            // FF14's g_CameraParameter is 944 bytes in shader reflection, padded in the actual D3D11 buffer (e.g. 960/1024).
             D3D11_BUFFER_DESC cbDesc;
             camCb->GetDesc(&cbDesc);
-            if (cbDesc.ByteWidth != 944)
+            if (cbDesc.ByteWidth < 944 || cbDesc.ByteWidth > 4096)
                 return;
 
             context->PSGetShaderResources(0, 1, &depth);
@@ -188,7 +188,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             _capturedDepthSrv = depth;
             _capturedNormalSrv = normal;
             _capturedThisFrame = true;
-            CaptureInfo = $"{dw}x{dh} D={dFmt} N={nFmt}";
+            CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} N={nFmt}";
         }
         finally
         {
@@ -205,6 +205,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
         DXGI_FORMAT.DXGI_FORMAT_R24G8_TYPELESS or
         DXGI_FORMAT.DXGI_FORMAT_R32_TYPELESS or
         DXGI_FORMAT.DXGI_FORMAT_R32G8X24_TYPELESS or
+        DXGI_FORMAT.DXGI_FORMAT_R16_FLOAT or
+        DXGI_FORMAT.DXGI_FORMAT_R16_UNORM or
         DXGI_FORMAT.DXGI_FORMAT_D24_UNORM_S8_UINT or
         DXGI_FORMAT.DXGI_FORMAT_D32_FLOAT;
 

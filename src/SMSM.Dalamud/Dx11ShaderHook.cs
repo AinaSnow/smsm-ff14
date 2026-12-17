@@ -108,7 +108,6 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private Hook<DrawInstancedDelegate>? _drawInstancedHook;
 
     public SsgiPipeline Ssgi { get; }
-    private bool _pendingCaptureGBuffer;
     private bool _pendingRunSsgi;
 
     private readonly object _paramsLock = new();
@@ -363,7 +362,6 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         {
             if (context == _immediateContext)
             {
-                _pendingCaptureGBuffer = false;
                 _pendingRunSsgi = false;
             }
 
@@ -378,9 +376,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                     if (_paramsDirty)
                         FlushIniParamsOnRenderThread(context);
 
-                    if (slot.Spec.EffectGroup == "shadows" && !Ssgi.CapturedThisFrame)
-                        _pendingCaptureGBuffer = true;
-                    else if (slot.Spec.EffectGroup == "tone")
+                    if (slot.Spec.EffectGroup == "tone")
                         _pendingRunSsgi = true;
                 }
 
@@ -393,16 +389,6 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 slot.RecordHit();
                 _psSetShaderHook!.Original(context, slot.ReplacementShader, ppClassInstances, numClassInstances);
                 return;
-            }
-
-            if (!_shuttingDown &&
-                !_bypassAll &&
-                context == _immediateContext &&
-                pPixelShader != null &&
-                !Ssgi.CapturedThisFrame &&
-                _gbufferTriggerPointers.ContainsKey((nint)pPixelShader))
-            {
-                _pendingCaptureGBuffer = true;
             }
 
             _psSetShaderHook!.Original(context, pPixelShader, ppClassInstances, numClassInstances);
@@ -425,11 +411,10 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
             return;
         }
 
-        // Universal G-Buffer capture: checks b1==944 (g_CameraParameter) + t0(Depth) + t3(Normal)
+        // Universal G-Buffer capture: checks b1 (g_CameraParameter) + t0(Depth) + t3(Normal)
         // until captured ONCE per frame, working seamlessly both indoors and outdoors.
         if (!Ssgi.CapturedThisFrame)
         {
-            _pendingCaptureGBuffer = false;
             Ssgi.CaptureGBufferOnRenderThread(context);
         }
     }
