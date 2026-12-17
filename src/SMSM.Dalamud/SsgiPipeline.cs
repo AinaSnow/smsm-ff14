@@ -82,10 +82,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11UnorderedAccessView* _blurUav;
     private ID3D11ShaderResourceView* _blurSrv;
 
-    // Live per-frame G-Buffer & camera references captured from directionallighting.shpk.
+    // Live per-frame G-Buffer & snapshotted camera buffer captured once per frame.
     private ID3D11ShaderResourceView* _capturedDepthSrv;
     private ID3D11ShaderResourceView* _capturedNormalSrv;
-    private ID3D11Buffer* _capturedCameraCb;
+    private ID3D11Buffer* _cameraSnapshotCb;
+    private uint _cameraSnapshotSize;
+    private volatile bool _capturedThisFrame;
 
     private readonly object _settingsLock = new();
     private SsgiComputeSettings _settings;
@@ -93,7 +95,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private long _dispatchCount;
 
     public bool IsReady { get; private set; }
-    public bool HasCapturedGBuffer => _capturedDepthSrv != null && _capturedNormalSrv != null && _capturedCameraCb != null;
+    public bool HasCapturedGBuffer => _capturedDepthSrv != null && _capturedNormalSrv != null && _cameraSnapshotCb != null;
+    public bool CapturedThisFrame => _capturedThisFrame;
     public uint HalfWidth => _halfWidth;
     public uint HalfHeight => _halfHeight;
     public long DispatchCount => Volatile.Read(ref _dispatchCount);
@@ -138,7 +141,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     public void CaptureGBufferOnRenderThread(ID3D11DeviceContext* context)
     {
-        if (!IsReady)
+        if (!IsReady || _capturedThisFrame)
             return;
 
         ID3D11ShaderResourceView* depth = null;
@@ -149,14 +152,38 @@ public sealed unsafe class SsgiPipeline : IDisposable
         context->PSGetShaderResources(3, 1, &normal);
         context->PSGetConstantBuffers(1, 1, &camCb);
 
-        if (depth != null && normal != null && camCb != null)
+        try
         {
+            if (depth == null || normal == null || camCb == null)
+                return;
+
+            // Validate full-screen G-buffer dimensions (skip shadow maps / tiny auxiliary targets).
+            if (!TryGetSrvDimensions(depth, out var dw, out var dh) ||
+                !TryGetSrvDimensions(normal, out var nw, out var nh) ||
+                dw < 640 || dh < 360 || dw != nw || dh != nh)
+            {
+                return;
+            }
+
+            // Snapshot g_CameraParameter via CopyResource so FF14's dynamic ring buffer never corrupts it mid-frame.
+            D3D11_BUFFER_DESC cbDesc;
+            camCb->GetDesc(&cbDesc);
+            if (cbDesc.ByteWidth < 288) // Needs at least camera[0..17] (18 * 16 = 288 bytes)
+                return;
+
+            if (!EnsureCameraSnapshotBuffer(cbDesc.ByteWidth))
+                return;
+
+            context->CopyResource((ID3D11Resource*)_cameraSnapshotCb, (ID3D11Resource*)camCb);
+
             ReleaseCapturedGBuffer();
+            depth->AddRef();
+            normal->AddRef();
             _capturedDepthSrv = depth;
             _capturedNormalSrv = normal;
-            _capturedCameraCb = camCb;
+            _capturedThisFrame = true;
         }
-        else
+        finally
         {
             if (depth != null) depth->Release();
             if (normal != null) normal->Release();
@@ -164,8 +191,39 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
+    private bool EnsureCameraSnapshotBuffer(uint byteWidth)
+    {
+        if (_cameraSnapshotCb != null && _cameraSnapshotSize == byteWidth)
+            return true;
+
+        if (_cameraSnapshotCb != null)
+        {
+            _cameraSnapshotCb->Release();
+            _cameraSnapshotCb = null;
+            _cameraSnapshotSize = 0;
+        }
+
+        var desc = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = byteWidth,
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
+            CPUAccessFlags = 0,
+        };
+        ID3D11Buffer* buf = null;
+        if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
+            return false;
+
+        _cameraSnapshotCb = buf;
+        _cameraSnapshotSize = byteWidth;
+        return true;
+    }
+
     public void ExecuteAndBindOnRenderThread(ID3D11DeviceContext* context)
     {
+        var freshGBuffer = _capturedThisFrame;
+        _capturedThisFrame = false;
+
         if (!IsReady)
         {
             BindFallback(context);
@@ -178,7 +236,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
             cfg = _settings;
         }
 
-        if (!cfg.Enabled || !HasCapturedGBuffer)
+        // Never run on stale G-buffer pointers from an older frame/zone (prevents indoor flicker).
+        if (!cfg.Enabled || !freshGBuffer || !HasCapturedGBuffer)
         {
             BindFallback(context);
             return;
@@ -216,7 +275,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
             // Pass 1: Half-res 3D view-space SSGI + Contact SSAO.
             var sampler = _linearClampSampler;
-            var cbs = stackalloc ID3D11Buffer*[2] { _capturedCameraCb, _ssgiParamsCb };
+            var cbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _ssgiParamsCb };
             var srvs1 = stackalloc ID3D11ShaderResourceView*[3] { hdrSrv, _capturedDepthSrv, _capturedNormalSrv };
             var uav1 = _rawUav;
 
@@ -497,13 +556,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         if (_capturedDepthSrv != null) { _capturedDepthSrv->Release(); _capturedDepthSrv = null; }
         if (_capturedNormalSrv != null) { _capturedNormalSrv->Release(); _capturedNormalSrv = null; }
-        if (_capturedCameraCb != null) { _capturedCameraCb->Release(); _capturedCameraCb = null; }
     }
 
     public void Dispose()
     {
         IsReady = false;
+        _capturedThisFrame = false;
         ReleaseCapturedGBuffer();
+        if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; _cameraSnapshotSize = 0; }
         ReleaseHalfResTargets();
 
         if (_fallbackSrv != null) { _fallbackSrv->Release(); _fallbackSrv = null; }

@@ -125,6 +125,19 @@ public sealed unsafe class ResourceShaderScanner
         if (psCount <= 0)
             return 0;
 
+        // Register deferred lighting packages (including indoor point/spot/ambient lights) as capture-only G-Buffer triggers.
+        if (fileName.Contains("lighting", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("pointlight", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("spotlight", StringComparison.OrdinalIgnoreCase))
+        {
+            for (var i = 0; i < psCount; i++)
+            {
+                var lps = pkg->PixelShaders.Vector[i].Value;
+                if (lps != null && lps->DirectXObject != null)
+                    hook.RegisterGBufferTriggerPointer((nint)lps->DirectXObject);
+            }
+        }
+
         var file = _dataManager.GetFile(fileName);
         if (file == null || file.Data.Length < 32)
             return 0;

@@ -93,6 +93,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 
     private readonly Dictionary<ulong, ShaderRuntimeSlot> _slotsByHash = new();
     private readonly ConcurrentDictionary<nint, ShaderRuntimeSlot> _pointerMap = new();
+    private readonly ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
 
     private ID3D11Device* _device;
     private ID3D11DeviceContext* _immediateContext;
@@ -209,6 +210,12 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
             _log.Information($"[SMSM] Matched shader {slot.Spec.HashHex} ({slot.Spec.DisplayName}) -> 0x{originalDx11Pointer:X} via {source}");
         }
         return true;
+    }
+
+    public void RegisterGBufferTriggerPointer(nint originalDx11Pointer)
+    {
+        if (originalDx11Pointer != 0)
+            _gbufferTriggerPointers.TryAdd(originalDx11Pointer, 1);
     }
 
     public void ResetHitCounters()
@@ -371,7 +378,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                     if (_paramsDirty)
                         FlushIniParamsOnRenderThread(context);
 
-                    if (slot.Spec.EffectGroup == "shadows")
+                    if (slot.Spec.EffectGroup == "shadows" && !Ssgi.CapturedThisFrame)
                         _pendingCaptureGBuffer = true;
                     else if (slot.Spec.EffectGroup == "tone")
                         _pendingRunSsgi = true;
@@ -386,6 +393,16 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 slot.RecordHit();
                 _psSetShaderHook!.Original(context, slot.ReplacementShader, ppClassInstances, numClassInstances);
                 return;
+            }
+
+            if (!_shuttingDown &&
+                !_bypassAll &&
+                context == _immediateContext &&
+                pPixelShader != null &&
+                !Ssgi.CapturedThisFrame &&
+                _gbufferTriggerPointers.ContainsKey((nint)pPixelShader))
+            {
+                _pendingCaptureGBuffer = true;
             }
 
             _psSetShaderHook!.Original(context, pPixelShader, ppClassInstances, numClassInstances);
@@ -534,6 +551,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Ssgi.Dispose();
 
         _pointerMap.Clear();
+        _gbufferTriggerPointers.Clear();
 
         foreach (var slot in _slotsByHash.Values)
         {
