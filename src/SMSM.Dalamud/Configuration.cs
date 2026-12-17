@@ -50,8 +50,32 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>8-tap jittered SMSM sun shafts vs game 4-tap radial blur.</summary>
     public bool RadialSmsmEnabled { get; set; } = true;
 
-    /// <summary>GPose depth-of-field highlight bokeh level (0=Off, 1=Normal, 2=Strong).</summary>
+    /// <summary>GPose depth-of-field highlight bokeh level (0=Off, 1=Normal, 2=Strong) for legacy D1 mode.</summary>
     public BokehLevel BokehLevel { get; set; } = BokehLevel.Strong;
+
+    /// <summary>Enable D2 Cinema Physical Bokeh (36-tap polygonal aperture + cat's eye + rim + CA).</summary>
+    public bool CinemaBokehEnabled { get; set; } = true;
+
+    /// <summary>Aperture blade count: 0=Circle, 5=Pentagon, 6=Hexagon, 8=Octagon.</summary>
+    public int BokehBlades { get; set; } = 6;
+
+    /// <summary>Aperture blade rotation angle in degrees (0..360).</summary>
+    public float BokehRotationDeg { get; set; } = 15f;
+
+    /// <summary>Blur disc radius multiplier (0.5..1.8).</summary>
+    public float BokehRadiusScale { get; set; } = 1.15f;
+
+    /// <summary>Highlight luminance boost factor (0..40).</summary>
+    public float BokehHighlightBoost { get; set; } = 22f;
+
+    /// <summary>Cat's-eye optical vignetting near screen edges (0..1).</summary>
+    public float BokehCatsEye { get; set; } = 0.45f;
+
+    /// <summary>Vintage soap-bubble rim emphasis on bokeh edges (0..1).</summary>
+    public float BokehRimBubble { get; set; } = 0.25f;
+
+    /// <summary>Lateral chromatic aberration on out-of-focus bokeh (0..1).</summary>
+    public float BokehChromaticAberration { get; set; } = 0.20f;
 
     /// <summary>Screen-space directional normal contact shadows under sunlight.</summary>
     public bool NormalShadowEnabled { get; set; } = true;

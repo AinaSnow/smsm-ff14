@@ -11,6 +11,8 @@ public sealed class MainWindow : Window
     private static readonly string[] ToneLabels = ["R10（50% 混合基线）", "A（默认，保色相高光）"];
     private static readonly string[] SharpenLabels = ["关", "轻（默认）", "中", "强"];
     private static readonly string[] BokehLabels = ["关", "普通", "强（默认）"];
+    private static readonly string[] BladeLabels = ["完美圆形 (0)", "五边形复古 (5)", "六边形电影 (6)", "八边形定焦 (8)"];
+    private static readonly int[] BladeValues = [0, 5, 6, 8];
 
     public MainWindow(Plugin plugin)
         : base("SMSM Native Shader (r12-dev)##SMSMMainWindow", ImGuiWindowFlags.AlwaysAutoResize)
@@ -134,6 +136,109 @@ public sealed class MainWindow : Window
         {
             config.ShowCompareLabel = showLabel;
             changed = true;
+        }
+
+        ImGui.Separator();
+
+        // D2 Cinema Physical Bokeh (GPose)
+        if (ImGui.CollapsingHeader("D2 电影级物理景深（GPose 专属）", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            var d2 = config.CinemaBokehEnabled;
+            if (ImGui.Checkbox("启用 D2 物理光圈散景（36-tap 多边形/猫眼/色散）", ref d2))
+            {
+                config.CinemaBokehEnabled = d2;
+                changed = true;
+            }
+
+            ImGui.BeginDisabled(!config.CinemaBokehEnabled);
+
+            if (ImGui.SmallButton("现代大光圈定焦"))
+            {
+                config.BokehBlades = 0;
+                config.BokehRotationDeg = 0f;
+                config.BokehRadiusScale = 1.15f;
+                config.BokehHighlightBoost = 20f;
+                config.BokehCatsEye = 0.35f;
+                config.BokehRimBubble = 0.10f;
+                config.BokehChromaticAberration = 0.08f;
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("六边形电影镜"))
+            {
+                config.BokehBlades = 6;
+                config.BokehRotationDeg = 15f;
+                config.BokehRadiusScale = 1.25f;
+                config.BokehHighlightBoost = 28f;
+                config.BokehCatsEye = 0.55f;
+                config.BokehRimBubble = 0.25f;
+                config.BokehChromaticAberration = 0.25f;
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("复古泡泡散景"))
+            {
+                config.BokehBlades = 0;
+                config.BokehRotationDeg = 0f;
+                config.BokehRadiusScale = 1.30f;
+                config.BokehHighlightBoost = 32f;
+                config.BokehCatsEye = 0.45f;
+                config.BokehRimBubble = 0.90f;
+                config.BokehChromaticAberration = 0.30f;
+                changed = true;
+            }
+
+            var bladeIdx = Array.IndexOf(BladeValues, config.BokehBlades);
+            if (bladeIdx < 0) bladeIdx = 0;
+            if (ImGui.Combo("光圈形状", ref bladeIdx, BladeLabels, BladeLabels.Length))
+            {
+                config.BokehBlades = BladeValues[bladeIdx];
+                changed = true;
+            }
+
+            var rot = config.BokehRotationDeg;
+            if (ImGui.SliderFloat("光圈旋转角 (°)", ref rot, 0f, 90f, "%.0f°"))
+            {
+                config.BokehRotationDeg = rot;
+                changed = true;
+            }
+
+            var radius = config.BokehRadiusScale;
+            if (ImGui.SliderFloat("散景光斑大小", ref radius, 0.50f, 1.80f, "%.2fx"))
+            {
+                config.BokehRadiusScale = radius;
+                changed = true;
+            }
+
+            var boost = config.BokehHighlightBoost;
+            if (ImGui.SliderFloat("高光光斑亮度", ref boost, 0f, 40f, "%.1f"))
+            {
+                config.BokehHighlightBoost = boost;
+                changed = true;
+            }
+
+            var catsEye = config.BokehCatsEye;
+            if (ImGui.SliderFloat("边缘猫眼口径蚀", ref catsEye, 0f, 1f, "%.2f"))
+            {
+                config.BokehCatsEye = catsEye;
+                changed = true;
+            }
+
+            var rim = config.BokehRimBubble;
+            if (ImGui.SliderFloat("泡泡散景亮边", ref rim, 0f, 1f, "%.2f"))
+            {
+                config.BokehRimBubble = rim;
+                changed = true;
+            }
+
+            var ca = config.BokehChromaticAberration;
+            if (ImGui.SliderFloat("焦外光学色散", ref ca, 0f, 1f, "%.2f"))
+            {
+                config.BokehChromaticAberration = ca;
+                changed = true;
+            }
+
+            ImGui.EndDisabled();
         }
 
         ImGui.EndDisabled();

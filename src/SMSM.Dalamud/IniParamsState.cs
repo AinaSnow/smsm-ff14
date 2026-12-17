@@ -10,8 +10,8 @@ namespace SMSM.Dalamud;
 public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
 {
     public Vector4 Row0;
-    public Vector4 Row1;
-    public Vector4 Row2;
+    public Vector4 Row1; // x1=D2Enable, y1=Blades(0/5/6/8), z1=RotationRad, w1=RadiusScale
+    public Vector4 Row2; // x2=HighlightBoost, y2=CatsEye, z2=RimBubble, w2=ChromaticAberration
     public Vector4 Row3;
     public Vector4 Row4;
     public Vector4 Row5; // x5=NormalShadow, y5=NormalShadowDiag
@@ -27,6 +27,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         var sharpen = config.SharpenLevel;
         var radial = config.RadialSmsmEnabled;
         var bokeh = config.BokehLevel;
+        var cinemaBokeh = config.CinemaBokehEnabled;
         var normalShadow = config.NormalShadowEnabled;
 
         if (config.Enabled && config.EnableAutoProfiles)
@@ -44,6 +45,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                     if (config.AutoBoostInGPose)
                     {
                         bokeh = BokehLevel.Strong;
+                        cinemaBokeh = true;
                         normalShadow = true;
                     }
                     break;
@@ -52,6 +54,16 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
 
         return new IniParamsBuffer
         {
+            Row1 = new Vector4(
+                cinemaBokeh ? 1f : 0f,
+                (float)config.BokehBlades,
+                config.BokehRotationDeg * (MathF.PI / 180f),
+                Math.Clamp(config.BokehRadiusScale, 0.4f, 2.0f)),
+            Row2 = new Vector4(
+                Math.Clamp(config.BokehHighlightBoost, 0f, 40f),
+                Math.Clamp(config.BokehCatsEye, 0f, 1f),
+                Math.Clamp(config.BokehRimBubble, 0f, 1f),
+                Math.Clamp(config.BokehChromaticAberration, 0f, 1f)),
             Row5 = new Vector4(
                 normalShadow ? 1f : 0f,
                 config.DiagnosticStripDirectSun ? 1f : 0f,
@@ -82,7 +94,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
 
     public override bool Equals(object? obj) => obj is IniParamsBuffer other && Equals(other);
 
-    public override int GetHashCode() => HashCode.Combine(Row5, Row6, Row7);
+    public override int GetHashCode() => HashCode.Combine(Row1, Row2, Row5, Row6, Row7);
 
     public static bool operator ==(IniParamsBuffer left, IniParamsBuffer right) => left.Equals(right);
     public static bool operator !=(IniParamsBuffer left, IniParamsBuffer right) => !left.Equals(right);
