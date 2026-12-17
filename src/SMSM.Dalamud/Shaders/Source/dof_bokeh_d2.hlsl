@@ -1,9 +1,10 @@
-// SMSM r12 — GPose Cinema Physical Bokeh (D2) for 00f2b6068017c6c6 (DepthOfFieldDiscBlur).
+// SMSM r12 — GPose Cinema Physical Bokeh (D2 v2: Crisp Polygon SDF + True Hollow Soap-Bubble + Strong CA)
+// Target: 00f2b6068017c6c6 (DepthOfFieldDiscBlur).
 // Preserves 100% backward compatibility with r11.1 D1 / vanilla modes when IniParams[1].x < 0.5.
 //
 // IniParams (t120) layout:
 //   Row 1: x = D2 enable (0/1), y = aperture blades (0=circle, 5/6/8=polygon),
-//          z = blade rotation (rad), w = radius scale (0.5..1.8)
+//          z = blade rotation (rad), w = radius scale (0.5..3.0)
 //   Row 2: x = highlight boost (0..40), y = cat's-eye optical vignetting (0..1),
 //          z = soap-bubble rim emphasis (0..1), w = bokeh chromatic aberration (0..1)
 //   Row 6: y = legacy D1 level (0/1/2), z = D0 purple diagnostic (0/1)
@@ -36,12 +37,11 @@ float SmoothRingWeight(float alpha, float rNorm)
     return saturate((rcp(1.000100 - alpha) + rz - rx) * rw);
 }
 
-// 1 for ordinary values; up to 1 + k for bright lights. u = c/(1+c) keeps it HDR scale-tolerant.
 float HighlightWeight(float3 rgb, float k)
 {
     float peak = max(max(rgb.r, rgb.g), rgb.b);
     float u = max(peak, 0.0) / (1.0 + max(peak, 0.0));
-    float h = saturate((u - 0.42) / 0.38);
+    float h = saturate((u - 0.35) / 0.35);
     return 1.0 + k * h * h;
 }
 
@@ -79,7 +79,7 @@ float4 main(float4 position : SV_POSITION0,
 
         float blades = d2Shape.y;
         float rotation = d2Shape.z;
-        float radiusScale = clamp(d2Shape.w, 0.4, 2.0);
+        float radiusScale = clamp(d2Shape.w, 0.4, 3.0);
         float highlightK = max(d2Optics.x, 0.0);
         float catsEye = saturate(d2Optics.y);
         float rimBubble = saturate(d2Optics.z);
@@ -91,19 +91,19 @@ float4 main(float4 position : SV_POSITION0,
         float2 screenPos = (centerUV - 0.5) * 2.0;
         float edgeDist = saturate(length(screenPos));
         float2 radialDir = edgeDist > 1e-4 ? (screenPos / edgeDist) : float2(1.0, 0.0);
-        float catsEyeFactor = catsEye * edgeDist * edgeDist;
+        float catsEyeFactor = catsEye * edgeDist;
 
-        // 36-tap Vogel spiral physical aperture kernel.
-        static const uint SAMPLE_COUNT = 36;
+        static const uint SAMPLE_COUNT = 42;
         float3 colourSum = 0.0;
         float colourWeightSum = 0.001;
         float alphaSum = 0.0;
         float alphaWeightSum = 0.001;
 
-        // Always anchor center sample so in-focus regions remain razor sharp.
+        // Only anchor center strongly when in-focus; let out-of-focus bokeh form crisp flat/hollow discs.
         float4 centerSample = inputTexture.SampleLevel(inputSampler, ClampViewportUV(centerUV), 0.0);
-        float centerW = SmoothRingWeight(centerSample.w, 0.0) * 1.5;
-        float centerCW = centerW * HighlightWeight(centerSample.rgb, highlightK);
+        float inFocusFactor = saturate(1.0 - centerSample.w * 2.5);
+        float centerW = SmoothRingWeight(centerSample.w, 0.0) * lerp(0.15, 1.5, inFocusFactor);
+        float centerCW = centerW * HighlightWeight(centerSample.rgb, highlightK) * lerp(1.0, 0.2, rimBubble * (1.0 - inFocusFactor));
         colourSum += centerSample.rgb * centerCW;
         colourWeightSum += centerCW;
         alphaSum += centerSample.w * centerW;
@@ -115,13 +115,13 @@ float4 main(float4 position : SV_POSITION0,
             float rNorm = sqrt(fi / (float)SAMPLE_COUNT);
             float theta = fi * GOLDEN_ANGLE + rotation;
 
-            // Optional regular-polygon aperture shaping (5/6/8 blades).
+            // Regular polygon aperture shaping (5/6/8 blades).
             float polyScale = 1.0;
             if (blades >= 3.0)
             {
                 float sector = (2.0 * PI) / blades;
                 float halfSector = 0.5 * sector;
-                float localAngle = fmod(theta + 10.0 * PI, sector) - halfSector;
+                float localAngle = fmod(theta + 100.0 * PI, sector) - halfSector;
                 polyScale = cos(halfSector) / max(cos(localAngle), 0.25);
             }
 
@@ -129,26 +129,25 @@ float4 main(float4 position : SV_POSITION0,
             sincos(theta, disk.y, disk.x);
             disk *= (rNorm * polyScale);
 
-            // Cat's-eye optical vignetting: softly clip/compress the aperture along screen radial axis.
+            // Cat's-eye optical vignetting near screen edges.
             float catsEyeMask = 1.0;
             if (catsEyeFactor > 0.001)
             {
                 float radialProj = dot(disk, radialDir);
-                // Shift & squeeze the pupil to form a natural lemon/cat's-eye disc near corners.
-                float vigDist = length(disk - radialDir * (0.45 * catsEyeFactor));
-                catsEyeMask = saturate((1.08 - vigDist) * 6.0);
-                disk -= radialDir * (radialProj * 0.22 * catsEyeFactor);
+                float vigDist = length(disk - radialDir * (0.55 * catsEyeFactor));
+                catsEyeMask = saturate((1.04 - vigDist) * 10.0);
+                disk -= radialDir * (radialProj * 0.28 * catsEyeFactor);
             }
 
             float2 offset = disk * effRadius;
             float2 sampleUV = ClampViewportUV(centerUV + offset);
             float4 s = inputTexture.SampleLevel(inputSampler, sampleUV, 0.0);
 
-            // Optional lateral chromatic aberration on out-of-focus bokeh edges.
+            // Visible optical chromatic aberration on out-of-focus bokeh edges.
             float3 rgb = s.rgb;
-            if (caStrength > 0.005 && s.w > 0.15)
+            if (caStrength > 0.005 && s.w > 0.12)
             {
-                float caAmt = caStrength * 0.12 * rNorm;
+                float caAmt = caStrength * 0.35 * rNorm;
                 float2 uvR = ClampViewportUV(centerUV + offset * (1.0 + caAmt));
                 float2 uvB = ClampViewportUV(centerUV + offset * (1.0 - caAmt));
                 rgb.r = inputTexture.SampleLevel(inputSampler, uvR, 0.0).r;
@@ -157,8 +156,9 @@ float4 main(float4 position : SV_POSITION0,
 
             float cocW = SmoothRingWeight(s.w, rNorm) * catsEyeMask;
 
-            // Optional soap-bubble / vintage lens rim emphasis on outer aperture ring.
-            float rimW = 1.0 + rimBubble * 1.8 * smoothstep(0.62, 0.98, rNorm);
+            // Dramatic soap-bubble rim: hollow out the interior and light up the outer ring.
+            float rimW = lerp(1.0, 0.22, rimBubble * (1.0 - rNorm))
+                       + rimBubble * 6.0 * smoothstep(0.68, 0.96, rNorm);
 
             float cw = cocW * rimW * HighlightWeight(rgb, highlightK);
             colourSum += rgb * cw;
@@ -171,7 +171,6 @@ float4 main(float4 position : SV_POSITION0,
     }
     else if (controls.y > 0.5)
     {
-        // Legacy r11.1 D1 highlight bokeh.
         float k = controls.y > 1.5 ? 16.0 : 6.0;
         float3 colour = 0;
         float colourWeight = 0.001;
@@ -195,7 +194,6 @@ float4 main(float4 position : SV_POSITION0,
     }
     else
     {
-        // Game order: mad(sample, w*y, total) per tap, weight sum starts at 0.001.
         float4 total = 0;
         float weightSum = 0.001;
         [loop] for (uint i = 0; i < 8; ++i)

@@ -13,6 +13,7 @@ public sealed class MainWindow : Window
     private static readonly string[] BokehLabels = ["关", "普通", "强（默认）"];
     private static readonly string[] BladeLabels = ["完美圆形 (0)", "五边形复古 (5)", "六边形电影 (6)", "八边形定焦 (8)"];
     private static readonly int[] BladeValues = [0, 5, 6, 8];
+    private static readonly string[] SsgiDebugLabels = ["正常混合（最终画面）", "仅显示间接反弹光 (GI)", "仅显示接触遮蔽 (AO)"];
 
     public MainWindow(Plugin plugin)
         : base("SMSM Native Shader (r12-dev)##SMSMMainWindow", ImGuiWindowFlags.AlwaysAutoResize)
@@ -204,7 +205,7 @@ public sealed class MainWindow : Window
             }
 
             var radius = config.BokehRadiusScale;
-            if (ImGui.SliderFloat("散景光斑大小", ref radius, 0.50f, 1.80f, "%.2fx"))
+            if (ImGui.SliderFloat("散景光斑大小", ref radius, 0.50f, 3.00f, "%.2fx"))
             {
                 config.BokehRadiusScale = radius;
                 changed = true;
@@ -241,6 +242,71 @@ public sealed class MainWindow : Window
             ImGui.EndDisabled();
         }
 
+        // Phase 3: Compute Shader Half-Res SSGI + Contact SSAO
+        if (ImGui.CollapsingHeader("Phase 3: 实时全局光照与接触遮蔽（Compute SSGI）", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            var ssgi = hook.Ssgi;
+            var ssgiStatus = ssgi.IsReady
+                ? (ssgi.HasCapturedGBuffer
+                    ? $"Compute 管线运行中 ({ssgi.HalfWidth}x{ssgi.HalfHeight}, 调度 {ssgi.DispatchCount} 次)"
+                    : "Compute 管线就绪（等待 G-Buffer 捕获）")
+                : "Compute 着色器未加载";
+            ImGui.TextDisabled(ssgiStatus);
+
+            var ssgiOn = config.SsgiEnabled;
+            if (ImGui.Checkbox("启用半分辨率 SSGI 间接光溢出 + 接触 SSAO", ref ssgiOn))
+            {
+                config.SsgiEnabled = ssgiOn;
+                changed = true;
+            }
+
+            ImGui.BeginDisabled(!config.SsgiEnabled);
+
+            var bounce = config.SsgiBounceIntensity;
+            if (ImGui.SliderFloat("间接光溢出强度 (GI)", ref bounce, 0f, 3.0f, "%.2f"))
+            {
+                config.SsgiBounceIntensity = bounce;
+                changed = true;
+            }
+
+            var ao = config.SsgiAoIntensity;
+            if (ImGui.SliderFloat("接触环境光遮蔽 (AO)", ref ao, 0f, 1.5f, "%.2f"))
+            {
+                config.SsgiAoIntensity = ao;
+                changed = true;
+            }
+
+            var ssgiRad = config.SsgiRadiusPx;
+            if (ImGui.SliderFloat("追踪半径 (px)", ref ssgiRad, 16f, 180f, "%.0f px"))
+            {
+                config.SsgiRadiusPx = ssgiRad;
+                changed = true;
+            }
+
+            var maxDist = config.SsgiMaxDistance;
+            if (ImGui.SliderFloat("最大作用距离 (m)", ref maxDist, 1.0f, 12.0f, "%.1f m"))
+            {
+                config.SsgiMaxDistance = maxDist;
+                changed = true;
+            }
+
+            var thick = config.SsgiThickness;
+            if (ImGui.SliderFloat("深度厚度阈值 (m)", ref thick, 0.25f, 4.0f, "%.2f m"))
+            {
+                config.SsgiThickness = thick;
+                changed = true;
+            }
+
+            var dbgIdx = Math.Clamp(config.SsgiDebugMode, 0, 2);
+            if (ImGui.Combo("SSGI 调试视图", ref dbgIdx, SsgiDebugLabels, SsgiDebugLabels.Length))
+            {
+                config.SsgiDebugMode = dbgIdx;
+                changed = true;
+            }
+
+            ImGui.EndDisabled();
+        }
+
         ImGui.EndDisabled();
 
         ImGui.Separator();
@@ -260,6 +326,13 @@ public sealed class MainWindow : Window
             if (ImGui.Checkbox("进入副本时自动关闭法线阴影（省 GPU）", ref dutyShadowOff))
             {
                 config.AutoDisableShadowsInDuty = dutyShadowOff;
+                changed = true;
+            }
+
+            var dutySsgiOff = config.AutoDisableSsgiInDuty;
+            if (ImGui.Checkbox("进入副本时自动关闭 Compute SSGI（省 GPU）", ref dutySsgiOff))
+            {
+                config.AutoDisableSsgiInDuty = dutySsgiOff;
                 changed = true;
             }
 

@@ -131,11 +131,15 @@ public sealed class Plugin : IDalamudPlugin
         if (!ShaderHook.IsInitialized)
             return;
 
-        var buffer = IniParamsBuffer.FromConfiguration(Config, CurrentSceneMode, out var bypass);
+        var buffer = IniParamsBuffer.FromConfiguration(Config, CurrentSceneMode, out var bypass, out var ssgiCompute);
         if (HoldToCompareVanilla)
+        {
             bypass = true;
+            ssgiCompute.Enabled = false;
+        }
 
         ShaderHook.UpdateParameters(buffer, bypass);
+        ShaderHook.Ssgi.UpdateSettings(ssgiCompute);
     }
 
     private void DrawUi() => _windowSystem.Draw();

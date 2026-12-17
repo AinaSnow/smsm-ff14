@@ -37,6 +37,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 {
     private const int VtblCreatePixelShader = 15;
     private const int VtblPSSetShader = 9;
+    private const int VtblDrawIndexed = 12;
+    private const int VtblDraw = 13;
     private const uint IniParamsSlot = 120;
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -54,6 +56,19 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         ID3D11ClassInstance** ppClassInstances,
         uint numClassInstances);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void DrawIndexedDelegate(
+        ID3D11DeviceContext* context,
+        uint indexCount,
+        uint startIndexLocation,
+        int baseVertexLocation);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void DrawDelegate(
+        ID3D11DeviceContext* context,
+        uint vertexCount,
+        uint startVertexLocation);
+
     private readonly IPluginLog _log;
     private readonly IGameInteropProvider _interop;
 
@@ -67,6 +82,12 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 
     private Hook<CreatePixelShaderDelegate>? _createPsHook;
     private Hook<PSSetShaderDelegate>? _psSetShaderHook;
+    private Hook<DrawIndexedDelegate>? _drawIndexedHook;
+    private Hook<DrawDelegate>? _drawHook;
+
+    public SsgiPipeline Ssgi { get; }
+    private bool _pendingCaptureGBuffer;
+    private bool _pendingRunSsgi;
 
     private readonly object _paramsLock = new();
     private IniParamsBuffer _pendingParams;
@@ -84,6 +105,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     {
         _log = log;
         _interop = interop;
+        Ssgi = new SsgiPipeline(log);
 
         foreach (var spec in DxbcInspector.R11Shaders)
             _slotsByHash[spec.TargetHash] = new ShaderRuntimeSlot(spec);
@@ -117,6 +139,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 return false;
             }
 
+            Ssgi.Initialize(_device, shaderDirectory);
             InstallHooks();
 
             IsInitialized = true;
@@ -256,6 +279,14 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         var psSetShaderAddr = (nint)ctxVtbl[VtblPSSetShader];
         _psSetShaderHook = _interop.HookFromAddress<PSSetShaderDelegate>(psSetShaderAddr, PSSetShaderDetour);
         _psSetShaderHook.Enable();
+
+        var drawIndexedAddr = (nint)ctxVtbl[VtblDrawIndexed];
+        _drawIndexedHook = _interop.HookFromAddress<DrawIndexedDelegate>(drawIndexedAddr, DrawIndexedDetour);
+        _drawIndexedHook.Enable();
+
+        var drawAddr = (nint)ctxVtbl[VtblDraw];
+        _drawHook = _interop.HookFromAddress<DrawDelegate>(drawAddr, DrawDetour);
+        _drawHook.Enable();
     }
 
     private HRESULT CreatePixelShaderDetour(
@@ -294,15 +325,27 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            if (context == _immediateContext)
+            {
+                _pendingCaptureGBuffer = false;
+                _pendingRunSsgi = false;
+            }
+
             if (!_shuttingDown &&
                 !_bypassAll &&
                 pPixelShader != null &&
                 _pointerMap.TryGetValue((nint)pPixelShader, out var slot) &&
                 slot.ReplacementShader != null)
             {
-                if (_paramsDirty && context == _immediateContext)
+                if (context == _immediateContext)
                 {
-                    FlushIniParamsOnRenderThread(context);
+                    if (_paramsDirty)
+                        FlushIniParamsOnRenderThread(context);
+
+                    if (slot.Spec.EffectGroup == "shadows")
+                        _pendingCaptureGBuffer = true;
+                    else if (slot.Spec.EffectGroup == "tone")
+                        _pendingRunSsgi = true;
                 }
 
                 if (_iniParamsSrv != null)
@@ -317,6 +360,51 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
             }
 
             _psSetShaderHook!.Original(context, pPixelShader, ppClassInstances, numClassInstances);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeCallbacks);
+        }
+    }
+
+    private void OnBeforeDraw(ID3D11DeviceContext* context)
+    {
+        if (_shuttingDown || _bypassAll || context != _immediateContext)
+            return;
+
+        if (_pendingCaptureGBuffer)
+        {
+            _pendingCaptureGBuffer = false;
+            Ssgi.CaptureGBufferOnRenderThread(context);
+        }
+        else if (_pendingRunSsgi)
+        {
+            _pendingRunSsgi = false;
+            Ssgi.ExecuteAndBindOnRenderThread(context);
+        }
+    }
+
+    private void DrawIndexedDetour(ID3D11DeviceContext* context, uint indexCount, uint startIndexLocation, int baseVertexLocation)
+    {
+        Interlocked.Increment(ref _activeCallbacks);
+        try
+        {
+            OnBeforeDraw(context);
+            _drawIndexedHook!.Original(context, indexCount, startIndexLocation, baseVertexLocation);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeCallbacks);
+        }
+    }
+
+    private void DrawDetour(ID3D11DeviceContext* context, uint vertexCount, uint startVertexLocation)
+    {
+        Interlocked.Increment(ref _activeCallbacks);
+        try
+        {
+            OnBeforeDraw(context);
+            _drawHook!.Original(context, vertexCount, startVertexLocation);
         }
         finally
         {
@@ -350,6 +438,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         _shuttingDown = true;
         IsInitialized = false;
 
+        try { _drawHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _drawIndexedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _psSetShaderHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _createPsHook?.Disable(); } catch { /* ignore during shutdown */ }
 
@@ -358,10 +448,16 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         while (Volatile.Read(ref _activeCallbacks) > 0 && Environment.TickCount64 < deadline)
             Thread.SpinWait(64);
 
+        try { _drawHook?.Dispose(); } catch { /* ignore */ }
+        try { _drawIndexedHook?.Dispose(); } catch { /* ignore */ }
         try { _psSetShaderHook?.Dispose(); } catch { /* ignore */ }
         try { _createPsHook?.Dispose(); } catch { /* ignore */ }
+        _drawHook = null;
+        _drawIndexedHook = null;
         _psSetShaderHook = null;
         _createPsHook = null;
+
+        Ssgi.Dispose();
 
         _pointerMap.Clear();
 

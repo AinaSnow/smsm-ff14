@@ -77,6 +77,30 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Lateral chromatic aberration on out-of-focus bokeh (0..1).</summary>
     public float BokehChromaticAberration { get; set; } = 0.20f;
 
+    /// <summary>Phase 3: Enable Half-Resolution Compute SSGI + Contact SSAO.</summary>
+    public bool SsgiEnabled { get; set; } = true;
+
+    /// <summary>Indirect light bounce intensity (0..3.0).</summary>
+    public float SsgiBounceIntensity { get; set; } = 1.25f;
+
+    /// <summary>Contact ambient occlusion strength (0..1.5).</summary>
+    public float SsgiAoIntensity { get; set; } = 0.75f;
+
+    /// <summary>Screen-space trace radius in full-res pixels (16..180).</summary>
+    public float SsgiRadiusPx { get; set; } = 80f;
+
+    /// <summary>Max 3D interaction distance in meters (1..12).</summary>
+    public float SsgiMaxDistance { get; set; } = 4.5f;
+
+    /// <summary>Depth thickness rejection in meters (0.25..4.0).</summary>
+    public float SsgiThickness { get; set; } = 1.2f;
+
+    /// <summary>SSGI debug view: 0=Normal Blend, 1=Indirect GI Only, 2=Contact AO Only.</summary>
+    public int SsgiDebugMode { get; set; } = 0;
+
+    /// <summary>Automatically disable Compute SSGI inside instanced duties for maximum FPS.</summary>
+    public bool AutoDisableSsgiInDuty { get; set; } = true;
+
     /// <summary>Screen-space directional normal contact shadows under sunlight.</summary>
     public bool NormalShadowEnabled { get; set; } = true;
 
