@@ -98,10 +98,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11ComputeShader* _computeCs;
     private ID3D11ComputeShader* _blurCs;
     private ID3D11ComputeShader* _dofCs;
+    private ID3D11ComputeShader* _dofTentCs;
     private ID3D11SamplerState* _linearClampSampler;
     private ID3D11Buffer* _ssgiParamsCb;
     private ID3D11Buffer* _blurParamsCb;
     private ID3D11Buffer* _dofParamsCb;
+    private ID3D11Buffer* _dofTentCb;
 
     // 1x1 neutral fallback texture (0 GI, 0 occlusion) when SSGI is off or G-buffer not yet captured.
     private ID3D11Texture2D* _fallbackTex;
@@ -117,12 +119,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11UnorderedAccessView* _blurUav;
     private ID3D11ShaderResourceView* _blurSrv;
 
-    // Full-res target (R16G16B16A16_FLOAT) for Compute Cinema DoF.
+    // Full-res ping-pong targets (R16G16B16A16_FLOAT) for Compute Cinema DoF + Tent Post-Filter.
     private uint _dofWidth;
     private uint _dofHeight;
     private ID3D11Texture2D* _dofTex;
     private ID3D11UnorderedAccessView* _dofUav;
     private ID3D11ShaderResourceView* _dofSrv;
+    private ID3D11Texture2D* _dofSmoothTex;
+    private ID3D11UnorderedAccessView* _dofSmoothUav;
+    private ID3D11ShaderResourceView* _dofSmoothSrv;
 
     // Live per-frame G-Buffer & snapshotted camera buffer captured once per frame.
     private ID3D11ShaderResourceView* _capturedDepthSrv;
@@ -173,6 +178,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
         var dofPath = Path.Combine(shaderDirectory, "dof_cinema_compute.bin");
         if (File.Exists(dofPath))
             _dofCs = CreateComputeShader(dofPath);
+
+        var dofTentPath = Path.Combine(shaderDirectory, "dof_cinema_tent.bin");
+        if (File.Exists(dofTentPath))
+            _dofTentCs = CreateComputeShader(dofTentPath);
 
         if (!CreateStaticResources())
             return false;
@@ -359,9 +368,27 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
                 context->CSSetShaderResources(0, 2, nullSrvs);
                 context->CSSetConstantBuffers(0, 2, nullCbs);
-                context->CSSetShader(null, null, 0);
 
                 var dofFinalSrv = _dofSrv;
+                if (_dofTentCs != null && _dofTentCb != null && _dofSmoothUav != null && _dofSmoothSrv != null)
+                {
+                    var tentCb = _dofTentCb;
+                    var tentSrv = _dofSrv;
+                    var tentUav = _dofSmoothUav;
+
+                    context->CSSetShader(_dofTentCs, null, 0);
+                    context->CSSetConstantBuffers(0, 1, &tentCb);
+                    context->CSSetShaderResources(0, 1, &tentSrv);
+                    context->CSSetUnorderedAccessViews(0, 1, &tentUav, null);
+                    context->Dispatch(dofGroupsX, dofGroupsY, 1);
+
+                    context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                    context->CSSetShaderResources(0, 1, nullSrvs);
+                    context->CSSetConstantBuffers(0, 1, nullCbs);
+                    dofFinalSrv = _dofSmoothSrv;
+                }
+
+                context->CSSetShader(null, null, 0);
                 context->PSSetShaderResources(CinemaDofSrvSlot, 1, &dofFinalSrv);
                 Interlocked.Increment(ref _dofDispatchCount);
             }
@@ -467,11 +494,25 @@ public sealed unsafe class SsgiPipeline : IDisposable
             Unsafe.WriteUnaligned(mapped.pData, cb);
             context->Unmap((ID3D11Resource*)_dofParamsCb, 0);
         }
+
+        if (_dofTentCb != null)
+        {
+            var tentCb = new BlurParamsCb
+            {
+                InvHalfW = 1f / fullW,
+                InvHalfH = 1f / fullH,
+            };
+            if (context->Map((ID3D11Resource*)_dofTentCb, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped).SUCCEEDED && mapped.pData != null)
+            {
+                Unsafe.WriteUnaligned(mapped.pData, tentCb);
+                context->Unmap((ID3D11Resource*)_dofTentCb, 0);
+            }
+        }
     }
 
     private bool EnsureDofTarget(uint width, uint height)
     {
-        if (_dofTex != null && _dofWidth == width && _dofHeight == height)
+        if (_dofTex != null && _dofSmoothTex != null && _dofWidth == width && _dofHeight == height)
             return true;
 
         ReleaseDofTarget();
@@ -488,7 +529,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
             BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
         };
 
-        if (!CreatePingPongTarget(&desc, out _dofTex, out _dofUav, out _dofSrv))
+        if (!CreatePingPongTarget(&desc, out _dofTex, out _dofUav, out _dofSrv) ||
+            !CreatePingPongTarget(&desc, out _dofSmoothTex, out _dofSmoothUav, out _dofSmoothSrv))
         {
             ReleaseDofTarget();
             return false;
@@ -496,12 +538,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         _dofWidth = width;
         _dofHeight = height;
-        _log.Information($"[SMSM] Allocated full-res Cinema DoF target: {width}x{height} (R16G16B16A16_FLOAT)");
+        _log.Information($"[SMSM] Allocated full-res Cinema DoF ping-pong targets: {width}x{height} (R16G16B16A16_FLOAT)");
         return true;
     }
 
     private void ReleaseDofTarget()
     {
+        if (_dofSmoothSrv != null) { _dofSmoothSrv->Release(); _dofSmoothSrv = null; }
+        if (_dofSmoothUav != null) { _dofSmoothUav->Release(); _dofSmoothUav = null; }
+        if (_dofSmoothTex != null) { _dofSmoothTex->Release(); _dofSmoothTex = null; }
         if (_dofSrv != null) { _dofSrv->Release(); _dofSrv = null; }
         if (_dofUav != null) { _dofUav->Release(); _dofUav = null; }
         if (_dofTex != null) { _dofTex->Release(); _dofTex = null; }
@@ -578,6 +623,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _ssgiParamsCb = CreateDynamicConstantBuffer((uint)sizeof(SsgiParamsCb));
         _blurParamsCb = CreateDynamicConstantBuffer((uint)sizeof(BlurParamsCb));
         _dofParamsCb = CreateDynamicConstantBuffer((uint)sizeof(CinemaDofParamsCb));
+        _dofTentCb = CreateDynamicConstantBuffer((uint)sizeof(BlurParamsCb));
         if (_ssgiParamsCb == null || _blurParamsCb == null)
             return false;
 
@@ -760,10 +806,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         if (_fallbackSrv != null) { _fallbackSrv->Release(); _fallbackSrv = null; }
         if (_fallbackTex != null) { _fallbackTex->Release(); _fallbackTex = null; }
+        if (_dofTentCb != null) { _dofTentCb->Release(); _dofTentCb = null; }
         if (_dofParamsCb != null) { _dofParamsCb->Release(); _dofParamsCb = null; }
         if (_blurParamsCb != null) { _blurParamsCb->Release(); _blurParamsCb = null; }
         if (_ssgiParamsCb != null) { _ssgiParamsCb->Release(); _ssgiParamsCb = null; }
         if (_linearClampSampler != null) { _linearClampSampler->Release(); _linearClampSampler = null; }
+        if (_dofTentCs != null) { _dofTentCs->Release(); _dofTentCs = null; }
         if (_dofCs != null) { _dofCs->Release(); _dofCs = null; }
         if (_blurCs != null) { _blurCs->Release(); _blurCs = null; }
         if (_computeCs != null) { _computeCs->Release(); _computeCs = null; }

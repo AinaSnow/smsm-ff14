@@ -107,9 +107,13 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Fast path: pixel is completely in focus and no foreground blur spills onto it.
     if (gatherRadius < 0.75)
     {
-        OutDof[tid.xy] = centerRaw;
+        OutDof[tid.xy] = float4(centerRaw.rgb, 0.0);
         return;
     }
+
+    // Per-pixel interleaved gradient noise jitters spiral phase so taps never form rigid dandelion/sunflower grids.
+    float ign = frac(52.9829189 * frac(dot(float2(tid.xy), float2(0.06711056, 0.00583715))));
+    float radialJitter = (ign - 0.5) * 0.65;
 
     // Screen-space radial direction for cat's-eye optical vignetting near corners.
     float2 screenPos = (uv - 0.5) * 2.0;
@@ -122,7 +126,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     // Anchor center pixel when near focus; let deeply out-of-focus bokeh form flat or hollow soap-bubble discs.
     float3 centerLin = ToLinear(centerRaw.rgb);
-    float centerWeight = (absCenterCoc < 2.0) ? 1.0 : lerp(0.5, 0.12, saturate(RimBubble));
+    float centerWeight = (absCenterCoc < 2.0) ? 1.0 : lerp(0.5, 0.15, saturate(RimBubble));
     float centerHW = centerWeight * HighlightWeight(centerLin, HighlightBoost);
     linAccum += centerLin * centerHW;
     weightSum += centerHW;
@@ -133,9 +137,9 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     [loop] for (uint i = 0; i < SAMPLE_COUNT; ++i)
     {
-        float fi = (float)i + 0.5;
-        float rNorm = sqrt(fi / (float)SAMPLE_COUNT);
-        float theta = fi * GOLDEN_ANGLE + RotationRad;
+        float fi = max((float)i + 0.5 + radialJitter, 0.1);
+        float rNorm = saturate(sqrt(fi / (float)SAMPLE_COUNT));
+        float theta = ((float)i + 0.5) * GOLDEN_ANGLE + RotationRad + (Blades < 3.0 ? ign * 2.0 * PI : 0.0);
 
         // Crisp regular-polygon aperture shaping (0 = circle, 5/6/8 = pentagon/hexagon/octagon).
         float polyScale = 1.0;
@@ -212,5 +216,6 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     float3 outSqrt = sqrt(max(linAccum / max(weightSum, 1e-5), 0.0));
-    OutDof[tid.xy] = float4(outSqrt, centerRaw.a);
+    // Store gatherRadius in alpha so the tent post-filter smooths only out-of-focus bokeh and keeps sharp subjects untouched.
+    OutDof[tid.xy] = float4(outSqrt, gatherRadius);
 }
