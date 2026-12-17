@@ -131,18 +131,22 @@ void main(uint3 tid : SV_DispatchThreadID)
             // Contact AO tracks the highest horizon along each ray direction.
             maxHorizon = max(maxHorizon, horizon);
 
-            // Indirect bounce: gather linear HDR light from bright facing surfaces.
+            // Indirect bounce: FF14 sInput is sqrt-linear, so square to true linear HDR before gathering!
             float3 sampleNormal = ReconstructViewNormal(sampleUV);
-            float facing = saturate(dot(sampleNormal, -dir3D) * 0.7 + 0.3);
-            float3 sampleColor = max(HdrSceneTex.SampleLevel(LinearClamp, sampleUV, 0.0).rgb, 0.0);
+            float facing = saturate(dot(sampleNormal, -dir3D) * 0.75 + 0.25);
+            float3 sampleRaw = max(HdrSceneTex.SampleLevel(LinearClamp, sampleUV, 0.0).rgb, 0.0);
+            float3 sampleLin = sampleRaw * sampleRaw;
+
+            // Gently enhance bounce chroma so colored lights/materials transfer rich tint instead of flat gray.
+            float sampleLuma = dot(sampleLin, float3(0.2126, 0.7152, 0.0722));
+            sampleLin = max(lerp(sampleLuma.xxx, sampleLin, 1.35), 0.0);
 
             // Clamp extreme HDR fireflies while keeping saturated colored light (torches, stained glass, spells).
-            float luma = dot(sampleColor, float3(0.2126, 0.7152, 0.0722));
-            if (luma > 4.0)
-                sampleColor *= (4.0 / luma);
+            if (sampleLuma > 6.0)
+                sampleLin *= (6.0 / sampleLuma);
 
             float thickWeight = saturate(1.0 - max(dist - thick, 0.0) / maxDist);
-            giAccum += sampleColor * (horizon * facing * thickWeight);
+            giAccum += sampleLin * (horizon * facing * thickWeight);
             weightSum += 1.0;
         }
 

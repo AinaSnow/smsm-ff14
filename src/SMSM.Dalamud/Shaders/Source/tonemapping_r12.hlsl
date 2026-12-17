@@ -118,9 +118,9 @@ void main (
     // Back to linear (u = 1 maps to the upper bound), then limit.
     color.rgb = clamp(s2U / max(1 - s2U, 1e-6), s2Low, s2High);
   }
-  // Phase 3: Half-res Compute SSGI + Contact SSAO (linear HDR, before tone mapping).
+  // Phase 3: Half-res Compute SSGI + Contact SSAO (true linear space, reflectance-modulated).
   // IniParams[3]: x = enable (0/1), y = giBlend (0..3), z = aoBlend (0..1), w = debugMode (0=normal, 1=GI, 2=AO).
-  // SsgiTex layout: rgb = indirect HDR bounce, a = occlusion [0..1] (0 = fail-safe neutral).
+  // SsgiTex layout: rgb = linear indirect irradiance, a = occlusion [0..1] (0 = fail-safe neutral).
   float4 ssgiCtrl = IniParams.Load(int2(3, 0));
   float4 ssgiSample = float4(0.0, 0.0, 0.0, 0.0);
   if (ssgiCtrl.x > 0.5)
@@ -129,7 +129,12 @@ void main (
     if (any(isnan(ssgiSample)) || any(isinf(ssgiSample)))
       ssgiSample = float4(0.0, 0.0, 0.0, 0.0);
     float aoVis = saturate(1.0 - saturate(ssgiSample.a) * saturate(ssgiCtrl.z));
-    color.rgb = max(color.rgb, 0.0) * aoVis + max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0);
+    // FF14's sInput is sqrt-linear; convert to true linear so blacks stay crisp and never wash out/turn milky.
+    float3 baseSqrt = max(color.rgb, 0.0);
+    float3 baseLin = baseSqrt * baseSqrt;
+    float3 reflectance = saturate(baseSqrt * 1.15);
+    float3 giLin = max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0) * reflectance * 0.45;
+    color.rgb = sqrt(max(baseLin * aoVis + giLin, 0.0));
   }
   float3 sourceColor = color.rgb;
 
