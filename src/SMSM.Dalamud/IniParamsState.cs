@@ -1,0 +1,89 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace SMSM.Dalamud;
+
+/// <summary>
+/// 8 x float4 (128 bytes) layout bound to pixel shader SRV slot t120 (3DMigoto IniParams compatibility).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
+{
+    public Vector4 Row0;
+    public Vector4 Row1;
+    public Vector4 Row2;
+    public Vector4 Row3;
+    public Vector4 Row4;
+    public Vector4 Row5; // x5=NormalShadow, y5=NormalShadowDiag
+    public Vector4 Row6; // x6=Sharpen(0..3), y6=Bokeh(0..2), z6=BokehDiag
+    public Vector4 Row7; // x7=TonePreset(0/1), y7=CompareLabel, z7=Dither, w7=Radial
+
+    public static IniParamsBuffer FromConfiguration(Configuration config, SceneMode sceneMode, out bool shouldBypassAll)
+    {
+        shouldBypassAll = !config.Enabled;
+
+        var tone = config.TonePreset;
+        var dither = config.DitherEnabled;
+        var sharpen = config.SharpenLevel;
+        var radial = config.RadialSmsmEnabled;
+        var bokeh = config.BokehLevel;
+        var normalShadow = config.NormalShadowEnabled;
+
+        if (config.Enabled && config.EnableAutoProfiles)
+        {
+            switch (sceneMode)
+            {
+                case SceneMode.Duty:
+                    if (config.AutoBypassInDuty)
+                        shouldBypassAll = true;
+                    else if (config.AutoDisableShadowsInDuty)
+                        normalShadow = false;
+                    break;
+
+                case SceneMode.GPose:
+                    if (config.AutoBoostInGPose)
+                    {
+                        bokeh = BokehLevel.Strong;
+                        normalShadow = true;
+                    }
+                    break;
+            }
+        }
+
+        return new IniParamsBuffer
+        {
+            Row5 = new Vector4(
+                normalShadow ? 1f : 0f,
+                config.DiagnosticStripDirectSun ? 1f : 0f,
+                0f,
+                0f),
+            Row6 = new Vector4(
+                (float)(int)sharpen,
+                (float)(int)bokeh,
+                config.DiagnosticBokehPurple ? 1f : 0f,
+                0f),
+            Row7 = new Vector4(
+                (float)(int)tone,
+                config.ShowCompareLabel ? 1f : 0f,
+                dither ? 1f : 0f,
+                radial ? 1f : 0f),
+        };
+    }
+
+    public bool Equals(IniParamsBuffer other) =>
+        Row0 == other.Row0 &&
+        Row1 == other.Row1 &&
+        Row2 == other.Row2 &&
+        Row3 == other.Row3 &&
+        Row4 == other.Row4 &&
+        Row5 == other.Row5 &&
+        Row6 == other.Row6 &&
+        Row7 == other.Row7;
+
+    public override bool Equals(object? obj) => obj is IniParamsBuffer other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(Row5, Row6, Row7);
+
+    public static bool operator ==(IniParamsBuffer left, IniParamsBuffer right) => left.Equals(right);
+    public static bool operator !=(IniParamsBuffer left, IniParamsBuffer right) => !left.Equals(right);
+}

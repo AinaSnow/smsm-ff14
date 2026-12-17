@@ -1,0 +1,13 @@
+{
+  "Author": "AinaSnow",
+  "Name": "SMSM Native Shader",
+  "InternalName": "SMSM.Dalamud",
+  "AssemblyVersion": "0.1.0.0",
+  "RepoUrl": "https://github.com/AinaSnow/smsm-ff14",
+  "DalamudApiLevel": 15,
+  "ApplicableVersion": "any",
+  "LoadRequiredState": 0,
+  "Punchline": "原生 DX11 Shader 画质改进（无需 3DMigoto，支持 Dalamud 外部窗口与游戏内实时调控）。",
+  "Description": "面向《最终幻想 14》的原生 Shader 画质改进插件：内置色调映射、去色带抖动、自适应锐化、柔化太阳光束、GPose 景深散景与法线细节阴影。采用自研轻量 DX11 替换层，不劫持 DirectComposition，兼容 Dalamud 外部窗口并支持游戏内实时开关与场景自动切换。使用 /smsm 打开控制面板。",
+  "Tags": ["Graphics", "Shader", "GPose", "Visual", "SMSM"]
+}

@@ -1,0 +1,119 @@
+using Dalamud.Configuration;
+
+namespace SMSM.Dalamud;
+
+public enum TonePreset
+{
+    R10 = 0,
+    PresetA = 1,
+}
+
+public enum SharpenLevel
+{
+    Off = 0,
+    Light = 1,
+    Medium = 2,
+    Strong = 3,
+}
+
+public enum BokehLevel
+{
+    Off = 0,
+    Normal = 1,
+    Strong = 2,
+}
+
+public enum SceneMode
+{
+    Normal = 0,
+    GPose = 1,
+    Duty = 2,
+}
+
+[Serializable]
+public sealed class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = 1;
+
+    /// <summary>Master enable switch. When false, PSSetShader passes through vanilla shaders untouched.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Tone mapping preset: A (default) or R10.</summary>
+    public TonePreset TonePreset { get; set; } = TonePreset.PresetA;
+
+    /// <summary>Debanding dither in tone mapping and vignette shaders.</summary>
+    public bool DitherEnabled { get; set; } = true;
+
+    /// <summary>Adaptive unsharp mask level (0=Off, 1=Light, 2=Medium, 3=Strong).</summary>
+    public SharpenLevel SharpenLevel { get; set; } = SharpenLevel.Light;
+
+    /// <summary>8-tap jittered SMSM sun shafts vs game 4-tap radial blur.</summary>
+    public bool RadialSmsmEnabled { get; set; } = true;
+
+    /// <summary>GPose depth-of-field highlight bokeh level (0=Off, 1=Normal, 2=Strong).</summary>
+    public BokehLevel BokehLevel { get; set; } = BokehLevel.Strong;
+
+    /// <summary>Screen-space directional normal contact shadows under sunlight.</summary>
+    public bool NormalShadowEnabled { get; set; } = true;
+
+    /// <summary>Top-left on-screen status label (A D S R B N).</summary>
+    public bool ShowCompareLabel { get; set; } = false;
+
+    /// <summary>Diagnostic: tint GPose DoF blur pass purple.</summary>
+    public bool DiagnosticBokehPurple { get; set; } = false;
+
+    /// <summary>Diagnostic: strip direct sunlight to prove normal shadow shaders run.</summary>
+    public bool DiagnosticStripDirectSun { get; set; } = false;
+
+    /// <summary>Enable automatic scene profile overrides (GPose / Duty).</summary>
+    public bool EnableAutoProfiles { get; set; } = true;
+
+    /// <summary>Automatically bypass all shader replacements inside instanced duties for maximum FPS.</summary>
+    public bool AutoBypassInDuty { get; set; } = false;
+
+    /// <summary>Automatically disable normal shadows inside instanced duties while keeping tone/dither/sharpen.</summary>
+    public bool AutoDisableShadowsInDuty { get; set; } = true;
+
+    /// <summary>Automatically boost GPose bokeh (Strong) and normal shadows (On) when entering GPose.</summary>
+    public bool AutoBoostInGPose { get; set; } = true;
+
+    public void ApplyDefaultPreset()
+    {
+        Enabled = true;
+        TonePreset = TonePreset.PresetA;
+        DitherEnabled = true;
+        SharpenLevel = SharpenLevel.Light;
+        RadialSmsmEnabled = true;
+        BokehLevel = BokehLevel.Strong;
+        NormalShadowEnabled = true;
+        ShowCompareLabel = false;
+        DiagnosticBokehPurple = false;
+        DiagnosticStripDirectSun = false;
+    }
+
+    public void ApplyPerformancePreset()
+    {
+        Enabled = true;
+        TonePreset = TonePreset.PresetA;
+        DitherEnabled = true;
+        SharpenLevel = SharpenLevel.Off;
+        RadialSmsmEnabled = false;
+        BokehLevel = BokehLevel.Normal;
+        NormalShadowEnabled = false;
+        DiagnosticBokehPurple = false;
+        DiagnosticStripDirectSun = false;
+    }
+
+    public void ApplyGPosePreset()
+    {
+        Enabled = true;
+        TonePreset = TonePreset.PresetA;
+        DitherEnabled = true;
+        SharpenLevel = SharpenLevel.Light;
+        RadialSmsmEnabled = true;
+        BokehLevel = BokehLevel.Strong;
+        NormalShadowEnabled = true;
+        DiagnosticBokehPurple = false;
+        DiagnosticStripDirectSun = false;
+    }
+}

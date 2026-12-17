@@ -1,0 +1,389 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Dalamud.Hooking;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+
+namespace SMSM.Dalamud;
+
+public sealed unsafe class ShaderRuntimeSlot
+{
+    public ShaderSpec Spec { get; }
+    public ID3D11PixelShader* ReplacementShader { get; internal set; }
+    public string DiscoverySource { get; internal set; } = "未匹配";
+    public nint LastOriginalPointer { get; internal set; }
+    public long HitCount => Volatile.Read(ref _hitCount);
+
+    private long _hitCount;
+
+    public ShaderRuntimeSlot(ShaderSpec spec)
+    {
+        Spec = spec;
+    }
+
+    public void RecordHit() => Interlocked.Increment(ref _hitCount);
+    public void ResetHits() => Interlocked.Exchange(ref _hitCount, 0);
+}
+
+/// <summary>
+/// Minimal, reload-safe DX11 pixel shader replacement layer.
+/// Hooks only ID3D11Device::CreatePixelShader and ID3D11DeviceContext::PSSetShader.
+/// Never touches DXGI SwapChain or DirectComposition, keeping Dalamud external viewports 100% intact.
+/// </summary>
+public sealed unsafe class Dx11ShaderHook : IDisposable
+{
+    private const int VtblCreatePixelShader = 15;
+    private const int VtblPSSetShader = 9;
+    private const uint IniParamsSlot = 120;
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate HRESULT CreatePixelShaderDelegate(
+        ID3D11Device* device,
+        void* pShaderBytecode,
+        nuint bytecodeLength,
+        ID3D11ClassLinkage* pClassLinkage,
+        ID3D11PixelShader** ppPixelShader);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void PSSetShaderDelegate(
+        ID3D11DeviceContext* context,
+        ID3D11PixelShader* pPixelShader,
+        ID3D11ClassInstance** ppClassInstances,
+        uint numClassInstances);
+
+    private readonly IPluginLog _log;
+    private readonly IGameInteropProvider _interop;
+
+    private readonly Dictionary<ulong, ShaderRuntimeSlot> _slotsByHash = new();
+    private readonly ConcurrentDictionary<nint, ShaderRuntimeSlot> _pointerMap = new();
+
+    private ID3D11Device* _device;
+    private ID3D11DeviceContext* _immediateContext;
+    private ID3D11Texture1D* _iniParamsTex;
+    private ID3D11ShaderResourceView* _iniParamsSrv;
+
+    private Hook<CreatePixelShaderDelegate>? _createPsHook;
+    private Hook<PSSetShaderDelegate>? _psSetShaderHook;
+
+    private readonly object _paramsLock = new();
+    private IniParamsBuffer _pendingParams;
+    private volatile bool _paramsDirty = true;
+    private volatile bool _bypassAll;
+    private volatile bool _shuttingDown;
+    private int _activeCallbacks;
+
+    public bool IsInitialized { get; private set; }
+    public string StatusMessage { get; private set; } = "未初始化";
+    public IReadOnlyCollection<ShaderRuntimeSlot> Slots => _slotsByHash.Values;
+    public int MatchedPointerCount => _pointerMap.Count;
+
+    public Dx11ShaderHook(IPluginLog log, IGameInteropProvider interop)
+    {
+        _log = log;
+        _interop = interop;
+
+        foreach (var spec in DxbcInspector.R11Shaders)
+            _slotsByHash[spec.TargetHash] = new ShaderRuntimeSlot(spec);
+    }
+
+    public bool Initialize(string shaderDirectory)
+    {
+        try
+        {
+            var ffDevice = Device.Instance();
+            if (ffDevice == null || ffDevice->D3D11Forwarder == null || ffDevice->D3D11DeviceContext == null)
+            {
+                StatusMessage = "未获取到 FF14 DX11 Device/Context";
+                _log.Error("[SMSM] FF14 DX11 Device or DeviceContext pointer is null.");
+                return false;
+            }
+
+            _device = (ID3D11Device*)ffDevice->D3D11Forwarder;
+            _immediateContext = (ID3D11DeviceContext*)ffDevice->D3D11DeviceContext;
+
+            if (!CreateIniParamsResource())
+            {
+                StatusMessage = "创建 IniParams (t120) 动态纹理失败";
+                return false;
+            }
+
+            var loadedCount = LoadReplacementShaders(shaderDirectory);
+            if (loadedCount == 0)
+            {
+                StatusMessage = $"未能从 {shaderDirectory} 加载任何替换着色器";
+                return false;
+            }
+
+            InstallHooks();
+
+            IsInitialized = true;
+            StatusMessage = $"DX11 Hook 就绪（已加载 {loadedCount}/{_slotsByHash.Count} 个替换着色器）";
+            _log.Information($"[SMSM] {StatusMessage}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"初始化异常: {ex.Message}";
+            _log.Error(ex, "[SMSM] Failed to initialize Dx11ShaderHook");
+            Dispose();
+            return false;
+        }
+    }
+
+    public void UpdateParameters(IniParamsBuffer parameters, bool bypassAll)
+    {
+        _bypassAll = bypassAll;
+        lock (_paramsLock)
+        {
+            if (_pendingParams != parameters)
+            {
+                _pendingParams = parameters;
+                _paramsDirty = true;
+            }
+        }
+    }
+
+    public bool TryRegisterOriginalShader(ulong hash, nint originalDx11Pointer, string source)
+    {
+        if (originalDx11Pointer == 0)
+            return false;
+
+        if (!_slotsByHash.TryGetValue(hash, out var slot) || slot.ReplacementShader == null)
+            return false;
+
+        if (originalDx11Pointer == (nint)slot.ReplacementShader)
+            return false;
+
+        var added = _pointerMap.TryAdd(originalDx11Pointer, slot);
+        slot.LastOriginalPointer = originalDx11Pointer;
+        slot.DiscoverySource = source;
+        if (added)
+        {
+            _log.Information($"[SMSM] Matched shader {slot.Spec.HashHex} ({slot.Spec.DisplayName}) -> 0x{originalDx11Pointer:X} via {source}");
+        }
+        return true;
+    }
+
+    public void ResetHitCounters()
+    {
+        foreach (var slot in _slotsByHash.Values)
+            slot.ResetHits();
+    }
+
+    private bool CreateIniParamsResource()
+    {
+        var desc = new D3D11_TEXTURE1D_DESC
+        {
+            Width = 8,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT,
+            Usage = D3D11_USAGE.D3D11_USAGE_DYNAMIC,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
+            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_WRITE,
+            MiscFlags = 0,
+        };
+
+        ID3D11Texture1D* tex = null;
+        var hr = _device->CreateTexture1D(&desc, null, &tex);
+        if (hr.FAILED || tex == null)
+        {
+            _log.Error($"[SMSM] CreateTexture1D for IniParams failed: 0x{hr.Value:X8}");
+            return false;
+        }
+        _iniParamsTex = tex;
+
+        var srvDesc = new D3D11_SHADER_RESOURCE_VIEW_DESC
+        {
+            Format = desc.Format,
+            ViewDimension = D3D_SRV_DIMENSION.D3D_SRV_DIMENSION_TEXTURE1D,
+        };
+        srvDesc.Anonymous.Texture1D.MostDetailedMip = 0;
+        srvDesc.Anonymous.Texture1D.MipLevels = 1;
+
+        ID3D11ShaderResourceView* srv = null;
+        hr = _device->CreateShaderResourceView((ID3D11Resource*)tex, &srvDesc, &srv);
+        if (hr.FAILED || srv == null)
+        {
+            _log.Error($"[SMSM] CreateShaderResourceView for IniParams failed: 0x{hr.Value:X8}");
+            return false;
+        }
+        _iniParamsSrv = srv;
+        return true;
+    }
+
+    private int LoadReplacementShaders(string shaderDirectory)
+    {
+        var count = 0;
+        foreach (var slot in _slotsByHash.Values)
+        {
+            var path = Path.Combine(shaderDirectory, slot.Spec.ReplacementFileName);
+            if (!File.Exists(path))
+            {
+                _log.Warning($"[SMSM] Missing replacement shader binary: {path}");
+                continue;
+            }
+
+            var bytes = File.ReadAllBytes(path);
+            fixed (byte* pBytes = bytes)
+            {
+                ID3D11PixelShader* ps = null;
+                var hr = _device->CreatePixelShader(pBytes, (nuint)bytes.Length, null, &ps);
+                if (hr.FAILED || ps == null)
+                {
+                    _log.Error($"[SMSM] CreatePixelShader failed for {slot.Spec.ReplacementFileName}: 0x{hr.Value:X8}");
+                    continue;
+                }
+
+                slot.ReplacementShader = ps;
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void InstallHooks()
+    {
+        var deviceVtbl = *(void***)_device;
+        var createPsAddr = (nint)deviceVtbl[VtblCreatePixelShader];
+        _createPsHook = _interop.HookFromAddress<CreatePixelShaderDelegate>(createPsAddr, CreatePixelShaderDetour);
+        _createPsHook.Enable();
+
+        var ctxVtbl = *(void***)_immediateContext;
+        var psSetShaderAddr = (nint)ctxVtbl[VtblPSSetShader];
+        _psSetShaderHook = _interop.HookFromAddress<PSSetShaderDelegate>(psSetShaderAddr, PSSetShaderDetour);
+        _psSetShaderHook.Enable();
+    }
+
+    private HRESULT CreatePixelShaderDetour(
+        ID3D11Device* device,
+        void* pShaderBytecode,
+        nuint bytecodeLength,
+        ID3D11ClassLinkage* pClassLinkage,
+        ID3D11PixelShader** ppPixelShader)
+    {
+        Interlocked.Increment(ref _activeCallbacks);
+        try
+        {
+            var hr = _createPsHook!.Original(device, pShaderBytecode, bytecodeLength, pClassLinkage, ppPixelShader);
+            if (!_shuttingDown && hr.SUCCEEDED && ppPixelShader != null && *ppPixelShader != null && pShaderBytecode != null)
+            {
+                var hash = DxbcInspector.ComputeMigotoHash(pShaderBytecode, bytecodeLength);
+                if (_slotsByHash.ContainsKey(hash))
+                {
+                    TryRegisterOriginalShader(hash, (nint)(*ppPixelShader), "CreatePixelShader");
+                }
+            }
+            return hr;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeCallbacks);
+        }
+    }
+
+    private void PSSetShaderDetour(
+        ID3D11DeviceContext* context,
+        ID3D11PixelShader* pPixelShader,
+        ID3D11ClassInstance** ppClassInstances,
+        uint numClassInstances)
+    {
+        Interlocked.Increment(ref _activeCallbacks);
+        try
+        {
+            if (!_shuttingDown &&
+                !_bypassAll &&
+                pPixelShader != null &&
+                _pointerMap.TryGetValue((nint)pPixelShader, out var slot) &&
+                slot.ReplacementShader != null)
+            {
+                if (_paramsDirty && context == _immediateContext)
+                {
+                    FlushIniParamsOnRenderThread(context);
+                }
+
+                if (_iniParamsSrv != null)
+                {
+                    var srv = _iniParamsSrv;
+                    context->PSSetShaderResources(IniParamsSlot, 1, &srv);
+                }
+
+                slot.RecordHit();
+                _psSetShaderHook!.Original(context, slot.ReplacementShader, ppClassInstances, numClassInstances);
+                return;
+            }
+
+            _psSetShaderHook!.Original(context, pPixelShader, ppClassInstances, numClassInstances);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeCallbacks);
+        }
+    }
+
+    private void FlushIniParamsOnRenderThread(ID3D11DeviceContext* context)
+    {
+        if (_iniParamsTex == null)
+            return;
+
+        IniParamsBuffer snapshot;
+        lock (_paramsLock)
+        {
+            snapshot = _pendingParams;
+            _paramsDirty = false;
+        }
+
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        var hr = context->Map((ID3D11Resource*)_iniParamsTex, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+        if (hr.SUCCEEDED && mapped.pData != null)
+        {
+            Unsafe.WriteUnaligned(mapped.pData, snapshot);
+            context->Unmap((ID3D11Resource*)_iniParamsTex, 0);
+        }
+    }
+
+    public void Dispose()
+    {
+        _shuttingDown = true;
+        IsInitialized = false;
+
+        try { _psSetShaderHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _createPsHook?.Disable(); } catch { /* ignore during shutdown */ }
+
+        // Wait for any in-flight render-thread hook callback to exit before releasing our COM resources.
+        var deadline = Environment.TickCount64 + 500;
+        while (Volatile.Read(ref _activeCallbacks) > 0 && Environment.TickCount64 < deadline)
+            Thread.SpinWait(64);
+
+        try { _psSetShaderHook?.Dispose(); } catch { /* ignore */ }
+        try { _createPsHook?.Dispose(); } catch { /* ignore */ }
+        _psSetShaderHook = null;
+        _createPsHook = null;
+
+        _pointerMap.Clear();
+
+        foreach (var slot in _slotsByHash.Values)
+        {
+            if (slot.ReplacementShader != null)
+            {
+                slot.ReplacementShader->Release();
+                slot.ReplacementShader = null;
+            }
+        }
+
+        if (_iniParamsSrv != null)
+        {
+            _iniParamsSrv->Release();
+            _iniParamsSrv = null;
+        }
+
+        if (_iniParamsTex != null)
+        {
+            _iniParamsTex->Release();
+            _iniParamsTex = null;
+        }
+    }
+}
