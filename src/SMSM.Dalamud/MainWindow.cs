@@ -465,6 +465,35 @@ public sealed class MainWindow : Window
         {
             var bloomOn = config.BloomEnabled;
             if (ImGui.Checkbox("启用物理电影 Bloom / 横向拉丝光晕", ref bloomOn)) { config.BloomEnabled = bloomOn; changed = true; }
+
+            if (ImGui.SmallButton("日常通透柔光"))
+            {
+                config.BloomEnabled = true; config.BloomIntensity = 0.28f; config.BloomThreshold = 1.35f;
+                config.BloomRadius = 1.6f; config.AnamorphicStrength = 0.0f;
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("梦幻仙气柔焦"))
+            {
+                config.BloomEnabled = true; config.BloomIntensity = 0.62f; config.BloomThreshold = 0.95f;
+                config.BloomRadius = 2.3f; config.AnamorphicStrength = 0.0f;
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("宽银幕拉丝"))
+            {
+                config.BloomEnabled = true; config.BloomIntensity = 0.35f; config.BloomThreshold = 1.15f;
+                config.BloomRadius = 1.9f; config.AnamorphicStrength = 0.55f;
+                config.AnamorphicTint = new Vector3(0.58f, 0.82f, 1.0f);
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("关##BloomOff"))
+            {
+                config.BloomEnabled = false;
+                changed = true;
+            }
+
             ImGui.BeginDisabled(!config.BloomEnabled);
             var bi = config.BloomIntensity;
             if (ImGui.SliderFloat("柔光 Bloom 强度", ref bi, 0f, 2.0f, "%.2f")) { config.BloomIntensity = bi; changed = true; }
@@ -479,14 +508,76 @@ public sealed class MainWindow : Window
             ImGui.EndDisabled();
         }
 
-        if (ImGui.CollapsingHeader("电影调色套件（白平衡 / 分离色调 / 暗角 / 胶片颗粒）", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("电影调色套件（一键预设 / 白平衡 / 分离色调 / 胶片）", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            if (ImGui.SmallButton("重置调色"))
+            if (ImGui.SmallButton("原味重置"))
             {
                 config.ColorTemp = 0f; config.ColorTint = 0f; config.Saturation = 1f;
                 config.Contrast = 1f; config.Vignette = 0f; config.FilmGrain = 0f; config.SplitStrength = 0f;
                 changed = true;
             }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("日系清新"))
+            {
+                config.ColorTemp = -0.10f; config.ColorTint = -0.04f; config.Saturation = 1.08f;
+                config.Contrast = 1.03f; config.Vignette = 0.08f; config.FilmGrain = 0.0f;
+                config.SplitStrength = 0.22f;
+                config.ShadowTint = new Vector3(0.84f, 0.94f, 1.0f);
+                config.HighlightTint = new Vector3(1.0f, 0.98f, 0.94f);
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("暖金黄昏"))
+            {
+                config.ColorTemp = 0.24f; config.ColorTint = 0.04f; config.Saturation = 1.06f;
+                config.Contrast = 1.06f; config.Vignette = 0.22f; config.FilmGrain = 0.012f;
+                config.SplitStrength = 0.35f;
+                config.ShadowTint = new Vector3(0.76f, 0.80f, 0.96f);
+                config.HighlightTint = new Vector3(1.0f, 0.88f, 0.72f);
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("青橙电影"))
+            {
+                config.ColorTemp = 0.06f; config.ColorTint = -0.02f; config.Saturation = 1.05f;
+                config.Contrast = 1.09f; config.Vignette = 0.28f; config.FilmGrain = 0.015f;
+                config.SplitStrength = 0.48f;
+                config.ShadowTint = new Vector3(0.68f, 0.90f, 1.0f);
+                config.HighlightTint = new Vector3(1.0f, 0.84f, 0.66f);
+                changed = true;
+            }
+
+            if (ImGui.SmallButton("富士胶片"))
+            {
+                config.ColorTemp = -0.04f; config.ColorTint = -0.10f; config.Saturation = 0.94f;
+                config.Contrast = 1.06f; config.Vignette = 0.18f; config.FilmGrain = 0.024f;
+                config.SplitStrength = 0.28f;
+                config.ShadowTint = new Vector3(0.78f, 0.92f, 0.88f);
+                config.HighlightTint = new Vector3(1.0f, 0.96f, 0.86f);
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("暗夜哥特"))
+            {
+                config.ColorTemp = -0.22f; config.ColorTint = 0.04f; config.Saturation = 0.90f;
+                config.Contrast = 1.13f; config.Vignette = 0.38f; config.FilmGrain = 0.018f;
+                config.SplitStrength = 0.42f;
+                config.ShadowTint = new Vector3(0.68f, 0.76f, 0.98f);
+                config.HighlightTint = new Vector3(0.94f, 0.94f, 1.0f);
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("樱花粉暖"))
+            {
+                config.ColorTemp = 0.12f; config.ColorTint = 0.14f; config.Saturation = 1.07f;
+                config.Contrast = 1.02f; config.Vignette = 0.12f; config.FilmGrain = 0.0f;
+                config.SplitStrength = 0.32f;
+                config.ShadowTint = new Vector3(0.88f, 0.84f, 0.98f);
+                config.HighlightTint = new Vector3(1.0f, 0.88f, 0.92f);
+                changed = true;
+            }
+
+            ImGui.Spacing();
             var temp = config.ColorTemp;
             if (ImGui.SliderFloat("色温（冷 ←→ 暖）", ref temp, -1f, 1f, "%.2f")) { config.ColorTemp = temp; changed = true; }
             var tint = config.ColorTint;
