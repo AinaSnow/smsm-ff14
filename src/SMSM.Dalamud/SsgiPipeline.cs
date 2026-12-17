@@ -28,14 +28,47 @@ public struct SsgiComputeSettings : IEquatable<SsgiComputeSettings>
     public override int GetHashCode() => HashCode.Combine(Enabled, RadiusPx, MaxDistance, BounceIntensity, AoIntensity, Thickness);
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct CinemaDofComputeSettings
+{
+    public bool Enabled;
+    public bool AutoFocus;
+    public float FocusDistance;
+    public float ApertureScale;
+    public float MaxRadiusPx;
+    public float Blades;
+    public float RotationRad;
+    public float HighlightBoost;
+    public float CatsEye;
+    public float RimBubble;
+    public float ChromaticAb;
+}
+
 /// <summary>
-/// Phase 3 DX11 Compute Shader pipeline for Half-Resolution 3D View-Space SSGI + Contact SSAO.
-/// Captures FF14's live Depth/Normal/CameraParameter during directionallighting, dispatches
-/// half-res SSGI + bilateral blur right before ToneMapping, and binds the result to PS slot t121.
+/// Phase 3 DX11 Compute Shader pipeline for Half-Resolution 3D View-Space SSGI + Contact SSAO,
+/// plus Full-Resolution Physical Cinema Depth of Field (t122).
 /// </summary>
 public sealed unsafe class SsgiPipeline : IDisposable
 {
     private const uint SsgiSrvSlot = 121;
+    private const uint CinemaDofSrvSlot = 122;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CinemaDofParamsCb
+    {
+        public float InvFullW;
+        public float InvFullH;
+        public float FocusDistance;
+        public float ApertureScale;
+        public float MaxRadiusPx;
+        public float Blades;
+        public float RotationRad;
+        public float HighlightBoost;
+        public float CatsEye;
+        public float RimBubble;
+        public float ChromaticAb;
+        public float AutoFocus;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SsgiParamsCb
@@ -64,15 +97,17 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     private ID3D11ComputeShader* _computeCs;
     private ID3D11ComputeShader* _blurCs;
+    private ID3D11ComputeShader* _dofCs;
     private ID3D11SamplerState* _linearClampSampler;
     private ID3D11Buffer* _ssgiParamsCb;
     private ID3D11Buffer* _blurParamsCb;
+    private ID3D11Buffer* _dofParamsCb;
 
-    // 1x1 neutral fallback texture (0, 0, 0, 1) when SSGI is off or G-buffer not yet captured.
+    // 1x1 neutral fallback texture (0 GI, 0 occlusion) when SSGI is off or G-buffer not yet captured.
     private ID3D11Texture2D* _fallbackTex;
     private ID3D11ShaderResourceView* _fallbackSrv;
 
-    // Half-res ping-pong targets (R16G16B16A16_FLOAT).
+    // Half-res ping-pong targets (R16G16B16A16_FLOAT) for SSGI.
     private uint _halfWidth;
     private uint _halfHeight;
     private ID3D11Texture2D* _rawTex;
@@ -81,6 +116,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Texture2D* _blurTex;
     private ID3D11UnorderedAccessView* _blurUav;
     private ID3D11ShaderResourceView* _blurSrv;
+
+    // Full-res target (R16G16B16A16_FLOAT) for Compute Cinema DoF.
+    private uint _dofWidth;
+    private uint _dofHeight;
+    private ID3D11Texture2D* _dofTex;
+    private ID3D11UnorderedAccessView* _dofUav;
+    private ID3D11ShaderResourceView* _dofSrv;
 
     // Live per-frame G-Buffer & snapshotted camera buffer captured once per frame.
     private ID3D11ShaderResourceView* _capturedDepthSrv;
@@ -91,15 +133,19 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     private readonly object _settingsLock = new();
     private SsgiComputeSettings _settings;
+    private CinemaDofComputeSettings _dofSettings;
     private uint _frameIndex;
     private long _dispatchCount;
+    private long _dofDispatchCount;
 
     public bool IsReady { get; private set; }
+    public bool IsDofReady => _dofCs != null && _dofParamsCb != null;
     public bool HasCapturedGBuffer => _capturedDepthSrv != null && _capturedNormalSrv != null && _cameraSnapshotCb != null;
     public bool CapturedThisFrame => _capturedThisFrame;
     public uint HalfWidth => _halfWidth;
     public uint HalfHeight => _halfHeight;
     public long DispatchCount => Volatile.Read(ref _dispatchCount);
+    public long DofDispatchCount => Volatile.Read(ref _dofDispatchCount);
     public string CaptureInfo { get; private set; } = "尚未捕获";
 
     public SsgiPipeline(IPluginLog log)
@@ -124,19 +170,24 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (_computeCs == null || _blurCs == null)
             return false;
 
+        var dofPath = Path.Combine(shaderDirectory, "dof_cinema_compute.bin");
+        if (File.Exists(dofPath))
+            _dofCs = CreateComputeShader(dofPath);
+
         if (!CreateStaticResources())
             return false;
 
         IsReady = true;
-        _log.Information("[SMSM] Phase 3 Compute SSGI + Bilateral Blur pipeline ready.");
+        _log.Information($"[SMSM] Phase 3 Compute SSGI + Bilateral Blur ready (Cinema DoF={IsDofReady}).");
         return true;
     }
 
-    public void UpdateSettings(SsgiComputeSettings settings)
+    public void UpdateSettings(SsgiComputeSettings settings, CinemaDofComputeSettings dofSettings)
     {
         lock (_settingsLock)
         {
             _settings = settings;
+            _dofSettings = dofSettings;
         }
     }
 
@@ -250,13 +301,18 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
 
         SsgiComputeSettings cfg;
+        CinemaDofComputeSettings dofCfg;
         lock (_settingsLock)
         {
             cfg = _settings;
+            dofCfg = _dofSettings;
         }
 
+        var runSsgi = cfg.Enabled;
+        var runDof = dofCfg.Enabled && IsDofReady;
+
         // Never run on stale G-buffer pointers from an older frame/zone (prevents indoor flicker).
-        if (!cfg.Enabled || !freshGBuffer || !HasCapturedGBuffer)
+        if ((!runSsgi && !runDof) || !freshGBuffer || !HasCapturedGBuffer)
         {
             BindFallback(context);
             return;
@@ -278,6 +334,49 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 return;
             }
 
+            ID3D11UnorderedAccessView* nullUav = null;
+            var nullSrvs = stackalloc ID3D11ShaderResourceView*[3] { null, null, null };
+            var nullCbs = stackalloc ID3D11Buffer*[2] { null, null };
+            var sampler = _linearClampSampler;
+
+            // Optional Pass 0: Full-res Compute Physical Cinema DoF -> t122.
+            if (runDof && EnsureDofTarget(fullW, fullH))
+            {
+                UpdateDofConstantBuffer(context, dofCfg, fullW, fullH);
+                var dofGroupsX = (fullW + 7u) / 8u;
+                var dofGroupsY = (fullH + 7u) / 8u;
+                var dofCbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _dofParamsCb };
+                var dofSrvs = stackalloc ID3D11ShaderResourceView*[2] { hdrSrv, _capturedDepthSrv };
+                var dofUav = _dofUav;
+
+                context->CSSetShader(_dofCs, null, 0);
+                context->CSSetSamplers(0, 1, &sampler);
+                context->CSSetConstantBuffers(0, 2, dofCbs);
+                context->CSSetShaderResources(0, 2, dofSrvs);
+                context->CSSetUnorderedAccessViews(0, 1, &dofUav, null);
+                context->Dispatch(dofGroupsX, dofGroupsY, 1);
+
+                context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                context->CSSetShaderResources(0, 2, nullSrvs);
+                context->CSSetConstantBuffers(0, 2, nullCbs);
+                context->CSSetShader(null, null, 0);
+
+                var dofFinalSrv = _dofSrv;
+                context->PSSetShaderResources(CinemaDofSrvSlot, 1, &dofFinalSrv);
+                Interlocked.Increment(ref _dofDispatchCount);
+            }
+            else
+            {
+                // Keep t122 pointing to original HDR scene as safe fallback.
+                context->PSSetShaderResources(CinemaDofSrvSlot, 1, &hdrSrv);
+            }
+
+            if (!runSsgi)
+            {
+                BindFallback(context);
+                return;
+            }
+
             var targetHalfW = Math.Max(fullW / 2, 1u);
             var targetHalfH = Math.Max(fullH / 2, 1u);
             if (!EnsureHalfResTargets(targetHalfW, targetHalfH))
@@ -293,7 +392,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
             var groupsY = (targetHalfH + 7u) / 8u;
 
             // Pass 1: Half-res 3D view-space SSGI + Contact SSAO.
-            var sampler = _linearClampSampler;
             var cbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _ssgiParamsCb };
             var srvs1 = stackalloc ID3D11ShaderResourceView*[3] { hdrSrv, _capturedDepthSrv, _capturedNormalSrv };
             var uav1 = _rawUav;
@@ -306,8 +404,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
             context->Dispatch(groupsX, groupsY, 1);
 
             // Unbind UAV before reading _rawSrv in Pass 2.
-            ID3D11UnorderedAccessView* nullUav = null;
-            var nullSrvs = stackalloc ID3D11ShaderResourceView*[3] { null, null, null };
             context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
             context->CSSetShaderResources(0, 3, nullSrvs);
 
@@ -323,7 +419,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
             context->Dispatch(groupsX, groupsY, 1);
 
             // Clean up CS bindings so FF14 never sees stale UAV/SRV hazards.
-            var nullCbs = stackalloc ID3D11Buffer*[2] { null, null };
             context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
             context->CSSetShaderResources(0, 3, nullSrvs);
             context->CSSetConstantBuffers(0, 2, nullCbs);
@@ -346,6 +441,72 @@ public sealed unsafe class SsgiPipeline : IDisposable
             var srv = _fallbackSrv;
             context->PSSetShaderResources(SsgiSrvSlot, 1, &srv);
         }
+    }
+
+    private void UpdateDofConstantBuffer(ID3D11DeviceContext* context, CinemaDofComputeSettings cfg, uint fullW, uint fullH)
+    {
+        var cb = new CinemaDofParamsCb
+        {
+            InvFullW = 1f / fullW,
+            InvFullH = 1f / fullH,
+            FocusDistance = Math.Clamp(cfg.FocusDistance, 0.3f, 80f),
+            ApertureScale = Math.Clamp(cfg.ApertureScale, 2f, 80f),
+            MaxRadiusPx = Math.Clamp(cfg.MaxRadiusPx, 6f, 48f),
+            Blades = cfg.Blades,
+            RotationRad = cfg.RotationRad,
+            HighlightBoost = Math.Clamp(cfg.HighlightBoost, 0f, 30f),
+            CatsEye = Math.Clamp(cfg.CatsEye, 0f, 1f),
+            RimBubble = Math.Clamp(cfg.RimBubble, 0f, 1f),
+            ChromaticAb = Math.Clamp(cfg.ChromaticAb, 0f, 1f),
+            AutoFocus = cfg.AutoFocus ? 1f : 0f,
+        };
+
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (context->Map((ID3D11Resource*)_dofParamsCb, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped).SUCCEEDED && mapped.pData != null)
+        {
+            Unsafe.WriteUnaligned(mapped.pData, cb);
+            context->Unmap((ID3D11Resource*)_dofParamsCb, 0);
+        }
+    }
+
+    private bool EnsureDofTarget(uint width, uint height)
+    {
+        if (_dofTex != null && _dofWidth == width && _dofHeight == height)
+            return true;
+
+        ReleaseDofTarget();
+
+        var desc = new D3D11_TEXTURE2D_DESC
+        {
+            Width = width,
+            Height = height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
+        };
+
+        if (!CreatePingPongTarget(&desc, out _dofTex, out _dofUav, out _dofSrv))
+        {
+            ReleaseDofTarget();
+            return false;
+        }
+
+        _dofWidth = width;
+        _dofHeight = height;
+        _log.Information($"[SMSM] Allocated full-res Cinema DoF target: {width}x{height} (R16G16B16A16_FLOAT)");
+        return true;
+    }
+
+    private void ReleaseDofTarget()
+    {
+        if (_dofSrv != null) { _dofSrv->Release(); _dofSrv = null; }
+        if (_dofUav != null) { _dofUav->Release(); _dofUav = null; }
+        if (_dofTex != null) { _dofTex->Release(); _dofTex = null; }
+        _dofWidth = 0;
+        _dofHeight = 0;
     }
 
     private void UpdateConstantBuffers(ID3D11DeviceContext* context, SsgiComputeSettings cfg, uint halfW, uint halfH)
@@ -416,6 +577,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         _ssgiParamsCb = CreateDynamicConstantBuffer((uint)sizeof(SsgiParamsCb));
         _blurParamsCb = CreateDynamicConstantBuffer((uint)sizeof(BlurParamsCb));
+        _dofParamsCb = CreateDynamicConstantBuffer((uint)sizeof(CinemaDofParamsCb));
         if (_ssgiParamsCb == null || _blurParamsCb == null)
             return false;
 
@@ -594,12 +756,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
         ReleaseCapturedGBuffer();
         if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; _cameraSnapshotSize = 0; }
         ReleaseHalfResTargets();
+        ReleaseDofTarget();
 
         if (_fallbackSrv != null) { _fallbackSrv->Release(); _fallbackSrv = null; }
         if (_fallbackTex != null) { _fallbackTex->Release(); _fallbackTex = null; }
+        if (_dofParamsCb != null) { _dofParamsCb->Release(); _dofParamsCb = null; }
         if (_blurParamsCb != null) { _blurParamsCb->Release(); _blurParamsCb = null; }
         if (_ssgiParamsCb != null) { _ssgiParamsCb->Release(); _ssgiParamsCb = null; }
         if (_linearClampSampler != null) { _linearClampSampler->Release(); _linearClampSampler = null; }
+        if (_dofCs != null) { _dofCs->Release(); _dofCs = null; }
         if (_blurCs != null) { _blurCs->Release(); _blurCs = null; }
         if (_computeCs != null) { _computeCs->Release(); _computeCs = null; }
     }

@@ -31,6 +31,7 @@ Tex2D sToneMap;
 #define cmp -
 Texture1D<float4> IniParams : register(t120);
 Texture2D<float4> SsgiTex : register(t121);
+Texture2D<float4> CinemaDofTex : register(t122);
 Texture2D<float4> StereoParams : register(t125);
 
 #include "Configuration.h"
@@ -76,6 +77,13 @@ void main (
   float4 fDest;
 
   color = sInput.T.Sample(sInput.S_s, v1.xy);
+  // Phase 2/3: SMSM Compute Cinema DoF (t122), enabled when IniParams[4].x > 0.5.
+  if (IniParams.Load(int2(4, 0)).x > 0.5)
+  {
+    float4 dofColor = CinemaDofTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+    if (!any(isnan(dofColor)) && !any(isinf(dofColor)))
+      color = dofColor;
+  }
   // S2c = S2b with a lighter default level added (user found medium a bit heavy).
   // S2b = S2 with highlight protection: sharpening fades out where the brightest of the
   // 13 taps approaches display white, so lamps keep soft glow and no dark rim.
@@ -419,6 +427,13 @@ void orig_dec (
   float4 fDest;
 
   color = sInput.T.Sample(sInput.S_s, v1.xy);
+  // Phase 2/3: SMSM Compute Cinema DoF (t122), enabled when IniParams[4].x > 0.5.
+  if (IniParams.Load(int2(4, 0)).x > 0.5)
+  {
+    float4 dofColor = CinemaDofTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+    if (!any(isnan(dofColor)) && !any(isinf(dofColor)))
+      color = dofColor;
+  }
   o0.w = color.w;
 
   color.xyz = max(float3(0,0,0), color.xyz);   // Some VFX produce negatives

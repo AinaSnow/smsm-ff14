@@ -141,27 +141,68 @@ public sealed class MainWindow : Window
 
         ImGui.Separator();
 
-        // D2 Cinema Physical Bokeh (GPose)
-        if (ImGui.CollapsingHeader("D2 电影级物理景深（GPose 专属）", ImGuiTreeNodeFlags.DefaultOpen))
+        // SMSM Compute Physical Cinema DoF (replaces game DoF completely)
+        if (ImGui.CollapsingHeader("SMSM 自研电影级物理景深（Compute DoF）", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            var d2 = config.CinemaBokehEnabled;
-            if (ImGui.Checkbox("启用 D2 物理光圈散景（36-tap 多边形/猫眼/色散）", ref d2))
+            ImGui.TextDisabled($"建议在 GPose 里关闭游戏自带景深 | DoF 调度：{hook.Ssgi.DofDispatchCount} 次");
+
+            var dofOn = config.ComputeDofEnabled;
+            if (ImGui.Checkbox("启用 SMSM 自研物理景深（64-tap 锐边多边形/猫眼/色散）", ref dofOn))
             {
-                config.CinemaBokehEnabled = d2;
+                config.ComputeDofEnabled = dofOn;
                 changed = true;
             }
 
-            ImGui.BeginDisabled(!config.CinemaBokehEnabled);
+            ImGui.BeginDisabled(!config.ComputeDofEnabled);
+
+            var onlyGpose = config.ComputeDofOnlyInGPose;
+            if (ImGui.Checkbox("仅在 GPose 摄影模式下生效", ref onlyGpose))
+            {
+                config.ComputeDofOnlyInGPose = onlyGpose;
+                changed = true;
+            }
+
+            var autoFocus = config.ComputeDofAutoFocus;
+            if (ImGui.Checkbox("自动对焦（锁定画面中心深度）", ref autoFocus))
+            {
+                config.ComputeDofAutoFocus = autoFocus;
+                changed = true;
+            }
+
+            if (!config.ComputeDofAutoFocus)
+            {
+                var focusDist = config.ComputeDofFocusDistance;
+                if (ImGui.SliderFloat("手动对焦距离 (m)", ref focusDist, 0.5f, 40f, "%.2f m"))
+                {
+                    config.ComputeDofFocusDistance = focusDist;
+                    changed = true;
+                }
+            }
+
+            var aperture = config.ComputeDofApertureScale;
+            if (ImGui.SliderFloat("虚化强度（光圈效果）", ref aperture, 4f, 65f, "%.1f"))
+            {
+                config.ComputeDofApertureScale = aperture;
+                changed = true;
+            }
+
+            var maxRad = config.ComputeDofMaxRadiusPx;
+            if (ImGui.SliderFloat("最大散景光斑半径 (px)", ref maxRad, 8f, 42f, "%.0f px"))
+            {
+                config.ComputeDofMaxRadiusPx = maxRad;
+                changed = true;
+            }
 
             if (ImGui.SmallButton("现代大光圈定焦"))
             {
                 config.BokehBlades = 0;
                 config.BokehRotationDeg = 0f;
-                config.BokehRadiusScale = 1.15f;
-                config.BokehHighlightBoost = 20f;
+                config.ComputeDofApertureScale = 26f;
+                config.ComputeDofMaxRadiusPx = 24f;
+                config.BokehHighlightBoost = 12f;
                 config.BokehCatsEye = 0.35f;
-                config.BokehRimBubble = 0.10f;
-                config.BokehChromaticAberration = 0.08f;
+                config.BokehRimBubble = 0.15f;
+                config.BokehChromaticAberration = 0.10f;
                 changed = true;
             }
             ImGui.SameLine();
@@ -169,10 +210,11 @@ public sealed class MainWindow : Window
             {
                 config.BokehBlades = 6;
                 config.BokehRotationDeg = 15f;
-                config.BokehRadiusScale = 1.25f;
-                config.BokehHighlightBoost = 28f;
+                config.ComputeDofApertureScale = 34f;
+                config.ComputeDofMaxRadiusPx = 28f;
+                config.BokehHighlightBoost = 18f;
                 config.BokehCatsEye = 0.55f;
-                config.BokehRimBubble = 0.25f;
+                config.BokehRimBubble = 0.35f;
                 config.BokehChromaticAberration = 0.25f;
                 changed = true;
             }
@@ -181,8 +223,9 @@ public sealed class MainWindow : Window
             {
                 config.BokehBlades = 0;
                 config.BokehRotationDeg = 0f;
-                config.BokehRadiusScale = 1.30f;
-                config.BokehHighlightBoost = 32f;
+                config.ComputeDofApertureScale = 34f;
+                config.ComputeDofMaxRadiusPx = 28f;
+                config.BokehHighlightBoost = 20f;
                 config.BokehCatsEye = 0.45f;
                 config.BokehRimBubble = 0.90f;
                 config.BokehChromaticAberration = 0.30f;
@@ -204,15 +247,8 @@ public sealed class MainWindow : Window
                 changed = true;
             }
 
-            var radius = config.BokehRadiusScale;
-            if (ImGui.SliderFloat("散景光斑大小", ref radius, 0.50f, 1.35f, "%.2fx"))
-            {
-                config.BokehRadiusScale = radius;
-                changed = true;
-            }
-
             var boost = config.BokehHighlightBoost;
-            if (ImGui.SliderFloat("高光光斑亮度", ref boost, 0f, 40f, "%.1f"))
+            if (ImGui.SliderFloat("高光光斑亮度", ref boost, 0f, 30f, "%.1f"))
             {
                 config.BokehHighlightBoost = boost;
                 changed = true;

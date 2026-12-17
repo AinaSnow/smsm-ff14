@@ -53,47 +53,65 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>GPose depth-of-field highlight bokeh level (0=Off, 1=Normal, 2=Strong) for legacy D1 mode.</summary>
     public BokehLevel BokehLevel { get; set; } = BokehLevel.Strong;
 
-    /// <summary>Enable D2 Cinema Physical Bokeh (36-tap polygonal aperture + cat's eye + rim + CA).</summary>
-    public bool CinemaBokehEnabled { get; set; } = true;
+    /// <summary>Legacy game-DoF D2 patch (keep false when using SMSM Compute Cinema DoF).</summary>
+    public bool CinemaBokehEnabled { get; set; } = false;
+
+    /// <summary>SMSM Compute Physical Cinema DoF (replaces game DoF completely; turn off game DoF in GPose).</summary>
+    public bool ComputeDofEnabled { get; set; } = true;
+
+    /// <summary>Only activate Compute Cinema DoF inside GPose.</summary>
+    public bool ComputeDofOnlyInGPose { get; set; } = true;
+
+    /// <summary>Auto-focus on screen center depth.</summary>
+    public bool ComputeDofAutoFocus { get; set; } = true;
+
+    /// <summary>Manual focus distance in meters (0.5..40).</summary>
+    public float ComputeDofFocusDistance { get; set; } = 3.5f;
+
+    /// <summary>Aperture blur strength (4..65).</summary>
+    public float ComputeDofApertureScale { get; set; } = 28f;
+
+    /// <summary>Max bokeh disc radius in full-res pixels (8..42).</summary>
+    public float ComputeDofMaxRadiusPx { get; set; } = 24f;
 
     /// <summary>Aperture blade count: 0=Circle, 5=Pentagon, 6=Hexagon, 8=Octagon.</summary>
     public int BokehBlades { get; set; } = 6;
 
-    /// <summary>Aperture blade rotation angle in degrees (0..360).</summary>
+    /// <summary>Aperture blade rotation angle in degrees (0..90).</summary>
     public float BokehRotationDeg { get; set; } = 15f;
 
-    /// <summary>Blur disc radius multiplier (0.5..1.8).</summary>
+    /// <summary>Legacy D2 blur disc radius multiplier.</summary>
     public float BokehRadiusScale { get; set; } = 1.15f;
 
-    /// <summary>Highlight luminance boost factor (0..40).</summary>
-    public float BokehHighlightBoost { get; set; } = 22f;
+    /// <summary>Highlight luminance boost factor (0..25).</summary>
+    public float BokehHighlightBoost { get; set; } = 12f;
 
     /// <summary>Cat's-eye optical vignetting near screen edges (0..1).</summary>
     public float BokehCatsEye { get; set; } = 0.45f;
 
     /// <summary>Vintage soap-bubble rim emphasis on bokeh edges (0..1).</summary>
-    public float BokehRimBubble { get; set; } = 0.25f;
+    public float BokehRimBubble { get; set; } = 0.35f;
 
     /// <summary>Lateral chromatic aberration on out-of-focus bokeh (0..1).</summary>
-    public float BokehChromaticAberration { get; set; } = 0.20f;
+    public float BokehChromaticAberration { get; set; } = 0.25f;
 
     /// <summary>Phase 3: Enable Half-Resolution Compute SSGI + Contact SSAO.</summary>
     public bool SsgiEnabled { get; set; } = true;
 
     /// <summary>Indirect light bounce intensity (0..3.0).</summary>
-    public float SsgiBounceIntensity { get; set; } = 1.25f;
+    public float SsgiBounceIntensity { get; set; } = 0.85f;
 
     /// <summary>Contact ambient occlusion strength (0..1.5).</summary>
-    public float SsgiAoIntensity { get; set; } = 0.75f;
+    public float SsgiAoIntensity { get; set; } = 0.65f;
 
     /// <summary>Screen-space trace radius in full-res pixels (16..180).</summary>
-    public float SsgiRadiusPx { get; set; } = 80f;
+    public float SsgiRadiusPx { get; set; } = 72f;
 
     /// <summary>Max 3D interaction distance in meters (1..12).</summary>
-    public float SsgiMaxDistance { get; set; } = 4.5f;
+    public float SsgiMaxDistance { get; set; } = 4.0f;
 
     /// <summary>Depth thickness rejection in meters (0.25..4.0).</summary>
-    public float SsgiThickness { get; set; } = 1.2f;
+    public float SsgiThickness { get; set; } = 1.15f;
 
     /// <summary>SSGI debug view: 0=Normal Blend, 1=Indirect GI Only, 2=Contact AO Only.</summary>
     public int SsgiDebugMode { get; set; } = 0;
