@@ -100,6 +100,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public uint HalfWidth => _halfWidth;
     public uint HalfHeight => _halfHeight;
     public long DispatchCount => Volatile.Read(ref _dispatchCount);
+    public string CaptureInfo { get; private set; } = "尚未捕获";
 
     public SsgiPipeline(IPluginLog log)
     {
@@ -144,31 +145,36 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (!IsReady || _capturedThisFrame)
             return;
 
+        ID3D11Buffer* camCb = null;
+        context->PSGetConstantBuffers(1, 1, &camCb);
+        if (camCb == null)
+            return;
+
         ID3D11ShaderResourceView* depth = null;
         ID3D11ShaderResourceView* normal = null;
-        ID3D11Buffer* camCb = null;
-
-        context->PSGetShaderResources(0, 1, &depth);
-        context->PSGetShaderResources(3, 1, &normal);
-        context->PSGetConstantBuffers(1, 1, &camCb);
 
         try
         {
-            if (depth == null || normal == null || camCb == null)
+            // Fast filter: FF14's g_CameraParameter is exactly 944 bytes.
+            D3D11_BUFFER_DESC cbDesc;
+            camCb->GetDesc(&cbDesc);
+            if (cbDesc.ByteWidth != 944)
                 return;
 
-            // Validate full-screen G-buffer dimensions (skip shadow maps / tiny auxiliary targets).
-            if (!TryGetSrvDimensions(depth, out var dw, out var dh) ||
-                !TryGetSrvDimensions(normal, out var nw, out var nh) ||
+            context->PSGetShaderResources(0, 1, &depth);
+            context->PSGetShaderResources(3, 1, &normal);
+            if (depth == null || normal == null)
+                return;
+
+            // Validate full-screen G-buffer dimensions and depth/normal formats.
+            if (!TryGetSrvInfo(depth, out var dw, out var dh, out var dFmt) ||
+                !TryGetSrvInfo(normal, out var nw, out var nh, out var nFmt) ||
                 dw < 640 || dh < 360 || dw != nw || dh != nh)
             {
                 return;
             }
 
-            // Snapshot g_CameraParameter via CopyResource so FF14's dynamic ring buffer never corrupts it mid-frame.
-            D3D11_BUFFER_DESC cbDesc;
-            camCb->GetDesc(&cbDesc);
-            if (cbDesc.ByteWidth < 288) // Needs at least camera[0..17] (18 * 16 = 288 bytes)
+            if (!IsDepthFormat(dFmt) || IsDepthFormat(nFmt))
                 return;
 
             if (!EnsureCameraSnapshotBuffer(cbDesc.ByteWidth))
@@ -182,14 +188,25 @@ public sealed unsafe class SsgiPipeline : IDisposable
             _capturedDepthSrv = depth;
             _capturedNormalSrv = normal;
             _capturedThisFrame = true;
+            CaptureInfo = $"{dw}x{dh} D={dFmt} N={nFmt}";
         }
         finally
         {
             if (depth != null) depth->Release();
             if (normal != null) normal->Release();
-            if (camCb != null) camCb->Release();
+            camCb->Release();
         }
     }
+
+    private static bool IsDepthFormat(DXGI_FORMAT fmt) => fmt is
+        DXGI_FORMAT.DXGI_FORMAT_R24_UNORM_X8_TYPELESS or
+        DXGI_FORMAT.DXGI_FORMAT_R32_FLOAT or
+        DXGI_FORMAT.DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS or
+        DXGI_FORMAT.DXGI_FORMAT_R24G8_TYPELESS or
+        DXGI_FORMAT.DXGI_FORMAT_R32_TYPELESS or
+        DXGI_FORMAT.DXGI_FORMAT_R32G8X24_TYPELESS or
+        DXGI_FORMAT.DXGI_FORMAT_D24_UNORM_S8_UINT or
+        DXGI_FORMAT.DXGI_FORMAT_D32_FLOAT;
 
     private bool EnsureCameraSnapshotBuffer(uint byteWidth)
     {
@@ -505,9 +522,17 @@ public sealed unsafe class SsgiPipeline : IDisposable
     }
 
     private static bool TryGetSrvDimensions(ID3D11ShaderResourceView* srv, out uint width, out uint height)
+        => TryGetSrvInfo(srv, out width, out height, out _);
+
+    private static bool TryGetSrvInfo(ID3D11ShaderResourceView* srv, out uint width, out uint height, out DXGI_FORMAT format)
     {
         width = 0;
         height = 0;
+        format = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN;
+
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
+        srv->GetDesc(&srvDesc);
+        format = srvDesc.Format;
 
         ID3D11Resource* res = null;
         srv->GetResource(&res);
@@ -527,6 +552,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 tex2d->GetDesc(&desc);
                 width = desc.Width;
                 height = desc.Height;
+                if (format == DXGI_FORMAT.DXGI_FORMAT_UNKNOWN)
+                    format = desc.Format;
                 return true;
             }
             finally

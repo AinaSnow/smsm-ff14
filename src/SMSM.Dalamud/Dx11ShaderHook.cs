@@ -418,15 +418,19 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         if (_shuttingDown || _bypassAll || context != _immediateContext)
             return;
 
-        if (_pendingCaptureGBuffer)
-        {
-            _pendingCaptureGBuffer = false;
-            Ssgi.CaptureGBufferOnRenderThread(context);
-        }
-        else if (_pendingRunSsgi)
+        if (_pendingRunSsgi)
         {
             _pendingRunSsgi = false;
             Ssgi.ExecuteAndBindOnRenderThread(context);
+            return;
+        }
+
+        // Universal G-Buffer capture: checks b1==944 (g_CameraParameter) + t0(Depth) + t3(Normal)
+        // until captured ONCE per frame, working seamlessly both indoors and outdoors.
+        if (!Ssgi.CapturedThisFrame)
+        {
+            _pendingCaptureGBuffer = false;
+            Ssgi.CaptureGBufferOnRenderThread(context);
         }
     }
 

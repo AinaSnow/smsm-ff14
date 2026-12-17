@@ -248,7 +248,7 @@ public sealed class MainWindow : Window
             var ssgi = hook.Ssgi;
             var ssgiStatus = ssgi.IsReady
                 ? (ssgi.HasCapturedGBuffer
-                    ? $"Compute 管线运行中 ({ssgi.HalfWidth}x{ssgi.HalfHeight}, 调度 {ssgi.DispatchCount} 次)"
+                    ? $"Compute 运行中 ({ssgi.HalfWidth}x{ssgi.HalfHeight}, 调度 {ssgi.DispatchCount} 次 | {ssgi.CaptureInfo})"
                     : "Compute 管线就绪（等待 G-Buffer 捕获）")
                 : "Compute 着色器未加载";
             ImGui.TextDisabled(ssgiStatus);
