@@ -1,14 +1,18 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game.Control;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Environment;
+using Lumina.Excel.Sheets;
 
 namespace SMSM.Dalamud;
 
-public sealed class Plugin : IDalamudPlugin
+public sealed unsafe class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/smsm";
 
@@ -17,6 +21,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly IFramework _framework;
     private readonly IClientState _clientState;
     private readonly ICondition _condition;
+    private readonly IDataManager _dataManager;
+    private readonly IObjectTable _objectTable;
+    private readonly ITargetManager _targetManager;
     private readonly IPluginLog _log;
 
     private readonly WindowSystem _windowSystem = new("SMSM.Dalamud");
@@ -29,9 +36,22 @@ public sealed class Plugin : IDalamudPlugin
     public bool HoldToCompareVanilla { get; set; }
     public bool IsPickingFocusPoint { get; set; }
 
+    // Live environment & target tracking telemetry
+    public float CurrentEorzeaHour { get; private set; } = 12f;
+    public byte CurrentWeatherId { get; private set; }
+    public string CurrentWeatherName { get; private set; } = "未知";
+    public bool IsRaining { get; private set; }
+    public float LiveRainWetness { get; private set; }
+    public float? TrackedTargetDistance { get; private set; }
+    public string TrackedTargetName { get; private set; } = "无";
+
     private SceneMode _lastAppliedSceneMode = (SceneMode)(-1);
     private bool _lastHoldCompare;
+    private float _lastSyncedWetness = -1f;
+    private float _lastSyncedTargetDist = -1f;
+    private string _lastAppliedEnvBucket = string.Empty;
     private long _focusIndicatorUntilTick;
+    private readonly Dictionary<byte, (string Name, bool Wet)> _weatherCache = new();
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -40,6 +60,8 @@ public sealed class Plugin : IDalamudPlugin
         IClientState clientState,
         ICondition condition,
         IDataManager dataManager,
+        IObjectTable objectTable,
+        ITargetManager targetManager,
         IGameInteropProvider interop,
         IPluginLog log)
     {
@@ -48,6 +70,9 @@ public sealed class Plugin : IDalamudPlugin
         _framework = framework;
         _clientState = clientState;
         _condition = condition;
+        _dataManager = dataManager;
+        _objectTable = objectTable;
+        _targetManager = targetManager;
         _log = log;
 
         Config = _pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
@@ -58,6 +83,10 @@ public sealed class Plugin : IDalamudPlugin
         if (ShaderHook.Initialize(shaderDir))
         {
             Scanner.ScanLoadedShaders(ShaderHook);
+            if (!string.IsNullOrWhiteSpace(Config.LutFilePath) && File.Exists(Config.LutFilePath))
+            {
+                ShaderHook.Ssgi.LoadCubeLutFromFile(Config.LutFilePath, out _);
+            }
             SyncParametersToGpu();
         }
 
@@ -111,11 +140,165 @@ public sealed class Plugin : IDalamudPlugin
         var sceneMode = DetectSceneMode();
         CurrentSceneMode = sceneMode;
 
-        if (sceneMode != _lastAppliedSceneMode || HoldToCompareVanilla != _lastHoldCompare)
+        UpdateEnvironmentState((float)framework.UpdateDelta.TotalSeconds);
+        UpdateTrackedTargetDistance();
+        TryApplyEnvAutoPreset();
+
+        var needSync = sceneMode != _lastAppliedSceneMode ||
+                       HoldToCompareVanilla != _lastHoldCompare ||
+                       MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
+                       (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f);
+
+        if (needSync)
         {
             _lastAppliedSceneMode = sceneMode;
             _lastHoldCompare = HoldToCompareVanilla;
+            _lastSyncedWetness = LiveRainWetness;
+            _lastSyncedTargetDist = TrackedTargetDistance ?? -1f;
             SyncParametersToGpu();
+        }
+    }
+
+    private void UpdateEnvironmentState(float dt)
+    {
+        var env = EnvManager.Instance();
+        if (env == null)
+            return;
+
+        CurrentEorzeaHour = (env->DayTimeSeconds / 3600f) % 24f;
+        if (CurrentEorzeaHour < 0f) CurrentEorzeaHour += 24f;
+
+        var weatherId = env->ActiveWeather;
+        if (weatherId != CurrentWeatherId || CurrentWeatherName == "未知")
+        {
+            CurrentWeatherId = weatherId;
+            var info = LookupWeather(weatherId);
+            CurrentWeatherName = info.Name;
+            IsRaining = info.Wet;
+        }
+
+        // Smoothly transition rain puddle wetness over ~2.5s.
+        var targetWet = IsRaining ? 1f : 0f;
+        var step = Math.Clamp(dt * 0.4f, 0.005f, 0.1f);
+        LiveRainWetness = LiveRainWetness < targetWet
+            ? Math.Min(targetWet, LiveRainWetness + step)
+            : Math.Max(targetWet, LiveRainWetness - step);
+    }
+
+    private (string Name, bool Wet) LookupWeather(byte weatherId)
+    {
+        if (_weatherCache.TryGetValue(weatherId, out var cached))
+            return cached;
+
+        var name = $"天气 #{weatherId}";
+        var wet = weatherId is 7 or 8 or 10; // Rain, Showers, Thunderstorms
+        try
+        {
+            var sheet = _dataManager.GetExcelSheet<Weather>();
+            if (sheet != null && sheet.TryGetRow(weatherId, out var row))
+            {
+                var rowName = row.Name.ExtractText();
+                if (!string.IsNullOrWhiteSpace(rowName))
+                {
+                    name = rowName;
+                    wet = wet ||
+                          rowName.Contains("Rain", StringComparison.OrdinalIgnoreCase) ||
+                          rowName.Contains("Shower", StringComparison.OrdinalIgnoreCase) ||
+                          rowName.Contains("Storm", StringComparison.OrdinalIgnoreCase) ||
+                          rowName.Contains("雨") ||
+                          rowName.Contains("暴雨") ||
+                          rowName.Contains("雷雨");
+                }
+            }
+        }
+        catch { /* fallback to ID */ }
+
+        var entry = (name, wet);
+        _weatherCache[weatherId] = entry;
+        return entry;
+    }
+
+    private void UpdateTrackedTargetDistance()
+    {
+        if (!Config.ComputeDofTrackTarget)
+        {
+            TrackedTargetDistance = null;
+            TrackedTargetName = "未启用";
+            return;
+        }
+
+        var target = _targetManager.Target ?? _objectTable.LocalPlayer;
+        if (target == null)
+        {
+            TrackedTargetDistance = null;
+            TrackedTargetName = "无目标";
+            return;
+        }
+
+        var camMgr = CameraManager.Instance();
+        var activeCam = camMgr != null ? camMgr->GetActiveCamera() : null;
+        if (activeCam == null)
+        {
+            TrackedTargetDistance = null;
+            return;
+        }
+
+        var camPos = activeCam->CameraBase.SceneCamera.Object.Position;
+        var targetHeadPos = target.Position + new Vector3(0f, 1.35f, 0f);
+        TrackedTargetDistance = Vector3.Distance(camPos, targetHeadPos);
+        TrackedTargetName = target.Name.TextValue;
+    }
+
+    private void TryApplyEnvAutoPreset()
+    {
+        if (!Config.EnableEnvAutoPresets || Config.SavedPresets.Count == 0)
+            return;
+
+        string bucket;
+        string targetPreset;
+        if (IsRaining && !string.IsNullOrWhiteSpace(Config.PresetForRain))
+        {
+            bucket = "Rain";
+            targetPreset = Config.PresetForRain;
+        }
+        else if (CurrentEorzeaHour >= 17f && CurrentEorzeaHour < 20f && !string.IsNullOrWhiteSpace(Config.PresetForDusk))
+        {
+            bucket = "Dusk";
+            targetPreset = Config.PresetForDusk;
+        }
+        else if ((CurrentEorzeaHour >= 20f || CurrentEorzeaHour < 6f) && !string.IsNullOrWhiteSpace(Config.PresetForNight))
+        {
+            bucket = "Night";
+            targetPreset = Config.PresetForNight;
+        }
+        else
+        {
+            bucket = "Day";
+            targetPreset = Config.PresetForDay;
+        }
+
+        if (bucket == _lastAppliedEnvBucket || string.IsNullOrWhiteSpace(targetPreset))
+            return;
+
+        _lastAppliedEnvBucket = bucket;
+        if (Config.SavedPresets.TryGetValue(targetPreset, out var code))
+        {
+            // Keep EnableEnvAutoPresets & bindings intact when switching presets.
+            var keepEnv = Config.EnableEnvAutoPresets;
+            var pDay = Config.PresetForDay;
+            var pDusk = Config.PresetForDusk;
+            var pNight = Config.PresetForNight;
+            var pRain = Config.PresetForRain;
+
+            if (Config.TryImportShareCode(code, out _))
+            {
+                Config.EnableEnvAutoPresets = keepEnv;
+                Config.PresetForDay = pDay;
+                Config.PresetForDusk = pDusk;
+                Config.PresetForNight = pNight;
+                Config.PresetForRain = pRain;
+                SyncParametersToGpu();
+            }
         }
     }
 
@@ -138,11 +321,14 @@ public sealed class Plugin : IDalamudPlugin
         var buffer = IniParamsBuffer.FromConfiguration(
             Config,
             CurrentSceneMode,
+            LiveRainWetness,
+            TrackedTargetDistance,
             out var bypass,
             out var ssgiCompute,
             out var dofCompute,
             out var studioCompute,
             out var bloomCompute,
+            out var ssrCompute,
             out var filmGrading);
 
         if (HoldToCompareVanilla)
@@ -154,10 +340,11 @@ public sealed class Plugin : IDalamudPlugin
             studioCompute.RimEnabled = false;
             studioCompute.FogEnabled = false;
             bloomCompute.Enabled = false;
+            ssrCompute.Enabled = false;
         }
 
         ShaderHook.UpdateParameters(buffer, bypass);
-        ShaderHook.Ssgi.UpdateSettings(ssgiCompute, dofCompute, studioCompute, bloomCompute, filmGrading);
+        ShaderHook.Ssgi.UpdateSettings(ssgiCompute, dofCompute, studioCompute, bloomCompute, ssrCompute, filmGrading);
     }
 
     private void DrawUi()
@@ -185,6 +372,7 @@ public sealed class Plugin : IDalamudPlugin
 
             if (!ImGui.GetIO().WantCaptureMouse && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             {
+                Config.ComputeDofTrackTarget = false;
                 Config.ComputeDofAutoFocus = true;
                 Config.ComputeDofFocusX = Math.Clamp((mouse.X - vpPos.X) / vpSize.X, 0.02f, 0.98f);
                 Config.ComputeDofFocusY = Math.Clamp((mouse.Y - vpPos.Y) / vpSize.Y, 0.02f, 0.98f);

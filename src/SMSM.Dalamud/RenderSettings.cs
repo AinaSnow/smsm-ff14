@@ -86,6 +86,20 @@ public struct BloomSettings
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct SsrSettings
+{
+    public bool Enabled;
+    public float Wetness;
+    public float Strength;
+    public float MaxDistance;
+    public float Thickness;
+    public bool GroundOnly;
+    public float FresnelPower;
+
+    public readonly bool AnyActive => Enabled && Wetness > 0.001f && Strength > 0.001f;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct FilmGradingSettings
 {
     public float ColorTemp;
@@ -97,6 +111,9 @@ public struct FilmGradingSettings
     public Vector3 ShadowTint;
     public float SplitStrength;
     public Vector3 HighlightTint;
+    public bool LutEnabled;
+    public float LutIntensity;
+    public float SplitCompareX;
 }
 
 public readonly record struct GpuTimingSnapshot(

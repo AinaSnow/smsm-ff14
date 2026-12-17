@@ -21,6 +21,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private const uint CinemaDofSrvSlot = 122;
     private const uint CinemaBloomSrvSlot = 123;
     private const uint StudioFxSrvSlot = 124;
+    private const uint SsrSrvSlot = 126;
+    private const uint LutSrvSlot = 127;
     private const uint FilmCbSlot = 12;
     private const int QueryRingSize = 3;
 
@@ -71,6 +73,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct SsrParamsCb
+    {
+        public float InvHalfW, InvHalfH, Wetness, MaxDistance;
+        public float Thickness, GroundOnly, FresnelPower, PuddleScale;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct FilmGradingCb
     {
         public float BloomEnable, StudioFxEnable, ColorTemp, ColorTint;
@@ -79,6 +88,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float SplitStrength;
         public Vector3 HighlightTint;
         public float FrameSeed;
+        public float SsrEnable, SsrStrength, LutEnable, LutIntensity;
+        public float SplitCompareX, Pad0, Pad1, Pad2;
     }
 
     private struct GpuTimerFrame
@@ -101,6 +112,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11ComputeShader* _dofTentCs;
     private ID3D11ComputeShader* _studioCs;
     private ID3D11ComputeShader* _bloomCs;
+    private ID3D11ComputeShader* _ssrCs;
 
     private ID3D11SamplerState* _linearClampSampler;
     private ID3D11Buffer* _ssgiParamsCb;
@@ -109,6 +121,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _dofTentCb;
     private ID3D11Buffer* _studioParamsCb;
     private ID3D11Buffer* _bloomParamsCb;
+    private ID3D11Buffer* _ssrParamsCb;
     private ID3D11Buffer* _filmCb;
 
     // 1x1 neutral fallback texture (0, 0, 0, 0).
@@ -139,6 +152,19 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11UnorderedAccessView* _bloomUav;
     private ID3D11ShaderResourceView* _bloomSrv;
 
+    // Half-res target for Compute SSR & Rain Wet Ground.
+    private uint _ssrWidth, _ssrHeight;
+    private ID3D11Texture2D* _ssrTex;
+    private ID3D11UnorderedAccessView* _ssrUav;
+    private ID3D11ShaderResourceView* _ssrSrv;
+
+    // 3D .cube LUT Texture3D + SRV (t127).
+    private readonly object _lutLock = new();
+    private ID3D11Texture3D* _lutTex;
+    private ID3D11ShaderResourceView* _lutSrv;
+    public string LoadedLutName { get; private set; } = "未加载";
+    public bool HasLoadedLut => _lutSrv != null;
+
     // Live per-frame G-Buffer & snapshotted camera buffer captured once per frame.
     private ID3D11ShaderResourceView* _capturedDepthSrv;
     private ID3D11ShaderResourceView* _capturedNormalSrv;
@@ -156,6 +182,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private CinemaDofComputeSettings _dofSettings;
     private StudioAtmoSettings _studioSettings;
     private BloomSettings _bloomSettings;
+    private SsrSettings _ssrSettings;
     private FilmGradingSettings _filmSettings;
 
     private uint _frameIndex;
@@ -166,6 +193,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool IsDofReady => _dofCs != null && _dofParamsCb != null;
     public bool IsStudioReady => _studioCs != null && _studioParamsCb != null;
     public bool IsBloomReady => _bloomCs != null && _bloomParamsCb != null;
+    public bool IsSsrReady => _ssrCs != null && _ssrParamsCb != null;
     public bool HasCapturedGBuffer => _capturedDepthSrv != null && _capturedNormalSrv != null && _cameraSnapshotCb != null;
     public bool CapturedThisFrame => _capturedThisFrame;
     public uint HalfWidth => _halfWidth;
@@ -201,6 +229,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _dofTentCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "dof_cinema_tent.bin"));
         _studioCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "studio_fx_compute.bin"));
         _bloomCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "bloom_compute.bin"));
+        _ssrCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "ssr_compute.bin"));
 
         if (!CreateStaticResources())
             return false;
@@ -208,8 +237,83 @@ public sealed unsafe class SsgiPipeline : IDisposable
         CreateGpuTimerQueries();
 
         IsReady = true;
-        _log.Information($"[SMSM] Unified Compute Pipeline ready (SSGI=true, DoF={IsDofReady}, StudioFX={IsStudioReady}, Bloom={IsBloomReady}).");
+        _log.Information($"[SMSM] Unified Compute Pipeline ready (SSGI=true, DoF={IsDofReady}, StudioFX={IsStudioReady}, Bloom={IsBloomReady}, SSR={IsSsrReady}).");
         return true;
+    }
+
+    public bool LoadCubeLutFromFile(string path, out string statusMessage)
+    {
+        if (!IsReady || _device == null)
+        {
+            statusMessage = "DX11 设备尚未就绪";
+            return false;
+        }
+
+        if (!CubeLutLoader.TryLoad(path, out var parsed, out var err))
+        {
+            statusMessage = err;
+            return false;
+        }
+
+        var desc = new D3D11_TEXTURE3D_DESC
+        {
+            Width = (uint)parsed.Size,
+            Height = (uint)parsed.Size,
+            Depth = (uint)parsed.Size,
+            MipLevels = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT,
+            Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
+        };
+
+        fixed (float* pData = parsed.RgbaData)
+        {
+            var init = new D3D11_SUBRESOURCE_DATA
+            {
+                pSysMem = pData,
+                SysMemPitch = (uint)(parsed.Size * 16),
+                SysMemSlicePitch = (uint)(parsed.Size * parsed.Size * 16),
+            };
+
+            ID3D11Texture3D* newTex = null;
+            var hr = _device->CreateTexture3D(&desc, &init, &newTex);
+            if (hr.FAILED || newTex == null)
+            {
+                statusMessage = $"创建 3D LUT 纹理失败: 0x{hr.Value:X8}";
+                return false;
+            }
+
+            ID3D11ShaderResourceView* newSrv = null;
+            hr = _device->CreateShaderResourceView((ID3D11Resource*)newTex, null, &newSrv);
+            if (hr.FAILED || newSrv == null)
+            {
+                newTex->Release();
+                statusMessage = $"创建 3D LUT SRV 失败: 0x{hr.Value:X8}";
+                return false;
+            }
+
+            lock (_lutLock)
+            {
+                if (_lutSrv != null) _lutSrv->Release();
+                if (_lutTex != null) _lutTex->Release();
+                _lutTex = newTex;
+                _lutSrv = newSrv;
+                LoadedLutName = $"{parsed.Title} ({parsed.Size}³)";
+            }
+        }
+
+        statusMessage = $"已加载 LUT：{LoadedLutName}";
+        return true;
+    }
+
+    public void ClearCubeLut()
+    {
+        lock (_lutLock)
+        {
+            if (_lutSrv != null) { _lutSrv->Release(); _lutSrv = null; }
+            if (_lutTex != null) { _lutTex->Release(); _lutTex = null; }
+            LoadedLutName = "未加载";
+        }
     }
 
     public void UpdateSettings(
@@ -217,6 +321,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         CinemaDofComputeSettings dof,
         StudioAtmoSettings studio,
         BloomSettings bloom,
+        SsrSettings ssr,
         FilmGradingSettings film)
     {
         lock (_settingsLock)
@@ -225,6 +330,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             _dofSettings = dof;
             _studioSettings = studio;
             _bloomSettings = bloom;
+            _ssrSettings = ssr;
             _filmSettings = film;
         }
     }
@@ -300,6 +406,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         CinemaDofComputeSettings dofCfg;
         StudioAtmoSettings studioCfg;
         BloomSettings bloomCfg;
+        SsrSettings ssrCfg;
         FilmGradingSettings filmCfg;
         lock (_settingsLock)
         {
@@ -307,6 +414,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             dofCfg = _dofSettings;
             studioCfg = _studioSettings;
             bloomCfg = _bloomSettings;
+            ssrCfg = _ssrSettings;
             filmCfg = _filmSettings;
         }
 
@@ -317,7 +425,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (hdrSrv == null)
         {
             BindFallback(context);
-            UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false);
+            UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false, ssrActive: false, ssrStrength: 0f);
             return;
         }
 
@@ -326,7 +434,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             if (!TryGetSrvDimensions(hdrSrv, out var fullW, out var fullH) || fullW < 16 || fullH < 16)
             {
                 BindFallback(context);
-                UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false);
+                UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false, ssrActive: false, ssrStrength: 0f);
                 return;
             }
 
@@ -334,6 +442,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             var runStudio = canUse3D && studioCfg.AnyActive && IsStudioReady;
             var runDof = canUse3D && dofCfg.Enabled && IsDofReady;
             var runSsgi = canUse3D && ssgiCfg.Enabled;
+            var runSsr = canUse3D && ssrCfg.AnyActive && IsSsrReady;
             var runBloom = bloomCfg.AnyActive && IsBloomReady;
 
             // Read back oldest timer frame (non-stalling) and begin current frame query.
@@ -487,6 +596,41 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
             if (timerActive) context->End((ID3D11Asynchronous*)q.TsAfterSsgi);
 
+            // Pass D0: Half-Res Compute SSR & Rain Wet Ground -> t126.
+            var ssrRan = false;
+            if (runSsr)
+            {
+                var sW = Math.Max(fullW / 2, 1u);
+                var sH = Math.Max(fullH / 2, 1u);
+                if (EnsureTarget(sW, sH, ref _ssrWidth, ref _ssrHeight, ref _ssrTex, ref _ssrUav, ref _ssrSrv))
+                {
+                    UpdateSsrCb(context, ssrCfg, sW, sH);
+                    var sCbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _ssrParamsCb };
+                    var sSrvs = stackalloc ID3D11ShaderResourceView*[3] { sceneForDownstream, _capturedDepthSrv, _capturedNormalSrv };
+                    var sUav = _ssrUav;
+
+                    context->CSSetShader(_ssrCs, null, 0);
+                    context->CSSetSamplers(0, 1, &sampler);
+                    context->CSSetConstantBuffers(0, 2, sCbs);
+                    context->CSSetShaderResources(0, 3, sSrvs);
+                    context->CSSetUnorderedAccessViews(0, 1, &sUav, null);
+                    context->Dispatch((sW + 7u) / 8u, (sH + 7u) / 8u, 1);
+
+                    context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                    context->CSSetShaderResources(0, 3, nullSrvs);
+                    context->CSSetConstantBuffers(0, 2, nullCbs);
+
+                    var sFinal = _ssrSrv;
+                    context->PSSetShaderResources(SsrSrvSlot, 1, &sFinal);
+                    ssrRan = true;
+                }
+            }
+            if (!ssrRan && _fallbackSrv != null)
+            {
+                var fb = _fallbackSrv;
+                context->PSSetShaderResources(SsrSrvSlot, 1, &fb);
+            }
+
             // Pass D: Quarter-Res Physical Cinema Bloom + Anamorphic Flare -> t123.
             var bloomRan = false;
             if (runBloom)
@@ -530,7 +674,27 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
 
             context->CSSetShader(null, null, 0);
-            UpdateAndBindFilmCb(context, filmCfg, bloomActive: bloomRan, studioActive: studioRan);
+
+            // Bind 3D LUT SRV to t127 if loaded.
+            var lutReady = false;
+            lock (_lutLock)
+            {
+                if (_lutSrv != null && filmCfg.LutEnabled)
+                {
+                    var lutSrv = _lutSrv;
+                    context->PSSetShaderResources(LutSrvSlot, 1, &lutSrv);
+                    lutReady = true;
+                }
+            }
+
+            UpdateAndBindFilmCb(
+                context,
+                filmCfg,
+                bloomActive: bloomRan,
+                studioActive: studioRan,
+                ssrActive: ssrRan,
+                ssrStrength: ssrCfg.Strength,
+                lutActive: lutReady);
         }
         finally
         {
@@ -538,7 +702,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
-    private void UpdateAndBindFilmCb(ID3D11DeviceContext* context, FilmGradingSettings cfg, bool bloomActive, bool studioActive)
+    private void UpdateAndBindFilmCb(
+        ID3D11DeviceContext* context,
+        FilmGradingSettings cfg,
+        bool bloomActive,
+        bool studioActive,
+        bool ssrActive = false,
+        float ssrStrength = 0f,
+        bool lutActive = false)
     {
         if (_filmCb == null)
             return;
@@ -557,11 +728,31 @@ public sealed unsafe class SsgiPipeline : IDisposable
             SplitStrength = Math.Clamp(cfg.SplitStrength, 0f, 1f),
             HighlightTint = cfg.HighlightTint,
             FrameSeed = (_frameIndex % 1024u) * 0.137f,
+            SsrEnable = ssrActive ? 1f : 0f,
+            SsrStrength = Math.Clamp(ssrStrength, 0f, 1.5f),
+            LutEnable = lutActive ? 1f : 0f,
+            LutIntensity = Math.Clamp(cfg.LutIntensity, 0f, 1f),
+            SplitCompareX = Math.Clamp(cfg.SplitCompareX, 0f, 0.99f),
         };
 
         WriteCb(context, _filmCb, cb);
         var filmBuf = _filmCb;
         context->PSSetConstantBuffers(FilmCbSlot, 1, &filmBuf);
+    }
+
+    private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH)
+    {
+        WriteCb(context, _ssrParamsCb, new SsrParamsCb
+        {
+            InvHalfW = 1f / sW,
+            InvHalfH = 1f / sH,
+            Wetness = Math.Clamp(cfg.Wetness, 0f, 1f),
+            MaxDistance = Math.Clamp(cfg.MaxDistance, 4f, 40f),
+            Thickness = Math.Clamp(cfg.Thickness, 0.25f, 2.5f),
+            GroundOnly = cfg.GroundOnly ? 1f : 0f,
+            FresnelPower = Math.Clamp(cfg.FresnelPower, 1.5f, 6f),
+            PuddleScale = 0.5f,
+        });
     }
 
     private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH)
@@ -787,6 +978,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _dofTentCb = CreateDynamicConstantBuffer((uint)sizeof(BlurParamsCb));
         _studioParamsCb = CreateDynamicConstantBuffer((uint)sizeof(StudioAtmoParamsCb));
         _bloomParamsCb = CreateDynamicConstantBuffer((uint)sizeof(BloomParamsCb));
+        _ssrParamsCb = CreateDynamicConstantBuffer((uint)sizeof(SsrParamsCb));
         _filmCb = CreateDynamicConstantBuffer((uint)sizeof(FilmGradingCb));
         if (_ssgiParamsCb == null || _blurParamsCb == null || _filmCb == null)
             return false;
@@ -1052,10 +1244,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
         ReleaseDofTarget();
         ReleaseTarget(ref _studioWidth, ref _studioHeight, ref _studioTex, ref _studioUav, ref _studioSrv);
         ReleaseTarget(ref _bloomWidth, ref _bloomHeight, ref _bloomTex, ref _bloomUav, ref _bloomSrv);
+        ReleaseTarget(ref _ssrWidth, ref _ssrHeight, ref _ssrTex, ref _ssrUav, ref _ssrSrv);
+        ClearCubeLut();
 
         if (_fallbackSrv != null) { _fallbackSrv->Release(); _fallbackSrv = null; }
         if (_fallbackTex != null) { _fallbackTex->Release(); _fallbackTex = null; }
         if (_filmCb != null) { _filmCb->Release(); _filmCb = null; }
+        if (_ssrParamsCb != null) { _ssrParamsCb->Release(); _ssrParamsCb = null; }
         if (_bloomParamsCb != null) { _bloomParamsCb->Release(); _bloomParamsCb = null; }
         if (_studioParamsCb != null) { _studioParamsCb->Release(); _studioParamsCb = null; }
         if (_dofTentCb != null) { _dofTentCb->Release(); _dofTentCb = null; }
@@ -1063,6 +1258,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (_blurParamsCb != null) { _blurParamsCb->Release(); _blurParamsCb = null; }
         if (_ssgiParamsCb != null) { _ssgiParamsCb->Release(); _ssgiParamsCb = null; }
         if (_linearClampSampler != null) { _linearClampSampler->Release(); _linearClampSampler = null; }
+        if (_ssrCs != null) { _ssrCs->Release(); _ssrCs = null; }
         if (_bloomCs != null) { _bloomCs->Release(); _bloomCs = null; }
         if (_studioCs != null) { _studioCs->Release(); _studioCs = null; }
         if (_dofTentCs != null) { _dofTentCs->Release(); _dofTentCs = null; }

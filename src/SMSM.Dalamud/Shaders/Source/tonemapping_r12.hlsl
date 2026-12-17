@@ -35,6 +35,8 @@ Texture2D<float4> CinemaDofTex : register(t122);
 Texture2D<float4> CinemaBloomTex : register(t123);
 Texture2D<float4> StudioFxTex : register(t124);
 Texture2D<float4> StereoParams : register(t125);
+Texture2D<float4> SsrTex : register(t126);
+Texture3D<float4> LutTex : register(t127);
 
 cbuffer SmsmFilmCb : register(b12)
 {
@@ -50,6 +52,12 @@ cbuffer SmsmFilmCb : register(b12)
   float  smsmSplitStrength;   // 0..1.0
   float3 smsmHighlightTint;   // Split toning highlights
   float  smsmFrameSeed;       // Temporal grain seed
+  float  smsmSsrEnable;       // >0.5 = Compute SSR / Wet Ground ON
+  float  smsmSsrStrength;     // 0..1.5
+  float  smsmLutEnable;       // >0.5 = 3D .cube LUT ON
+  float  smsmLutIntensity;    // 0..1.0
+  float  smsmSplitCompareX;   // <=0 = off, 0.01..0.99 = A/B split compare line
+  float3 smsmPad2;
 }
 
 #include "Configuration.h"
@@ -95,6 +103,7 @@ void main (
   float4 fDest;
 
   color = sInput.T.Sample(sInput.S_s, v1.xy);
+  float3 vanillaRawInput = color.rgb;
   // S2c = S2b with a lighter default level added (user found medium a bit heavy).
   // S2b = S2 with highlight protection: sharpening fades out where the brightest of the
   // 13 taps approaches display white, so lamps keep soft glow and no dark rim.
@@ -174,6 +183,20 @@ void main (
     float3 reflectance = saturate(baseSqrt * 1.15);
     float3 giLin = max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0) * reflectance * 0.45;
     color.rgb = sqrt(max(baseLin * aoVis + giLin, 0.0));
+  }
+  // Half-Res Compute SSR & Rain Wet Ground Reflections (true linear HDR, before Bloom & ToneMapping).
+  if (smsmSsrEnable > 0.5 && smsmSsrStrength > 0.001)
+  {
+    float4 ssrSample = SsrTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+    if (!any(isnan(ssrSample)) && !any(isinf(ssrSample)) && ssrSample.a > 0.001)
+    {
+      float3 cLin = max(color.rgb, 0.0);
+      cLin *= cLin;
+      float blend = saturate(ssrSample.a * smsmSsrStrength);
+      // Wet surfaces darken diffuse slightly while adding crisp reflected HDR light.
+      cLin = lerp(cLin * (1.0 - 0.18 * blend), max(ssrSample.rgb, cLin), blend);
+      color.rgb = sqrt(max(cLin, 0.0));
+    }
   }
   // Physical Cinema Bloom + Anamorphic Horizontal Flare (linear HDR, before ToneMapping).
   if (smsmBloomEnable > 0.5)
@@ -491,6 +514,14 @@ void main (
     o0.rgb = g;
   }
 
+  // 3D .cube LUT Color Grading (hardware trilinear Texture3D sampling, before UI).
+  if (smsmLutEnable > 0.5 && smsmLutIntensity > 0.001)
+  {
+    float3 lutCol = LutTex.SampleLevel(sInput.S_s, saturate(o0.rgb), 0.0).rgb;
+    if (!any(isnan(lutCol)) && !any(isinf(lutCol)))
+      o0.rgb = lerp(o0.rgb, lutCol, saturate(smsmLutIntensity));
+  }
+
   // Phase 3 SSGI / SSAO debug visualization (1 = Indirect GI Only, 2 = Contact AO Only).
   if (ssgiCtrl.x > 0.5 && ssgiCtrl.w > 0.5)
   {
@@ -505,6 +536,15 @@ void main (
       o0.rgb = float3(dbgAo, dbgAo, dbgAo);
     }
   }
+
+  // Interactive A/B Split-Screen Compare Line (Left = Pure Vanilla FF14, Right = SMSM r12).
+  if (smsmSplitCompareX > 0.005)
+  {
+    if (abs(v1.x - smsmSplitCompareX) < 0.0012)
+      o0.rgb = float3(0.45, 0.92, 1.0);
+    else if (v1.x < smsmSplitCompareX)
+      o0.rgb = GameToneMap(vanillaRawInput);
+  }
 }
 
 void orig_dec ( 
@@ -518,6 +558,7 @@ void orig_dec (
   float4 fDest;
 
   color = sInput.T.Sample(sInput.S_s, v1.xy);
+  float3 vanillaRawInput = color.rgb;
   // Phase 2/3: SMSM Compute Cinema DoF (t122), enabled when IniParams[4].x > 0.5.
   if (IniParams.Load(int2(4, 0)).x > 0.5)
   {

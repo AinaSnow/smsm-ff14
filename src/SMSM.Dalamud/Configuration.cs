@@ -61,6 +61,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool ComputeDofEnabled { get; set; } = true;
     public bool ComputeDofOnlyInGPose { get; set; } = true;
     public bool ComputeDofAutoFocus { get; set; } = true;
+    public bool ComputeDofTrackTarget { get; set; } = false;
     public float ComputeDofFocusX { get; set; } = 0.5f;
     public float ComputeDofFocusY { get; set; } = 0.5f;
     public float ComputeDofFocusDistance { get; set; } = 3.5f;
@@ -113,7 +114,7 @@ public sealed class Configuration : IPluginConfiguration
     public float AnamorphicStrength { get; set; } = 0.0f;
     public Vector3 AnamorphicTint { get; set; } = new(0.60f, 0.82f, 1.0f);
 
-    // Feature 2: Film Color Grading
+    // Feature 2: Film Color Grading + 3D .cube LUT + A/B Split Compare
     public float ColorTemp { get; set; } = 0.0f;
     public float ColorTint { get; set; } = 0.0f;
     public float Saturation { get; set; } = 1.0f;
@@ -124,12 +125,35 @@ public sealed class Configuration : IPluginConfiguration
     public Vector3 ShadowTint { get; set; } = new(0.82f, 0.90f, 1.0f);
     public Vector3 HighlightTint { get; set; } = new(1.0f, 0.93f, 0.84f);
 
-    // Auto Scene Profiles
+    public bool LutEnabled { get; set; } = false;
+    public string LutFilePath { get; set; } = string.Empty;
+    public float LutIntensity { get; set; } = 0.85f;
+
+    public bool SplitCompareEnabled { get; set; } = false;
+    public float SplitCompareX { get; set; } = 0.50f;
+
+    // Feature 1: Compute SSR & Rain Wet Ground Reflections
+    public bool SsrEnabled { get; set; } = false;
+    public bool SsrAutoRainWetness { get; set; } = true;
+    public float SsrManualWetness { get; set; } = 0.0f;
+    public float SsrStrength { get; set; } = 0.75f;
+    public float SsrMaxDistance { get; set; } = 18f;
+    public float SsrThickness { get; set; } = 0.75f;
+    public bool SsrGroundOnly { get; set; } = true;
+    public float SsrFresnelPower { get; set; } = 3.0f;
+
+    // Auto Scene & Environment (ET / Weather) Profiles
     public bool EnableAutoProfiles { get; set; } = true;
     public bool AutoBypassInDuty { get; set; } = false;
     public bool AutoDisableShadowsInDuty { get; set; } = true;
     public bool AutoDisableSsgiInDuty { get; set; } = true;
     public bool AutoBoostInGPose { get; set; } = true;
+
+    public bool EnableEnvAutoPresets { get; set; } = false;
+    public string PresetForDay { get; set; } = string.Empty;
+    public string PresetForDusk { get; set; } = string.Empty;
+    public string PresetForNight { get; set; } = string.Empty;
+    public string PresetForRain { get; set; } = string.Empty;
 
     // Saved named presets (Name -> ShareCode)
     public Dictionary<string, string> SavedPresets { get; set; } = new();

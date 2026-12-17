@@ -18,6 +18,8 @@ public sealed class MainWindow : Window
     private string _newPresetName = string.Empty;
     private string _shareCodeInput = string.Empty;
     private string _presetFeedback = string.Empty;
+    private string _lutPathInput = string.Empty;
+    private string _lutFeedback = string.Empty;
 
     public MainWindow(Plugin plugin)
         : base("SMSM Native Shader Studio (r12-dev)##SMSMMainWindow")
@@ -79,6 +81,25 @@ public sealed class MainWindow : Window
         {
             config.ApplyPerformancePreset();
             changed = true;
+        }
+
+        // A/B Split-Screen Compare Bar
+        var splitOn = config.SplitCompareEnabled;
+        if (ImGui.Checkbox("A/B 分屏对比（左原版 / 右 SMSM）", ref splitOn))
+        {
+            config.SplitCompareEnabled = splitOn;
+            changed = true;
+        }
+        if (config.SplitCompareEnabled)
+        {
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(160f);
+            var sx = config.SplitCompareX;
+            if (ImGui.SliderFloat("##SplitX", ref sx, 0.05f, 0.95f, "%.0f%%"))
+            {
+                config.SplitCompareX = sx;
+                changed = true;
+            }
         }
 
         ImGui.Separator();
@@ -171,6 +192,28 @@ public sealed class MainWindow : Window
             changed = true;
         }
         ImGui.EndDisabled();
+
+        ImGui.Separator();
+        var etH = (int)_plugin.CurrentEorzeaHour;
+        var etM = (int)((_plugin.CurrentEorzeaHour - etH) * 60f);
+        ImGui.TextUnformatted($"昼夜 (ET) 与天气自动切预设   [ET {etH:D2}:{etM:D2} | {_plugin.CurrentWeatherName}{(_plugin.IsRaining ? " · 下雨" : "")}]");
+        var envAuto = config.EnableEnvAutoPresets;
+        if (ImGui.Checkbox("按艾欧泽亚昼夜 / 雨天自动切换已保存预设", ref envAuto))
+        {
+            config.EnableEnvAutoPresets = envAuto;
+            changed = true;
+        }
+        if (config.EnableEnvAutoPresets)
+        {
+            var presetNames = new List<string> { "（不切换）" };
+            presetNames.AddRange(config.SavedPresets.Keys);
+            var arr = presetNames.ToArray();
+
+            changed |= DrawPresetBindingCombo("白天 (06:00-17:00)", arr, config.PresetForDay, v => config.PresetForDay = v);
+            changed |= DrawPresetBindingCombo("黄昏 (17:00-20:00)", arr, config.PresetForDusk, v => config.PresetForDusk = v);
+            changed |= DrawPresetBindingCombo("深夜 (20:00-06:00)", arr, config.PresetForNight, v => config.PresetForNight = v);
+            changed |= DrawPresetBindingCombo("雨天优先", arr, config.PresetForRain, v => config.PresetForRain = v);
+        }
 
         ImGui.Separator();
         ImGui.TextUnformatted("自定义预设与分享码");
@@ -357,6 +400,32 @@ public sealed class MainWindow : Window
             }
         }
 
+        // Compute SSR & Rain Wet Ground
+        if (ImGui.CollapsingHeader("雨天动态湿润反射（Compute SSR + 天气联动）"))
+        {
+            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 实时雨天湿润度：{_plugin.LiveRainWetness * 100f:F0}%");
+            var ssrOn = config.SsrEnabled;
+            if (ImGui.Checkbox("启用半分辨率 Compute SSR 屏幕空间反射", ref ssrOn)) { config.SsrEnabled = ssrOn; changed = true; }
+            if (config.SsrEnabled)
+            {
+                var autoRain = config.SsrAutoRainWetness;
+                if (ImGui.Checkbox("雨天自动湿润地面（晴天自动变干）", ref autoRain)) { config.SsrAutoRainWetness = autoRain; changed = true; }
+                var groundOnly = config.SsrGroundOnly;
+                if (ImGui.Checkbox("仅作用于地面/石板/屋顶（防角色皮肤反光）", ref groundOnly)) { config.SsrGroundOnly = groundOnly; changed = true; }
+
+                var manualWet = config.SsrManualWetness;
+                if (ImGui.SliderFloat("手动强制湿润预览（晴天可测试）", ref manualWet, 0f, 1.0f, "%.2f")) { config.SsrManualWetness = manualWet; changed = true; }
+                var str = config.SsrStrength;
+                if (ImGui.SliderFloat("反射亮度强度", ref str, 0f, 1.5f, "%.2f")) { config.SsrStrength = str; changed = true; }
+                var maxD = config.SsrMaxDistance;
+                if (ImGui.SliderFloat("追踪距离 (m)", ref maxD, 6f, 35f, "%.1f m")) { config.SsrMaxDistance = maxD; changed = true; }
+                var thick = config.SsrThickness;
+                if (ImGui.SliderFloat("命中厚度 (m)", ref thick, 0.25f, 2.0f, "%.2f m")) { config.SsrThickness = thick; changed = true; }
+                var fp = config.SsrFresnelPower;
+                if (ImGui.SliderFloat("菲涅尔掠角锐度", ref fp, 1.5f, 5.5f, "%.1f")) { config.SsrFresnelPower = fp; changed = true; }
+            }
+        }
+
         return changed;
     }
 
@@ -373,24 +442,38 @@ public sealed class MainWindow : Window
         var onlyGpose = config.ComputeDofOnlyInGPose;
         if (ImGui.Checkbox("仅在 GPose 摄影模式下生效", ref onlyGpose)) { config.ComputeDofOnlyInGPose = onlyGpose; changed = true; }
 
-        var autoFocus = config.ComputeDofAutoFocus;
-        if (ImGui.Checkbox("自动对焦（锁定选定焦点深度）", ref autoFocus)) { config.ComputeDofAutoFocus = autoFocus; changed = true; }
-        ImGui.SameLine();
-        if (ImGui.Button(_plugin.IsPickingFocusPoint ? "点击画面中..." : "点击画面选焦点"))
-            _plugin.IsPickingFocusPoint = !_plugin.IsPickingFocusPoint;
-        ImGui.SameLine();
-        if (ImGui.SmallButton("回中心"))
+        var trackTarget = config.ComputeDofTrackTarget;
+        if (ImGui.Checkbox("人物/目标实时锁焦（转镜头不脱焦，无目标时锁自己）", ref trackTarget))
         {
-            config.ComputeDofFocusX = 0.5f;
-            config.ComputeDofFocusY = 0.5f;
+            config.ComputeDofTrackTarget = trackTarget;
             changed = true;
         }
-        ImGui.TextDisabled($"当前对焦点：({config.ComputeDofFocusX:F2}, {config.ComputeDofFocusY:F2})");
-
-        if (!config.ComputeDofAutoFocus)
+        if (config.ComputeDofTrackTarget)
         {
-            var focusDist = config.ComputeDofFocusDistance;
-            if (ImGui.SliderFloat("手动对焦距离 (m)", ref focusDist, 0.5f, 40f, "%.2f m")) { config.ComputeDofFocusDistance = focusDist; changed = true; }
+            var distStr = _plugin.TrackedTargetDistance.HasValue ? $"{_plugin.TrackedTargetDistance.Value:F2} m" : "计算中";
+            ImGui.TextDisabled($"当前锁定：{_plugin.TrackedTargetName}（距离 {distStr}）");
+        }
+        else
+        {
+            var autoFocus = config.ComputeDofAutoFocus;
+            if (ImGui.Checkbox("自动对焦（锁定选定焦点深度）", ref autoFocus)) { config.ComputeDofAutoFocus = autoFocus; changed = true; }
+            ImGui.SameLine();
+            if (ImGui.Button(_plugin.IsPickingFocusPoint ? "点击画面中..." : "点击画面选焦点"))
+                _plugin.IsPickingFocusPoint = !_plugin.IsPickingFocusPoint;
+            ImGui.SameLine();
+            if (ImGui.SmallButton("回中心"))
+            {
+                config.ComputeDofFocusX = 0.5f;
+                config.ComputeDofFocusY = 0.5f;
+                changed = true;
+            }
+            ImGui.TextDisabled($"当前对焦点：({config.ComputeDofFocusX:F2}, {config.ComputeDofFocusY:F2})");
+
+            if (!config.ComputeDofAutoFocus)
+            {
+                var focusDist = config.ComputeDofFocusDistance;
+                if (ImGui.SliderFloat("手动对焦距离 (m)", ref focusDist, 0.5f, 40f, "%.2f m")) { config.ComputeDofFocusDistance = focusDist; changed = true; }
+            }
         }
 
         var aperture = config.ComputeDofApertureScale;
@@ -602,7 +685,61 @@ public sealed class MainWindow : Window
             }
         }
 
+        if (ImGui.CollapsingHeader("3D .cube LUT 电影滤镜导入（兼容 ReShade / DaVinci）"))
+        {
+            var ssgi = _plugin.ShaderHook.Ssgi;
+            ImGui.TextDisabled($"当前 LUT：{ssgi.LoadedLutName}");
+
+            var lutOn = config.LutEnabled;
+            if (ImGui.Checkbox("启用 3D .cube LUT（跑在 UI 之前，不染脏界面）", ref lutOn)) { config.LutEnabled = lutOn; changed = true; }
+
+            if (string.IsNullOrEmpty(_lutPathInput) && !string.IsNullOrEmpty(config.LutFilePath))
+                _lutPathInput = config.LutFilePath;
+
+            ImGui.SetNextItemWidth(300f);
+            ImGui.InputTextWithHint("##CubeLutPath", "输入或粘贴 .cube 文件完整路径", ref _lutPathInput, 512);
+            ImGui.SameLine();
+            if (ImGui.Button("加载 LUT"))
+            {
+                if (ssgi.LoadCubeLutFromFile(_lutPathInput.Trim().Trim('"'), out var msg))
+                {
+                    config.LutFilePath = _lutPathInput.Trim().Trim('"');
+                    config.LutEnabled = true;
+                    changed = true;
+                }
+                _lutFeedback = msg;
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("卸载"))
+            {
+                ssgi.ClearCubeLut();
+                config.LutEnabled = false;
+                config.LutFilePath = string.Empty;
+                _lutPathInput = string.Empty;
+                _lutFeedback = "已卸载 LUT";
+                changed = true;
+            }
+
+            if (!string.IsNullOrEmpty(_lutFeedback))
+                ImGui.TextColored(new Vector4(0.45f, 0.85f, 1.0f, 1.0f), _lutFeedback);
+
+            var lutInt = config.LutIntensity;
+            if (ImGui.SliderFloat("LUT 混合强度", ref lutInt, 0f, 1f, "%.2f")) { config.LutIntensity = lutInt; changed = true; }
+        }
+
         return changed;
+    }
+
+    private static bool DrawPresetBindingCombo(string label, string[] presetNames, string current, Action<string> setter)
+    {
+        var idx = string.IsNullOrEmpty(current) ? 0 : Array.IndexOf(presetNames, current);
+        if (idx < 0) idx = 0;
+        if (ImGui.Combo(label, ref idx, presetNames, presetNames.Length))
+        {
+            setter(idx == 0 ? string.Empty : presetNames[idx]);
+            return true;
+        }
+        return false;
     }
 
     private bool DrawDiagnosticsTab(Configuration config, Dx11ShaderHook hook)

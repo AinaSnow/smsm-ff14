@@ -21,11 +21,14 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
     public static IniParamsBuffer FromConfiguration(
         Configuration config,
         SceneMode sceneMode,
+        float liveRainWetness,
+        float? trackedTargetDistance,
         out bool shouldBypassAll,
         out SsgiComputeSettings ssgiCompute,
         out CinemaDofComputeSettings dofCompute,
         out StudioAtmoSettings studioCompute,
         out BloomSettings bloomCompute,
+        out SsrSettings ssrCompute,
         out FilmGradingSettings filmGrading)
     {
         shouldBypassAll = !config.Enabled;
@@ -80,13 +83,14 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             Thickness = Math.Clamp(config.SsgiThickness, 0.25f, 4f),
         };
 
+        var useTargetLock = config.ComputeDofTrackTarget && trackedTargetDistance.HasValue;
         dofCompute = new CinemaDofComputeSettings
         {
             Enabled = active && computeDofActive,
-            AutoFocus = config.ComputeDofAutoFocus,
+            AutoFocus = !useTargetLock && config.ComputeDofAutoFocus,
             FocusX = Math.Clamp(config.ComputeDofFocusX, 0.02f, 0.98f),
             FocusY = Math.Clamp(config.ComputeDofFocusY, 0.02f, 0.98f),
-            FocusDistance = Math.Clamp(config.ComputeDofFocusDistance, 0.3f, 80f),
+            FocusDistance = Math.Clamp(useTargetLock ? trackedTargetDistance!.Value : config.ComputeDofFocusDistance, 0.3f, 80f),
             ApertureScale = Math.Clamp(config.ComputeDofApertureScale, 2f, 80f),
             MaxRadiusPx = Math.Clamp(config.ComputeDofMaxRadiusPx, 6f, 48f),
             Blades = (float)config.BokehBlades,
@@ -128,6 +132,21 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             AnamorphicTint = config.AnamorphicTint,
         };
 
+        var effectiveWetness = config.SsrAutoRainWetness
+            ? Math.Max(liveRainWetness, config.SsrManualWetness)
+            : config.SsrManualWetness;
+
+        ssrCompute = new SsrSettings
+        {
+            Enabled = active && config.SsrEnabled && sceneMode != SceneMode.Duty,
+            Wetness = Math.Clamp(effectiveWetness, 0f, 1f),
+            Strength = Math.Clamp(config.SsrStrength, 0f, 1.5f),
+            MaxDistance = Math.Clamp(config.SsrMaxDistance, 4f, 40f),
+            Thickness = Math.Clamp(config.SsrThickness, 0.25f, 2.5f),
+            GroundOnly = config.SsrGroundOnly,
+            FresnelPower = Math.Clamp(config.SsrFresnelPower, 1.5f, 6f),
+        };
+
         filmGrading = new FilmGradingSettings
         {
             ColorTemp = config.ColorTemp,
@@ -139,6 +158,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             ShadowTint = config.ShadowTint,
             SplitStrength = config.SplitStrength,
             HighlightTint = config.HighlightTint,
+            LutEnabled = config.LutEnabled,
+            LutIntensity = config.LutIntensity,
+            SplitCompareX = config.SplitCompareEnabled ? Math.Clamp(config.SplitCompareX, 0.01f, 0.99f) : 0f,
         };
 
         return new IniParamsBuffer
