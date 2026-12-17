@@ -39,6 +39,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private const int VtblPSSetShader = 9;
     private const int VtblDrawIndexed = 12;
     private const int VtblDraw = 13;
+    private const int VtblDrawIndexedInstanced = 20;
+    private const int VtblDrawInstanced = 21;
     private const uint IniParamsSlot = 120;
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -69,6 +71,23 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         uint vertexCount,
         uint startVertexLocation);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void DrawIndexedInstancedDelegate(
+        ID3D11DeviceContext* context,
+        uint indexCountPerInstance,
+        uint instanceCount,
+        uint startIndexLocation,
+        int baseVertexLocation,
+        uint startInstanceLocation);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void DrawInstancedDelegate(
+        ID3D11DeviceContext* context,
+        uint vertexCountPerInstance,
+        uint instanceCount,
+        uint startVertexLocation,
+        uint startInstanceLocation);
+
     private readonly IPluginLog _log;
     private readonly IGameInteropProvider _interop;
 
@@ -84,6 +103,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private Hook<PSSetShaderDelegate>? _psSetShaderHook;
     private Hook<DrawIndexedDelegate>? _drawIndexedHook;
     private Hook<DrawDelegate>? _drawHook;
+    private Hook<DrawIndexedInstancedDelegate>? _drawIndexedInstancedHook;
+    private Hook<DrawInstancedDelegate>? _drawInstancedHook;
 
     public SsgiPipeline Ssgi { get; }
     private bool _pendingCaptureGBuffer;
@@ -287,6 +308,14 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         var drawAddr = (nint)ctxVtbl[VtblDraw];
         _drawHook = _interop.HookFromAddress<DrawDelegate>(drawAddr, DrawDetour);
         _drawHook.Enable();
+
+        var drawIdxInstAddr = (nint)ctxVtbl[VtblDrawIndexedInstanced];
+        _drawIndexedInstancedHook = _interop.HookFromAddress<DrawIndexedInstancedDelegate>(drawIdxInstAddr, DrawIndexedInstancedDetour);
+        _drawIndexedInstancedHook.Enable();
+
+        var drawInstAddr = (nint)ctxVtbl[VtblDrawInstanced];
+        _drawInstancedHook = _interop.HookFromAddress<DrawInstancedDelegate>(drawInstAddr, DrawInstancedDetour);
+        _drawInstancedHook.Enable();
     }
 
     private HRESULT CreatePixelShaderDetour(
@@ -412,6 +441,45 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         }
     }
 
+    private void DrawIndexedInstancedDetour(
+        ID3D11DeviceContext* context,
+        uint indexCountPerInstance,
+        uint instanceCount,
+        uint startIndexLocation,
+        int baseVertexLocation,
+        uint startInstanceLocation)
+    {
+        Interlocked.Increment(ref _activeCallbacks);
+        try
+        {
+            OnBeforeDraw(context);
+            _drawIndexedInstancedHook!.Original(context, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeCallbacks);
+        }
+    }
+
+    private void DrawInstancedDetour(
+        ID3D11DeviceContext* context,
+        uint vertexCountPerInstance,
+        uint instanceCount,
+        uint startVertexLocation,
+        uint startInstanceLocation)
+    {
+        Interlocked.Increment(ref _activeCallbacks);
+        try
+        {
+            OnBeforeDraw(context);
+            _drawInstancedHook!.Original(context, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeCallbacks);
+        }
+    }
+
     private void FlushIniParamsOnRenderThread(ID3D11DeviceContext* context)
     {
         if (_iniParamsTex == null)
@@ -438,6 +506,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         _shuttingDown = true;
         IsInitialized = false;
 
+        try { _drawInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _drawIndexedInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawIndexedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _psSetShaderHook?.Disable(); } catch { /* ignore during shutdown */ }
@@ -448,10 +518,14 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         while (Volatile.Read(ref _activeCallbacks) > 0 && Environment.TickCount64 < deadline)
             Thread.SpinWait(64);
 
+        try { _drawInstancedHook?.Dispose(); } catch { /* ignore */ }
+        try { _drawIndexedInstancedHook?.Dispose(); } catch { /* ignore */ }
         try { _drawHook?.Dispose(); } catch { /* ignore */ }
         try { _drawIndexedHook?.Dispose(); } catch { /* ignore */ }
         try { _psSetShaderHook?.Dispose(); } catch { /* ignore */ }
         try { _createPsHook?.Dispose(); } catch { /* ignore */ }
+        _drawInstancedHook = null;
+        _drawIndexedInstancedHook = null;
         _drawHook = null;
         _drawIndexedHook = null;
         _psSetShaderHook = null;

@@ -341,7 +341,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (_ssgiParamsCb == null || _blurParamsCb == null)
             return false;
 
-        // 1x1 neutral fallback texture (0, 0, 0, 1).
+        // 1x1 neutral fallback texture (0 GI, 0 occlusion).
         var fbDesc = new D3D11_TEXTURE2D_DESC
         {
             Width = 1,
@@ -353,7 +353,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE,
             BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
         };
-        var initPixel = stackalloc float[4] { 0f, 0f, 0f, 1f };
+        var initPixel = stackalloc float[4] { 0f, 0f, 0f, 0f };
         var initData = new D3D11_SUBRESOURCE_DATA
         {
             pSysMem = initPixel,

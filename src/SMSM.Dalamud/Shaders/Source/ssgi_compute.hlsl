@@ -58,10 +58,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 uv = (float2(tid.xy) + 0.5) * InvHalfRes;
     float centerDepth = DepthTex.SampleLevel(LinearClamp, uv, 0.0).x;
 
-    // Sky / far-plane early out: no indirect bounce, full visibility (AO = 1).
+    // Sky / far-plane early out: no indirect bounce, zero occlusion (occ = 0).
     if (centerDepth <= 0.00015)
     {
-        OutSsgi[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        OutSsgi[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -150,7 +150,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     float aoNorm = aoAccum / (float)DIR_COUNT;
-    float visibility = saturate(1.0 - aoNorm * AoIntensity);
+    float occlusion = saturate(aoNorm * AoIntensity);
 
     float3 gi = (giAccum / max((float)(DIR_COUNT * STEP_COUNT) * 0.25, 1.0)) * BounceIntensity;
 
@@ -159,5 +159,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     float edgeFade = edgeFade2.x * edgeFade2.y;
     gi *= edgeFade;
 
-    OutSsgi[tid.xy] = float4(gi, visibility);
+    float4 packed = float4(gi, occlusion);
+    if (any(isnan(packed)) || any(isinf(packed)))
+        packed = float4(0.0, 0.0, 0.0, 0.0);
+
+    OutSsgi[tid.xy] = packed;
 }

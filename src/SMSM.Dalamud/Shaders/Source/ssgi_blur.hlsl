@@ -28,7 +28,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     if (centerDepth <= 0.00015)
     {
-        OutBlur[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        OutBlur[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 

@@ -120,12 +120,15 @@ void main (
   }
   // Phase 3: Half-res Compute SSGI + Contact SSAO (linear HDR, before tone mapping).
   // IniParams[3]: x = enable (0/1), y = giBlend (0..3), z = aoBlend (0..1), w = debugMode (0=normal, 1=GI, 2=AO).
+  // SsgiTex layout: rgb = indirect HDR bounce, a = occlusion [0..1] (0 = fail-safe neutral).
   float4 ssgiCtrl = IniParams.Load(int2(3, 0));
-  float4 ssgiSample = float4(0.0, 0.0, 0.0, 1.0);
+  float4 ssgiSample = float4(0.0, 0.0, 0.0, 0.0);
   if (ssgiCtrl.x > 0.5)
   {
     ssgiSample = SsgiTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
-    float aoVis = lerp(1.0, saturate(ssgiSample.a), saturate(ssgiCtrl.z));
+    if (any(isnan(ssgiSample)) || any(isinf(ssgiSample)))
+      ssgiSample = float4(0.0, 0.0, 0.0, 0.0);
+    float aoVis = saturate(1.0 - saturate(ssgiSample.a) * saturate(ssgiCtrl.z));
     color.rgb = max(color.rgb, 0.0) * aoVis + max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0);
   }
   float3 sourceColor = color.rgb;
@@ -394,7 +397,7 @@ void main (
     }
     else
     {
-      float dbgAo = lerp(1.0, saturate(ssgiSample.a), saturate(ssgiCtrl.z));
+      float dbgAo = saturate(1.0 - saturate(ssgiSample.a) * saturate(ssgiCtrl.z));
       o0.rgb = float3(dbgAo, dbgAo, dbgAo);
     }
   }
