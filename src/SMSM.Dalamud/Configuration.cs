@@ -1,3 +1,7 @@
+using System.IO.Compression;
+using System.Numerics;
+using System.Text;
+using System.Text.Json;
 using Dalamud.Configuration;
 
 namespace SMSM.Dalamud;
@@ -33,115 +37,102 @@ public enum SceneMode
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 1;
+    public int Version { get; set; } = 2;
 
-    /// <summary>Master enable switch. When false, PSSetShader passes through vanilla shaders untouched.</summary>
+    // Master
     public bool Enabled { get; set; } = true;
 
-    /// <summary>Tone mapping preset: A (default) or R10.</summary>
+    // Core r11.1 effects
     public TonePreset TonePreset { get; set; } = TonePreset.PresetA;
-
-    /// <summary>Debanding dither in tone mapping and vignette shaders.</summary>
     public bool DitherEnabled { get; set; } = true;
-
-    /// <summary>Adaptive unsharp mask level (0=Off, 1=Light, 2=Medium, 3=Strong).</summary>
     public SharpenLevel SharpenLevel { get; set; } = SharpenLevel.Light;
-
-    /// <summary>8-tap jittered SMSM sun shafts vs game 4-tap radial blur.</summary>
     public bool RadialSmsmEnabled { get; set; } = true;
-
-    /// <summary>GPose depth-of-field highlight bokeh level (0=Off, 1=Normal, 2=Strong) for legacy D1 mode.</summary>
     public BokehLevel BokehLevel { get; set; } = BokehLevel.Strong;
-
-    /// <summary>Legacy game-DoF D2 patch (keep false when using SMSM Compute Cinema DoF).</summary>
-    public bool CinemaBokehEnabled { get; set; } = false;
-
-    /// <summary>SMSM Compute Physical Cinema DoF (replaces game DoF completely; turn off game DoF in GPose).</summary>
-    public bool ComputeDofEnabled { get; set; } = true;
-
-    /// <summary>Only activate Compute Cinema DoF inside GPose.</summary>
-    public bool ComputeDofOnlyInGPose { get; set; } = true;
-
-    /// <summary>Auto-focus on screen center depth.</summary>
-    public bool ComputeDofAutoFocus { get; set; } = true;
-
-    /// <summary>Manual focus distance in meters (0.5..40).</summary>
-    public float ComputeDofFocusDistance { get; set; } = 3.5f;
-
-    /// <summary>Aperture blur strength (4..65).</summary>
-    public float ComputeDofApertureScale { get; set; } = 28f;
-
-    /// <summary>Max bokeh disc radius in full-res pixels (8..42).</summary>
-    public float ComputeDofMaxRadiusPx { get; set; } = 24f;
-
-    /// <summary>Aperture blade count: 0=Circle, 5=Pentagon, 6=Hexagon, 8=Octagon.</summary>
-    public int BokehBlades { get; set; } = 6;
-
-    /// <summary>Aperture blade rotation angle in degrees (0..90).</summary>
-    public float BokehRotationDeg { get; set; } = 15f;
-
-    /// <summary>Legacy D2 blur disc radius multiplier.</summary>
-    public float BokehRadiusScale { get; set; } = 1.15f;
-
-    /// <summary>Highlight luminance boost factor (0..25).</summary>
-    public float BokehHighlightBoost { get; set; } = 12f;
-
-    /// <summary>Cat's-eye optical vignetting near screen edges (0..1).</summary>
-    public float BokehCatsEye { get; set; } = 0.45f;
-
-    /// <summary>Vintage soap-bubble rim emphasis on bokeh edges (0..1).</summary>
-    public float BokehRimBubble { get; set; } = 0.35f;
-
-    /// <summary>Lateral chromatic aberration on out-of-focus bokeh (0..1).</summary>
-    public float BokehChromaticAberration { get; set; } = 0.25f;
-
-    /// <summary>Phase 3: Enable Half-Resolution Compute SSGI + Contact SSAO.</summary>
-    public bool SsgiEnabled { get; set; } = true;
-
-    /// <summary>Indirect light bounce intensity (0..3.0).</summary>
-    public float SsgiBounceIntensity { get; set; } = 0.85f;
-
-    /// <summary>Contact ambient occlusion strength (0..1.5).</summary>
-    public float SsgiAoIntensity { get; set; } = 0.65f;
-
-    /// <summary>Screen-space trace radius in full-res pixels (16..180).</summary>
-    public float SsgiRadiusPx { get; set; } = 72f;
-
-    /// <summary>Max 3D interaction distance in meters (1..12).</summary>
-    public float SsgiMaxDistance { get; set; } = 4.0f;
-
-    /// <summary>Depth thickness rejection in meters (0.25..4.0).</summary>
-    public float SsgiThickness { get; set; } = 1.15f;
-
-    /// <summary>SSGI debug view: 0=Normal Blend, 1=Indirect GI Only, 2=Contact AO Only.</summary>
-    public int SsgiDebugMode { get; set; } = 0;
-
-    /// <summary>Automatically disable Compute SSGI inside instanced duties for maximum FPS.</summary>
-    public bool AutoDisableSsgiInDuty { get; set; } = true;
-
-    /// <summary>Screen-space directional normal contact shadows under sunlight.</summary>
     public bool NormalShadowEnabled { get; set; } = true;
-
-    /// <summary>Top-left on-screen status label (A D S R B N).</summary>
     public bool ShowCompareLabel { get; set; } = false;
-
-    /// <summary>Diagnostic: tint GPose DoF blur pass purple.</summary>
     public bool DiagnosticBokehPurple { get; set; } = false;
-
-    /// <summary>Diagnostic: strip direct sunlight to prove normal shadow shaders run.</summary>
     public bool DiagnosticStripDirectSun { get; set; } = false;
 
-    /// <summary>Enable automatic scene profile overrides (GPose / Duty).</summary>
+    // Legacy game-DoF D2 patch (kept false when using Compute Cinema DoF)
+    public bool CinemaBokehEnabled { get; set; } = false;
+    public float BokehRadiusScale { get; set; } = 1.15f;
+
+    // SMSM Compute Physical Cinema DoF
+    public bool ComputeDofEnabled { get; set; } = true;
+    public bool ComputeDofOnlyInGPose { get; set; } = true;
+    public bool ComputeDofAutoFocus { get; set; } = true;
+    public float ComputeDofFocusX { get; set; } = 0.5f;
+    public float ComputeDofFocusY { get; set; } = 0.5f;
+    public float ComputeDofFocusDistance { get; set; } = 3.5f;
+    public float ComputeDofApertureScale { get; set; } = 22f;
+    public float ComputeDofMaxRadiusPx { get; set; } = 20f;
+    public int BokehBlades { get; set; } = 6;
+    public float BokehRotationDeg { get; set; } = 15f;
+    public float BokehHighlightBoost { get; set; } = 14f;
+    public float BokehCatsEye { get; set; } = 0.45f;
+    public float BokehRimBubble { get; set; } = 0.30f;
+    public float BokehChromaticAberration { get; set; } = 0.20f;
+
+    // Phase 3: Compute SSGI + Contact SSAO
+    public bool SsgiEnabled { get; set; } = true;
+    public float SsgiBounceIntensity { get; set; } = 0.85f;
+    public float SsgiAoIntensity { get; set; } = 0.65f;
+    public float SsgiRadiusPx { get; set; } = 72f;
+    public float SsgiMaxDistance { get; set; } = 4.0f;
+    public float SsgiThickness { get; set; } = 1.15f;
+    public int SsgiDebugMode { get; set; } = 0;
+
+    // Feature 1: 3D Virtual Studio Lighting (Soft Fill + Rim Light)
+    public bool StudioOnlyInGPose { get; set; } = false;
+    public bool StudioFillEnabled { get; set; } = false;
+    public float StudioFillIntensity { get; set; } = 0.55f;
+    public Vector3 StudioFillColor { get; set; } = new(1.0f, 0.94f, 0.86f);
+    public float StudioFillMaxDist { get; set; } = 6.0f;
+
+    public bool StudioRimEnabled { get; set; } = false;
+    public float StudioRimIntensity { get; set; } = 0.90f;
+    public float StudioRimPower { get; set; } = 3.0f;
+    public float StudioRimAzimuthDeg { get; set; } = 35f;
+    public Vector3 StudioRimColor { get; set; } = new(0.85f, 0.92f, 1.0f);
+    public float StudioRimMaxDist { get; set; } = 7.0f;
+
+    // Feature 3: 3D Depth & Height Atmosphere Fog
+    public bool FogEnabled { get; set; } = false;
+    public float FogDensity { get; set; } = 0.25f;
+    public float FogStartDist { get; set; } = 14f;
+    public float FogMaxOpacity { get; set; } = 0.45f;
+    public Vector3 FogColor { get; set; } = new(0.65f, 0.74f, 0.86f);
+    public float FogHeightFalloff { get; set; } = 0.65f;
+
+    // Feature 2: Physical Cinema Bloom & Anamorphic Flare
+    public bool BloomEnabled { get; set; } = false;
+    public float BloomThreshold { get; set; } = 1.15f;
+    public float BloomSoftKnee { get; set; } = 0.50f;
+    public float BloomIntensity { get; set; } = 0.45f;
+    public float BloomRadius { get; set; } = 1.8f;
+    public float AnamorphicStrength { get; set; } = 0.0f;
+    public Vector3 AnamorphicTint { get; set; } = new(0.60f, 0.82f, 1.0f);
+
+    // Feature 2: Film Color Grading
+    public float ColorTemp { get; set; } = 0.0f;
+    public float ColorTint { get; set; } = 0.0f;
+    public float Saturation { get; set; } = 1.0f;
+    public float Contrast { get; set; } = 1.0f;
+    public float Vignette { get; set; } = 0.0f;
+    public float FilmGrain { get; set; } = 0.0f;
+    public float SplitStrength { get; set; } = 0.0f;
+    public Vector3 ShadowTint { get; set; } = new(0.82f, 0.90f, 1.0f);
+    public Vector3 HighlightTint { get; set; } = new(1.0f, 0.93f, 0.84f);
+
+    // Auto Scene Profiles
     public bool EnableAutoProfiles { get; set; } = true;
-
-    /// <summary>Automatically bypass all shader replacements inside instanced duties for maximum FPS.</summary>
     public bool AutoBypassInDuty { get; set; } = false;
-
-    /// <summary>Automatically disable normal shadows inside instanced duties while keeping tone/dither/sharpen.</summary>
     public bool AutoDisableShadowsInDuty { get; set; } = true;
-
-    /// <summary>Automatically boost GPose bokeh (Strong) and normal shadows (On) when entering GPose.</summary>
+    public bool AutoDisableSsgiInDuty { get; set; } = true;
     public bool AutoBoostInGPose { get; set; } = true;
+
+    // Saved named presets (Name -> ShareCode)
+    public Dictionary<string, string> SavedPresets { get; set; } = new();
 
     public void ApplyDefaultPreset()
     {
@@ -155,31 +146,119 @@ public sealed class Configuration : IPluginConfiguration
         ShowCompareLabel = false;
         DiagnosticBokehPurple = false;
         DiagnosticStripDirectSun = false;
+
+        SsgiEnabled = true;
+        SsgiBounceIntensity = 0.85f;
+        SsgiAoIntensity = 0.65f;
+        SsgiRadiusPx = 72f;
+        SsgiMaxDistance = 4.0f;
+        SsgiThickness = 1.15f;
+        SsgiDebugMode = 0;
+
+        ComputeDofEnabled = true;
+        ComputeDofOnlyInGPose = true;
+        ComputeDofAutoFocus = true;
+        ComputeDofFocusX = 0.5f;
+        ComputeDofFocusY = 0.5f;
+        ComputeDofApertureScale = 22f;
+        ComputeDofMaxRadiusPx = 20f;
+
+        StudioFillEnabled = false;
+        StudioRimEnabled = false;
+        FogEnabled = false;
+        BloomEnabled = false;
+        ColorTemp = 0f;
+        ColorTint = 0f;
+        Saturation = 1f;
+        Contrast = 1f;
+        Vignette = 0f;
+        FilmGrain = 0f;
+        SplitStrength = 0f;
     }
 
     public void ApplyPerformancePreset()
     {
-        Enabled = true;
-        TonePreset = TonePreset.PresetA;
-        DitherEnabled = true;
+        ApplyDefaultPreset();
         SharpenLevel = SharpenLevel.Off;
         RadialSmsmEnabled = false;
-        BokehLevel = BokehLevel.Normal;
         NormalShadowEnabled = false;
-        DiagnosticBokehPurple = false;
-        DiagnosticStripDirectSun = false;
+        SsgiEnabled = false;
+        ComputeDofEnabled = false;
     }
 
-    public void ApplyGPosePreset()
+    public void ApplyCinemaPortraitPreset()
     {
-        Enabled = true;
-        TonePreset = TonePreset.PresetA;
-        DitherEnabled = true;
-        SharpenLevel = SharpenLevel.Light;
-        RadialSmsmEnabled = true;
-        BokehLevel = BokehLevel.Strong;
-        NormalShadowEnabled = true;
-        DiagnosticBokehPurple = false;
-        DiagnosticStripDirectSun = false;
+        ApplyDefaultPreset();
+        ComputeDofEnabled = true;
+        ComputeDofOnlyInGPose = true;
+        ComputeDofApertureScale = 26f;
+        ComputeDofMaxRadiusPx = 24f;
+        BokehBlades = 6;
+        BokehHighlightBoost = 16f;
+        StudioFillEnabled = true;
+        StudioFillIntensity = 0.45f;
+        StudioRimEnabled = true;
+        StudioRimIntensity = 0.85f;
+        BloomEnabled = true;
+        BloomIntensity = 0.40f;
+        AnamorphicStrength = 0.25f;
+        Vignette = 0.25f;
+        SplitStrength = 0.25f;
     }
+
+    public string ExportShareCode()
+    {
+        var clone = JsonSerializer.SerializeToUtf8Bytes(this, ShareJsonOptions);
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+            gz.Write(clone, 0, clone.Length);
+        return "SMSM1:" + Convert.ToBase64String(ms.ToArray());
+    }
+
+    public bool TryImportShareCode(string code, out string message)
+    {
+        message = string.Empty;
+        try
+        {
+            var trimmed = code.Trim();
+            if (!trimmed.StartsWith("SMSM1:", StringComparison.Ordinal))
+            {
+                message = "无效分享码（需以 SMSM1: 开头）";
+                return false;
+            }
+
+            var raw = Convert.FromBase64String(trimmed[6..]);
+            using var ms = new MemoryStream(raw);
+            using var gz = new GZipStream(ms, CompressionMode.Decompress);
+            var imported = JsonSerializer.Deserialize<Configuration>(gz, ShareJsonOptions);
+            if (imported == null)
+            {
+                message = "分享码解析失败";
+                return false;
+            }
+
+            // Copy all visual settings while preserving user's own SavedPresets dictionary.
+            var existingPresets = SavedPresets;
+            foreach (var prop in typeof(Configuration).GetProperties())
+            {
+                if (!prop.CanRead || !prop.CanWrite || prop.Name == nameof(SavedPresets))
+                    continue;
+                prop.SetValue(this, prop.GetValue(imported));
+            }
+            SavedPresets = existingPresets;
+            message = "导入成功";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"导入失败：{ex.Message}";
+            return false;
+        }
+    }
+
+    private static readonly JsonSerializerOptions ShareJsonOptions = new()
+    {
+        IncludeFields = true,
+        WriteIndented = false,
+    };
 }

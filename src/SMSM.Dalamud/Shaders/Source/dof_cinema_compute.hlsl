@@ -19,7 +19,10 @@ cbuffer CinemaDofParams : register(b1)
     float  CatsEye;          // Optical vignetting near edges (0..1)
     float  RimBubble;        // Vintage soap-bubble rim emphasis (0..1)
     float  ChromaticAb;      // Lateral chromatic aberration on bokeh (0..1)
-    float  AutoFocus;        // >0.5 = auto-focus on screen center (FocusPoint)
+    float  AutoFocus;        // >0.5 = auto-focus on (FocusX, FocusY)
+    float  FocusX;           // Normalized focus X (0..1, default 0.5)
+    float  FocusY;           // Normalized focus Y (0..1, default 0.5)
+    float2 PadDof;
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
@@ -80,8 +83,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     float focusDist = FocusDistance;
     if (AutoFocus > 0.5)
     {
-        float fDepth = DepthTex.SampleLevel(LinearClamp, float2(0.5, 0.5), 0.0).x;
-        focusDist = clamp(ReconstructLinearDepth(float2(0.5, 0.5), fDepth), 0.4, 80.0);
+        float2 focusUV = saturate(float2(FocusX, FocusY));
+        float fDepth = DepthTex.SampleLevel(LinearClamp, focusUV, 0.0).x;
+        focusDist = clamp(ReconstructLinearDepth(focusUV, fDepth), 0.4, 80.0);
     }
 
     float centerCoc = ComputeSignedCoC(centerDist, focusDist);

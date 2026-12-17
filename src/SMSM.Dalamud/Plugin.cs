@@ -1,3 +1,5 @@
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
@@ -25,9 +27,11 @@ public sealed class Plugin : IDalamudPlugin
     public ResourceShaderScanner Scanner { get; }
     public SceneMode CurrentSceneMode { get; private set; } = SceneMode.Normal;
     public bool HoldToCompareVanilla { get; set; }
+    public bool IsPickingFocusPoint { get; set; }
 
     private SceneMode _lastAppliedSceneMode = (SceneMode)(-1);
     private bool _lastHoldCompare;
+    private long _focusIndicatorUntilTick;
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -136,19 +140,72 @@ public sealed class Plugin : IDalamudPlugin
             CurrentSceneMode,
             out var bypass,
             out var ssgiCompute,
-            out var dofCompute);
+            out var dofCompute,
+            out var studioCompute,
+            out var bloomCompute,
+            out var filmGrading);
+
         if (HoldToCompareVanilla)
         {
             bypass = true;
             ssgiCompute.Enabled = false;
             dofCompute.Enabled = false;
+            studioCompute.FillEnabled = false;
+            studioCompute.RimEnabled = false;
+            studioCompute.FogEnabled = false;
+            bloomCompute.Enabled = false;
         }
 
         ShaderHook.UpdateParameters(buffer, bypass);
-        ShaderHook.Ssgi.UpdateSettings(ssgiCompute, dofCompute);
+        ShaderHook.Ssgi.UpdateSettings(ssgiCompute, dofCompute, studioCompute, bloomCompute, filmGrading);
     }
 
-    private void DrawUi() => _windowSystem.Draw();
+    private void DrawUi()
+    {
+        _windowSystem.Draw();
+        DrawFocusPickerOverlay();
+    }
+
+    private void DrawFocusPickerOverlay()
+    {
+        var vp = ImGui.GetMainViewport();
+        var vpPos = vp.Pos;
+        var vpSize = vp.Size;
+        if (vpSize.X < 10 || vpSize.Y < 10)
+            return;
+
+        if (IsPickingFocusPoint)
+        {
+            var mouse = ImGui.GetMousePos();
+            var dl = ImGui.GetForegroundDrawList();
+            dl.AddCircle(mouse, 14f, 0xFF40E0FF, 24, 2f);
+            dl.AddLine(new Vector2(mouse.X - 20f, mouse.Y), new Vector2(mouse.X + 20f, mouse.Y), 0xFF40E0FF, 1.5f);
+            dl.AddLine(new Vector2(mouse.X, mouse.Y - 20f), new Vector2(mouse.X, mouse.Y + 20f), 0xFF40E0FF, 1.5f);
+            dl.AddText(new Vector2(mouse.X + 18f, mouse.Y - 10f), 0xFFFFFFFF, "左键点击画面锁定焦点 / 右键取消");
+
+            if (!ImGui.GetIO().WantCaptureMouse && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                Config.ComputeDofAutoFocus = true;
+                Config.ComputeDofFocusX = Math.Clamp((mouse.X - vpPos.X) / vpSize.X, 0.02f, 0.98f);
+                Config.ComputeDofFocusY = Math.Clamp((mouse.Y - vpPos.Y) / vpSize.Y, 0.02f, 0.98f);
+                IsPickingFocusPoint = false;
+                _focusIndicatorUntilTick = Environment.TickCount64 + 1800;
+                SaveConfigAndSync();
+            }
+            else if (ImGui.IsMouseClicked(ImGuiMouseButton.Right) || ImGui.IsKeyPressed(ImGuiKey.Escape))
+            {
+                IsPickingFocusPoint = false;
+            }
+        }
+        else if (Environment.TickCount64 < _focusIndicatorUntilTick)
+        {
+            var pt = new Vector2(vpPos.X + Config.ComputeDofFocusX * vpSize.X, vpPos.Y + Config.ComputeDofFocusY * vpSize.Y);
+            var dl = ImGui.GetForegroundDrawList();
+            dl.AddCircle(pt, 12f, 0xCC55FF88, 24, 2f);
+            dl.AddCircleFilled(pt, 2.5f, 0xFF55FF88);
+        }
+    }
+
     private void OpenMainUi() => _mainWindow.IsOpen = true;
 
     public void Dispose()

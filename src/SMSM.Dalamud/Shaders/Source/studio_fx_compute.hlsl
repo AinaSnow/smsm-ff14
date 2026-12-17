@@ -1,0 +1,118 @@
+// SMSM r12 — 3D Virtual Studio Lighting (Soft Fill + Rim Light) & 3D Depth/Height Atmosphere Fog (cs_5_0)
+// Operates in true linear HDR using FF14's live Depth (t1), View Normal (t2), and CameraParameter (b0).
+
+cbuffer Camera : register(b0)
+{
+    float4 camera[18]; // camera[0..2] = m_ViewMatrix, camera[14..17] = m_InverseProjectionMatrix
+}
+
+cbuffer StudioAtmoParams : register(b1)
+{
+    float2 InvFullRes;
+    float  FillEnable;        // >0.5 = Soft Front Fill Light ON
+    float  FillIntensity;     // 0..2.0
+    float3 FillColor;         // Linear RGB tint
+    float  FillMaxDist;       // Depth falloff in meters (keeps light on foreground character!)
+    float  RimEnable;         // >0.5 = 3D Rim Light ON
+    float  RimIntensity;      // 0..3.0
+    float  RimPower;          // Rim sharpness (1.5..6.0)
+    float  RimAzimuthRad;     // Horizontal angle of rim light
+    float3 RimColor;          // Linear RGB tint
+    float  RimMaxDist;        // Depth falloff in meters
+    float  FogEnable;         // >0.5 = 3D Depth Atmosphere Fog ON
+    float  FogDensity;        // 0..1.0
+    float  FogStartDist;      // Start distance in meters (e.g. 8..40)
+    float  FogMaxOpacity;     // Max fog opacity (0..0.85)
+    float3 FogColor;          // Linear RGB fog color
+    float  FogHeightFalloff;  // Vertical fade (0..1)
+}
+
+Texture2D<float4> HdrSceneTex : register(t0);
+Texture2D<float4> DepthTex    : register(t1);
+Texture2D<float4> NormalTex   : register(t2);
+SamplerState LinearClamp      : register(s0);
+
+RWTexture2D<float4> OutScene  : register(u0);
+
+float3 ReconstructViewPos(float2 uv, float rawDepth)
+{
+    float d = max(rawDepth, 1e-6);
+    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    float w = dot(camera[17], clip);
+    return float3(dot(camera[14], clip), dot(camera[15], clip), dot(camera[16], clip)) / (abs(w) > 1e-6 ? w : 1e-6);
+}
+
+float3 ReconstructViewNormal(float2 uv)
+{
+    float3 n = NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5;
+    float3 vn = float3(dot(camera[0].xyz, n), dot(camera[1].xyz, n), dot(camera[2].xyz, n));
+    return vn * rsqrt(max(dot(vn, vn), 1e-8));
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    uint outW, outH;
+    OutScene.GetDimensions(outW, outH);
+    if (tid.x >= outW || tid.y >= outH)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * InvFullRes;
+    float4 rawSample = HdrSceneTex.SampleLevel(LinearClamp, uv, 0.0);
+    float rawDepth = DepthTex.SampleLevel(LinearClamp, uv, 0.0).x;
+
+    // Sky pixels: untouched by character studio lights; gentle optional horizon fog only.
+    if (rawDepth <= 0.00015)
+    {
+        OutScene[tid.xy] = rawSample;
+        return;
+    }
+
+    float3 baseSqrt = max(rawSample.rgb, 0.0);
+    float3 lin = baseSqrt * baseSqrt;
+
+    float3 viewPos = ReconstructViewPos(uv, rawDepth);
+    float dist = length(viewPos);
+    float3 viewDir = normalize(-viewPos); // From surface toward camera
+    float3 viewNormal = ReconstructViewNormal(uv);
+
+    // Surface reflectance proxy so pitch-black eyelashes/ribbons stay crisp black.
+    float3 reflectance = saturate(baseSqrt * 1.15);
+
+    // 1. Soft Front Studio Fill Light (softbox reflector in front of camera, foreground-only).
+    if (FillEnable > 0.5 && FillIntensity > 0.001)
+    {
+        float distMask = saturate(1.0 - smoothstep(FillMaxDist * 0.55, max(FillMaxDist, 1.0), dist));
+        float3 fillDir = normalize(float3(0.0, 0.18, 1.0)); // Slightly above camera eye-line
+        float ndotl = saturate(dot(viewNormal, fillDir) * 0.65 + 0.35);
+        // Protect already-bright highlights from clipping.
+        float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
+        float hlGuard = 1.0 / (1.0 + luma * 1.2);
+        lin += FillColor * (FillIntensity * 0.38 * ndotl * distMask * hlGuard) * reflectance;
+    }
+
+    // 2. 3D Cinema Rim Light (back-side Fresnel edge light with azimuth control, foreground-only).
+    if (RimEnable > 0.5 && RimIntensity > 0.001)
+    {
+        float distMask = saturate(1.0 - smoothstep(RimMaxDist * 0.55, max(RimMaxDist, 1.0), dist));
+        float fresnel = pow(saturate(1.0 - abs(dot(viewNormal, viewDir))), max(RimPower, 1.0));
+        float s, c;
+        sincos(RimAzimuthRad, s, c);
+        float3 rimLightDir = normalize(float3(c, 0.35, s * 0.4));
+        float sideMask = saturate(dot(viewNormal, rimLightDir) * 0.65 + 0.45);
+        lin += RimColor * (RimIntensity * 0.65 * fresnel * sideMask * distMask) * lerp(reflectance, 1.0, 0.35);
+    }
+
+    // 3. 3D Depth & Height Atmosphere Fog (exponential distance fog with vertical fade).
+    if (FogEnable > 0.5 && FogDensity > 0.001)
+    {
+        float dAfterStart = max(dist - FogStartDist, 0.0);
+        float expFog = 1.0 - exp(-dAfterStart * FogDensity * 0.025);
+        // Vertical attenuation in view space (more mist near ground/horizon, clearer high up).
+        float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
+        float fogAmt = min(expFog * heightFade, saturate(FogMaxOpacity));
+        lin = lerp(lin, FogColor, fogAmt);
+    }
+
+    OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), rawSample.a);
+}

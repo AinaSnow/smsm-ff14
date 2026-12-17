@@ -1,0 +1,107 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace SMSM.Dalamud;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct SsgiComputeSettings : IEquatable<SsgiComputeSettings>
+{
+    public bool Enabled;
+    public float RadiusPx;
+    public float MaxDistance;
+    public float BounceIntensity;
+    public float AoIntensity;
+    public float Thickness;
+
+    public bool Equals(SsgiComputeSettings other) =>
+        Enabled == other.Enabled &&
+        RadiusPx == other.RadiusPx &&
+        MaxDistance == other.MaxDistance &&
+        BounceIntensity == other.BounceIntensity &&
+        AoIntensity == other.AoIntensity &&
+        Thickness == other.Thickness;
+
+    public override bool Equals(object? obj) => obj is SsgiComputeSettings other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Enabled, RadiusPx, MaxDistance, BounceIntensity, AoIntensity, Thickness);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct CinemaDofComputeSettings
+{
+    public bool Enabled;
+    public bool AutoFocus;
+    public float FocusX;
+    public float FocusY;
+    public float FocusDistance;
+    public float ApertureScale;
+    public float MaxRadiusPx;
+    public float Blades;
+    public float RotationRad;
+    public float HighlightBoost;
+    public float CatsEye;
+    public float RimBubble;
+    public float ChromaticAb;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct StudioAtmoSettings
+{
+    public bool FillEnabled;
+    public float FillIntensity;
+    public Vector3 FillColor;
+    public float FillMaxDist;
+
+    public bool RimEnabled;
+    public float RimIntensity;
+    public float RimPower;
+    public float RimAzimuthRad;
+    public Vector3 RimColor;
+    public float RimMaxDist;
+
+    public bool FogEnabled;
+    public float FogDensity;
+    public float FogStartDist;
+    public float FogMaxOpacity;
+    public Vector3 FogColor;
+    public float FogHeightFalloff;
+
+    public readonly bool AnyActive =>
+        (FillEnabled && FillIntensity > 0.001f) ||
+        (RimEnabled && RimIntensity > 0.001f) ||
+        (FogEnabled && FogDensity > 0.001f);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct BloomSettings
+{
+    public bool Enabled;
+    public float Threshold;
+    public float SoftKnee;
+    public float Intensity;
+    public float Radius;
+    public float AnamorphicStrength;
+    public Vector3 AnamorphicTint;
+
+    public readonly bool AnyActive => Enabled && (Intensity > 0.001f || AnamorphicStrength > 0.001f);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct FilmGradingSettings
+{
+    public float ColorTemp;
+    public float ColorTint;
+    public float Saturation;
+    public float Contrast;
+    public float Vignette;
+    public float FilmGrain;
+    public Vector3 ShadowTint;
+    public float SplitStrength;
+    public Vector3 HighlightTint;
+}
+
+public readonly record struct GpuTimingSnapshot(
+    double StudioMs,
+    double DofMs,
+    double SsgiMs,
+    double BloomMs,
+    double TotalMs);

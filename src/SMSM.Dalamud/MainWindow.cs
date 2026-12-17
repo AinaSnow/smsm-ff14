@@ -15,14 +15,18 @@ public sealed class MainWindow : Window
     private static readonly int[] BladeValues = [0, 5, 6, 8];
     private static readonly string[] SsgiDebugLabels = ["正常混合（最终画面）", "仅显示间接反弹光 (GI)", "仅显示接触遮蔽 (AO)"];
 
+    private string _newPresetName = string.Empty;
+    private string _shareCodeInput = string.Empty;
+    private string _presetFeedback = string.Empty;
+
     public MainWindow(Plugin plugin)
-        : base("SMSM Native Shader (r12-dev)##SMSMMainWindow", ImGuiWindowFlags.AlwaysAutoResize)
+        : base("SMSM Native Shader Studio (r12-dev)##SMSMMainWindow")
     {
         _plugin = plugin;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(460, 420),
-            MaximumSize = new Vector2(720, 900),
+            MinimumSize = new Vector2(500, 480),
+            MaximumSize = new Vector2(780, 960),
         };
     }
 
@@ -32,7 +36,7 @@ public sealed class MainWindow : Window
         var hook = _plugin.ShaderHook;
         var changed = false;
 
-        // Status banner
+        // Top compact status bar
         var statusColor = hook.IsInitialized
             ? new Vector4(0.35f, 0.90f, 0.45f, 1.0f)
             : new Vector4(0.95f, 0.40f, 0.35f, 1.0f);
@@ -40,30 +44,34 @@ public sealed class MainWindow : Window
 
         var sceneText = _plugin.CurrentSceneMode switch
         {
-            SceneMode.GPose => "GPose 摄影模式",
+            SceneMode.GPose => "GPose 摄影",
             SceneMode.Duty => "副本中",
             _ => "常规游玩",
         };
-        ImGui.TextDisabled($"当前场景：{sceneText}  |  已拦截着色器：{hook.MatchedPointerCount} / {hook.Slots.Count}  |  外部窗口：原生兼容");
+        var t = hook.Ssgi.LastTiming;
+        ImGui.TextDisabled($"场景：{sceneText} | 着色器：{hook.MatchedPointerCount}/{hook.Slots.Count} | GPU 耗时：{t.TotalMs:F2} ms");
 
-        ImGui.Separator();
-
-        // Master switches + quick presets
+        // Always-accessible master bar
         var enabled = config.Enabled;
-        if (ImGui.Checkbox("启用 SMSM 原生画质替换", ref enabled))
+        if (ImGui.Checkbox("启用 SMSM", ref enabled))
         {
             config.Enabled = enabled;
             changed = true;
         }
-
         ImGui.SameLine();
         ImGui.Button("按住对比原版");
         _plugin.HoldToCompareVanilla = ImGui.IsItemActive();
 
-        ImGui.Spacing();
-        if (ImGui.Button("默认画质 (r11.1)"))
+        ImGui.SameLine();
+        if (ImGui.Button("默认画质"))
         {
             config.ApplyDefaultPreset();
+            changed = true;
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("电影人像"))
+        {
+            config.ApplyCinemaPortraitPreset();
             changed = true;
         }
         ImGui.SameLine();
@@ -72,380 +80,498 @@ public sealed class MainWindow : Window
             config.ApplyPerformancePreset();
             changed = true;
         }
-        ImGui.SameLine();
-        if (ImGui.Button("GPose 摄影"))
-        {
-            config.ApplyGPosePreset();
-            changed = true;
-        }
-        ImGui.SameLine();
-        if (ImGui.Button("重新扫描 Shader"))
-        {
-            _plugin.RescanShaders();
-        }
 
         ImGui.Separator();
 
-        // Effect controls
-        ImGui.TextUnformatted("画质效果调控");
-        ImGui.BeginDisabled(!config.Enabled);
-
-        var toneIdx = (int)config.TonePreset;
-        if (ImGui.Combo("色调映射", ref toneIdx, ToneLabels, ToneLabels.Length))
+        if (ImGui.BeginTabBar("##SmsmStudioTabs"))
         {
-            config.TonePreset = (TonePreset)toneIdx;
-            changed = true;
+            if (ImGui.BeginTabItem("总览与预设"))
+            {
+                changed |= DrawOverviewTab(config, hook);
+                ImGui.EndTabItem();
+            }
+
+            if (ImGui.BeginTabItem("光影与大气"))
+            {
+                ImGui.BeginDisabled(!config.Enabled);
+                changed |= DrawLightingAtmoTab(config, hook);
+                ImGui.EndDisabled();
+                ImGui.EndTabItem();
+            }
+
+            if (ImGui.BeginTabItem("电影景深"))
+            {
+                ImGui.BeginDisabled(!config.Enabled);
+                changed |= DrawCinemaDofTab(config, hook);
+                ImGui.EndDisabled();
+                ImGui.EndTabItem();
+            }
+
+            if (ImGui.BeginTabItem("泛光与调色"))
+            {
+                ImGui.BeginDisabled(!config.Enabled);
+                changed |= DrawBloomFilmTab(config);
+                ImGui.EndDisabled();
+                ImGui.EndTabItem();
+            }
+
+            if (ImGui.BeginTabItem("监控与诊断"))
+            {
+                changed |= DrawDiagnosticsTab(config, hook);
+                ImGui.EndTabItem();
+            }
+
+            ImGui.EndTabBar();
         }
 
-        var dither = config.DitherEnabled;
-        if (ImGui.Checkbox("去色带抖动（天空 / 暗部去条纹）", ref dither))
-        {
-            config.DitherEnabled = dither;
-            changed = true;
-        }
+        if (changed)
+            _plugin.SaveConfigAndSync();
+    }
 
-        var sharpenIdx = (int)config.SharpenLevel;
-        if (ImGui.Combo("自适应锐化", ref sharpenIdx, SharpenLabels, SharpenLabels.Length))
-        {
-            config.SharpenLevel = (SharpenLevel)sharpenIdx;
-            changed = true;
-        }
+    private bool DrawOverviewTab(Configuration config, Dx11ShaderHook hook)
+    {
+        var changed = false;
+        var t = hook.Ssgi.LastTiming;
 
-        var radial = config.RadialSmsmEnabled;
-        if (ImGui.Checkbox("太阳光束增强（SMSM 8-tap 抖动）", ref radial))
-        {
-            config.RadialSmsmEnabled = radial;
-            changed = true;
-        }
-
-        var bokehIdx = (int)config.BokehLevel;
-        if (ImGui.Combo("GPose 景深散景", ref bokehIdx, BokehLabels, BokehLabels.Length))
-        {
-            config.BokehLevel = (BokehLevel)bokehIdx;
-            changed = true;
-        }
-
-        var normalShadow = config.NormalShadowEnabled;
-        if (ImGui.Checkbox("法线细节阴影（阳光下衣褶 / 石缝接触阴影）", ref normalShadow))
-        {
-            config.NormalShadowEnabled = normalShadow;
-            changed = true;
-        }
-
-        var showLabel = config.ShowCompareLabel;
-        if (ImGui.Checkbox("显示左上角状态标签 (A D S R B N)", ref showLabel))
-        {
-            config.ShowCompareLabel = showLabel;
-            changed = true;
-        }
+        ImGui.TextUnformatted("实时 GPU 管线耗时（DX11 Timestamp）");
+        ImGui.TextDisabled($"总计：{t.TotalMs:F2} ms   |   补光/雾：{t.StudioMs:F2} ms   |   景深：{t.DofMs:F2} ms   |   SSGI：{t.SsgiMs:F2} ms   |   泛光：{t.BloomMs:F2} ms");
 
         ImGui.Separator();
-
-        // SMSM Compute Physical Cinema DoF (replaces game DoF completely)
-        if (ImGui.CollapsingHeader("SMSM 自研电影级物理景深（Compute DoF）", ImGuiTreeNodeFlags.DefaultOpen))
+        ImGui.TextUnformatted("场景自动切换");
+        var auto = config.EnableAutoProfiles;
+        if (ImGui.Checkbox("启用场景自动联动", ref auto))
         {
-            ImGui.TextDisabled($"建议在 GPose 里关闭游戏自带景深 | DoF 调度：{hook.Ssgi.DofDispatchCount} 次");
+            config.EnableAutoProfiles = auto;
+            changed = true;
+        }
 
-            var dofOn = config.ComputeDofEnabled;
-            if (ImGui.Checkbox("启用 SMSM 自研物理景深（64-tap 锐边多边形/猫眼/色散）", ref dofOn))
+        ImGui.BeginDisabled(!config.EnableAutoProfiles);
+        var dutyShadowOff = config.AutoDisableShadowsInDuty;
+        if (ImGui.Checkbox("进入副本自动关闭法线阴影", ref dutyShadowOff))
+        {
+            config.AutoDisableShadowsInDuty = dutyShadowOff;
+            changed = true;
+        }
+        var dutySsgiOff = config.AutoDisableSsgiInDuty;
+        if (ImGui.Checkbox("进入副本自动关闭 Compute SSGI", ref dutySsgiOff))
+        {
+            config.AutoDisableSsgiInDuty = dutySsgiOff;
+            changed = true;
+        }
+        var dutyBypass = config.AutoBypassInDuty;
+        if (ImGui.Checkbox("进入副本完全旁路回原版（极限性能）", ref dutyBypass))
+        {
+            config.AutoBypassInDuty = dutyBypass;
+            changed = true;
+        }
+        var gposeBoost = config.AutoBoostInGPose;
+        if (ImGui.Checkbox("进入 GPose 自动开启法线阴影", ref gposeBoost))
+        {
+            config.AutoBoostInGPose = gposeBoost;
+            changed = true;
+        }
+        ImGui.EndDisabled();
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("自定义预设与分享码");
+
+        ImGui.SetNextItemWidth(220f);
+        ImGui.InputText("##PresetName", ref _newPresetName, 40);
+        ImGui.SameLine();
+        if (ImGui.Button("保存为预设") && !string.IsNullOrWhiteSpace(_newPresetName))
+        {
+            config.SavedPresets[_newPresetName.Trim()] = config.ExportShareCode();
+            _presetFeedback = $"已保存预设：{_newPresetName.Trim()}";
+            _newPresetName = string.Empty;
+            changed = true;
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("复制分享码"))
+        {
+            ImGui.SetClipboardText(config.ExportShareCode());
+            _presetFeedback = "当前配置分享码已复制到剪贴板";
+        }
+
+        ImGui.SetNextItemWidth(320f);
+        ImGui.InputTextWithHint("##ShareCodeIn", "粘贴 SMSM1:... 分享码", ref _shareCodeInput, 4096);
+        ImGui.SameLine();
+        if (ImGui.Button("导入分享码") && !string.IsNullOrWhiteSpace(_shareCodeInput))
+        {
+            if (config.TryImportShareCode(_shareCodeInput, out var msg))
             {
-                config.ComputeDofEnabled = dofOn;
+                _shareCodeInput = string.Empty;
                 changed = true;
             }
+            _presetFeedback = msg;
+        }
 
-            ImGui.BeginDisabled(!config.ComputeDofEnabled);
+        if (!string.IsNullOrEmpty(_presetFeedback))
+            ImGui.TextColored(new Vector4(0.45f, 0.85f, 1.0f, 1.0f), _presetFeedback);
 
-            var onlyGpose = config.ComputeDofOnlyInGPose;
-            if (ImGui.Checkbox("仅在 GPose 摄影模式下生效", ref onlyGpose))
+        if (config.SavedPresets.Count > 0)
+        {
+            string? toDelete = null;
+            foreach (var (name, code) in config.SavedPresets)
             {
-                config.ComputeDofOnlyInGPose = onlyGpose;
-                changed = true;
-            }
-
-            var autoFocus = config.ComputeDofAutoFocus;
-            if (ImGui.Checkbox("自动对焦（锁定画面中心深度）", ref autoFocus))
-            {
-                config.ComputeDofAutoFocus = autoFocus;
-                changed = true;
-            }
-
-            if (!config.ComputeDofAutoFocus)
-            {
-                var focusDist = config.ComputeDofFocusDistance;
-                if (ImGui.SliderFloat("手动对焦距离 (m)", ref focusDist, 0.5f, 40f, "%.2f m"))
+                if (ImGui.SmallButton($"应用##{name}"))
                 {
-                    config.ComputeDofFocusDistance = focusDist;
-                    changed = true;
+                    if (config.TryImportShareCode(code, out var msg))
+                    {
+                        _presetFeedback = $"已应用：{name}";
+                        changed = true;
+                    }
+                    else
+                    {
+                        _presetFeedback = msg;
+                    }
                 }
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"删##{name}"))
+                    toDelete = name;
+                ImGui.SameLine();
+                ImGui.TextUnformatted(name);
             }
-
-            var aperture = config.ComputeDofApertureScale;
-            if (ImGui.SliderFloat("虚化强度（光圈效果）", ref aperture, 4f, 65f, "%.1f"))
+            if (toDelete != null)
             {
-                config.ComputeDofApertureScale = aperture;
+                config.SavedPresets.Remove(toDelete);
                 changed = true;
             }
-
-            var maxRad = config.ComputeDofMaxRadiusPx;
-            if (ImGui.SliderFloat("最大散景光斑半径 (px)", ref maxRad, 8f, 42f, "%.0f px"))
-            {
-                config.ComputeDofMaxRadiusPx = maxRad;
-                changed = true;
-            }
-
-            if (ImGui.SmallButton("现代大光圈定焦"))
-            {
-                config.BokehBlades = 0;
-                config.BokehRotationDeg = 0f;
-                config.ComputeDofApertureScale = 26f;
-                config.ComputeDofMaxRadiusPx = 24f;
-                config.BokehHighlightBoost = 12f;
-                config.BokehCatsEye = 0.35f;
-                config.BokehRimBubble = 0.15f;
-                config.BokehChromaticAberration = 0.10f;
-                changed = true;
-            }
-            ImGui.SameLine();
-            if (ImGui.SmallButton("六边形电影镜"))
-            {
-                config.BokehBlades = 6;
-                config.BokehRotationDeg = 15f;
-                config.ComputeDofApertureScale = 34f;
-                config.ComputeDofMaxRadiusPx = 28f;
-                config.BokehHighlightBoost = 18f;
-                config.BokehCatsEye = 0.55f;
-                config.BokehRimBubble = 0.35f;
-                config.BokehChromaticAberration = 0.25f;
-                changed = true;
-            }
-            ImGui.SameLine();
-            if (ImGui.SmallButton("复古泡泡散景"))
-            {
-                config.BokehBlades = 0;
-                config.BokehRotationDeg = 0f;
-                config.ComputeDofApertureScale = 34f;
-                config.ComputeDofMaxRadiusPx = 28f;
-                config.BokehHighlightBoost = 20f;
-                config.BokehCatsEye = 0.45f;
-                config.BokehRimBubble = 0.90f;
-                config.BokehChromaticAberration = 0.30f;
-                changed = true;
-            }
-
-            var bladeIdx = Array.IndexOf(BladeValues, config.BokehBlades);
-            if (bladeIdx < 0) bladeIdx = 0;
-            if (ImGui.Combo("光圈形状", ref bladeIdx, BladeLabels, BladeLabels.Length))
-            {
-                config.BokehBlades = BladeValues[bladeIdx];
-                changed = true;
-            }
-
-            var rot = config.BokehRotationDeg;
-            if (ImGui.SliderFloat("光圈旋转角 (°)", ref rot, 0f, 90f, "%.0f°"))
-            {
-                config.BokehRotationDeg = rot;
-                changed = true;
-            }
-
-            var boost = config.BokehHighlightBoost;
-            if (ImGui.SliderFloat("高光光斑亮度", ref boost, 0f, 30f, "%.1f"))
-            {
-                config.BokehHighlightBoost = boost;
-                changed = true;
-            }
-
-            var catsEye = config.BokehCatsEye;
-            if (ImGui.SliderFloat("边缘猫眼口径蚀", ref catsEye, 0f, 1f, "%.2f"))
-            {
-                config.BokehCatsEye = catsEye;
-                changed = true;
-            }
-
-            var rim = config.BokehRimBubble;
-            if (ImGui.SliderFloat("泡泡散景亮边", ref rim, 0f, 1f, "%.2f"))
-            {
-                config.BokehRimBubble = rim;
-                changed = true;
-            }
-
-            var ca = config.BokehChromaticAberration;
-            if (ImGui.SliderFloat("焦外光学色散", ref ca, 0f, 1f, "%.2f"))
-            {
-                config.BokehChromaticAberration = ca;
-                changed = true;
-            }
-
-            ImGui.EndDisabled();
         }
 
-        // Phase 3: Compute Shader Half-Res SSGI + Contact SSAO
-        if (ImGui.CollapsingHeader("Phase 3: 实时全局光照与接触遮蔽（Compute SSGI）", ImGuiTreeNodeFlags.DefaultOpen))
+        return changed;
+    }
+
+    private bool DrawLightingAtmoTab(Configuration config, Dx11ShaderHook hook)
+    {
+        var changed = false;
+
+        // SSGI + SSAO
+        if (ImGui.CollapsingHeader("实时全局光照与接触遮蔽（Compute SSGI / SSAO）", ImGuiTreeNodeFlags.DefaultOpen))
         {
             var ssgi = hook.Ssgi;
-            var ssgiStatus = ssgi.IsReady
-                ? (ssgi.HasCapturedGBuffer
-                    ? $"Compute 运行中 ({ssgi.HalfWidth}x{ssgi.HalfHeight}, 调度 {ssgi.DispatchCount} 次 | {ssgi.CaptureInfo})"
-                    : "Compute 管线就绪（等待 G-Buffer 捕获）")
-                : "Compute 着色器未加载";
-            ImGui.TextDisabled(ssgiStatus);
+            ImGui.TextDisabled(ssgi.HasCapturedGBuffer
+                ? $"运行中 ({ssgi.HalfWidth}x{ssgi.HalfHeight}, 调度 {ssgi.DispatchCount} 次 | {ssgi.CaptureInfo})"
+                : "等待 G-Buffer 捕获");
 
             var ssgiOn = config.SsgiEnabled;
-            if (ImGui.Checkbox("启用半分辨率 SSGI 间接光溢出 + 接触 SSAO", ref ssgiOn))
+            if (ImGui.Checkbox("启用半分辨率 SSGI 间接光 + 接触 SSAO", ref ssgiOn))
             {
                 config.SsgiEnabled = ssgiOn;
                 changed = true;
             }
 
             ImGui.BeginDisabled(!config.SsgiEnabled);
-
             var bounce = config.SsgiBounceIntensity;
-            if (ImGui.SliderFloat("间接光溢出强度 (GI)", ref bounce, 0f, 3.0f, "%.2f"))
-            {
-                config.SsgiBounceIntensity = bounce;
-                changed = true;
-            }
-
+            if (ImGui.SliderFloat("间接光溢出强度 (GI)", ref bounce, 0f, 3.0f, "%.2f")) { config.SsgiBounceIntensity = bounce; changed = true; }
             var ao = config.SsgiAoIntensity;
-            if (ImGui.SliderFloat("接触环境光遮蔽 (AO)", ref ao, 0f, 1.5f, "%.2f"))
-            {
-                config.SsgiAoIntensity = ao;
-                changed = true;
-            }
-
-            var ssgiRad = config.SsgiRadiusPx;
-            if (ImGui.SliderFloat("追踪半径 (px)", ref ssgiRad, 16f, 180f, "%.0f px"))
-            {
-                config.SsgiRadiusPx = ssgiRad;
-                changed = true;
-            }
-
-            var maxDist = config.SsgiMaxDistance;
-            if (ImGui.SliderFloat("最大作用距离 (m)", ref maxDist, 1.0f, 12.0f, "%.1f m"))
-            {
-                config.SsgiMaxDistance = maxDist;
-                changed = true;
-            }
-
+            if (ImGui.SliderFloat("接触环境光遮蔽 (AO)", ref ao, 0f, 1.5f, "%.2f")) { config.SsgiAoIntensity = ao; changed = true; }
+            var rad = config.SsgiRadiusPx;
+            if (ImGui.SliderFloat("追踪半径 (px)", ref rad, 16f, 180f, "%.0f px")) { config.SsgiRadiusPx = rad; changed = true; }
+            var maxD = config.SsgiMaxDistance;
+            if (ImGui.SliderFloat("最大作用距离 (m)", ref maxD, 1.0f, 12.0f, "%.1f m")) { config.SsgiMaxDistance = maxD; changed = true; }
             var thick = config.SsgiThickness;
-            if (ImGui.SliderFloat("深度厚度阈值 (m)", ref thick, 0.25f, 4.0f, "%.2f m"))
-            {
-                config.SsgiThickness = thick;
-                changed = true;
-            }
-
-            var dbgIdx = Math.Clamp(config.SsgiDebugMode, 0, 2);
-            if (ImGui.Combo("SSGI 调试视图", ref dbgIdx, SsgiDebugLabels, SsgiDebugLabels.Length))
-            {
-                config.SsgiDebugMode = dbgIdx;
-                changed = true;
-            }
-
+            if (ImGui.SliderFloat("深度厚度阈值 (m)", ref thick, 0.25f, 4.0f, "%.2f m")) { config.SsgiThickness = thick; changed = true; }
             ImGui.EndDisabled();
         }
 
-        ImGui.EndDisabled();
-
-        ImGui.Separator();
-
-        // Auto scene profiles
-        if (ImGui.CollapsingHeader("场景自动切换", ImGuiTreeNodeFlags.DefaultOpen))
+        // 3D Virtual Studio Lighting (Soft Fill + Rim Light)
+        if (ImGui.CollapsingHeader("3D 摄影棚虚拟补光灯与轮廓光（拯救死亡顶光）", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            var auto = config.EnableAutoProfiles;
-            if (ImGui.Checkbox("启用场景自动联动", ref auto))
+            var onlyGpose = config.StudioOnlyInGPose;
+            if (ImGui.Checkbox("补光灯仅在 GPose 中生效", ref onlyGpose)) { config.StudioOnlyInGPose = onlyGpose; changed = true; }
+
+            var fillOn = config.StudioFillEnabled;
+            if (ImGui.Checkbox("正面柔光反光板（仅照近景人物）", ref fillOn)) { config.StudioFillEnabled = fillOn; changed = true; }
+            if (config.StudioFillEnabled)
             {
-                config.EnableAutoProfiles = auto;
-                changed = true;
-            }
-
-            ImGui.BeginDisabled(!config.EnableAutoProfiles);
-            var dutyShadowOff = config.AutoDisableShadowsInDuty;
-            if (ImGui.Checkbox("进入副本时自动关闭法线阴影（省 GPU）", ref dutyShadowOff))
-            {
-                config.AutoDisableShadowsInDuty = dutyShadowOff;
-                changed = true;
-            }
-
-            var dutySsgiOff = config.AutoDisableSsgiInDuty;
-            if (ImGui.Checkbox("进入副本时自动关闭 Compute SSGI（省 GPU）", ref dutySsgiOff))
-            {
-                config.AutoDisableSsgiInDuty = dutySsgiOff;
-                changed = true;
-            }
-
-            var dutyBypass = config.AutoBypassInDuty;
-            if (ImGui.Checkbox("进入副本时完全旁路回原版（极限性能）", ref dutyBypass))
-            {
-                config.AutoBypassInDuty = dutyBypass;
-                changed = true;
-            }
-
-            var gposeBoost = config.AutoBoostInGPose;
-            if (ImGui.Checkbox("进入 GPose 时自动开启强散景 + 法线阴影", ref gposeBoost))
-            {
-                config.AutoBoostInGPose = gposeBoost;
-                changed = true;
-            }
-            ImGui.EndDisabled();
-        }
-
-        // Diagnostics & live shader execution table
-        if (ImGui.CollapsingHeader("着色器匹配监控与诊断"))
-        {
-            var scan = _plugin.Scanner.LastSummary;
-            ImGui.TextDisabled($"最近扫描：资源 {scan.ResourcesVisited}（ShCd={scan.ShcdVisited}, ShPk={scan.ShpkVisited}），命中 {scan.MatchedShaders}");
-            ImGui.SameLine();
-            if (ImGui.SmallButton("清零计数"))
-                hook.ResetHitCounters();
-
-            if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
-            {
-                ImGui.TableSetupColumn("效果");
-                ImGui.TableSetupColumn("哈希");
-                ImGui.TableSetupColumn("匹配来源");
-                ImGui.TableSetupColumn("执行次数");
-                ImGui.TableHeadersRow();
-
-                foreach (var slot in hook.Slots)
-                {
-                    ImGui.TableNextRow();
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(slot.Spec.DisplayName);
-
-                    ImGui.TableNextColumn();
-                    ImGui.TextDisabled(slot.Spec.HashHex);
-
-                    ImGui.TableNextColumn();
-                    if (slot.LastOriginalPointer != 0)
-                        ImGui.TextColored(new Vector4(0.35f, 0.90f, 0.45f, 1.0f), slot.DiscoverySource);
-                    else
-                        ImGui.TextDisabled("等待加载");
-
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(slot.HitCount.ToString());
-                }
-
-                ImGui.EndTable();
+                var fi = config.StudioFillIntensity;
+                if (ImGui.SliderFloat("正面补光强度", ref fi, 0f, 2.0f, "%.2f")) { config.StudioFillIntensity = fi; changed = true; }
+                var fc = config.StudioFillColor;
+                if (ImGui.ColorEdit3("正面补光色温", ref fc)) { config.StudioFillColor = fc; changed = true; }
+                var fd = config.StudioFillMaxDist;
+                if (ImGui.SliderFloat("正面补光距离 (m)", ref fd, 1.5f, 20f, "%.1f m")) { config.StudioFillMaxDist = fd; changed = true; }
             }
 
             ImGui.Spacing();
-            var diagBokeh = config.DiagnosticBokehPurple;
-            if (ImGui.Checkbox("诊断：GPose 景深模糊染紫", ref diagBokeh))
+            var rimOn = config.StudioRimEnabled;
+            if (ImGui.Checkbox("3D 电影轮廓光 (Rim Light)", ref rimOn)) { config.StudioRimEnabled = rimOn; changed = true; }
+            if (config.StudioRimEnabled)
             {
-                config.DiagnosticBokehPurple = diagBokeh;
-                changed = true;
-            }
-
-            var diagSun = config.DiagnosticStripDirectSun;
-            if (ImGui.Checkbox("诊断：去除太阳直射光", ref diagSun))
-            {
-                config.DiagnosticStripDirectSun = diagSun;
-                changed = true;
+                var ri = config.StudioRimIntensity;
+                if (ImGui.SliderFloat("轮廓光强度", ref ri, 0f, 3.0f, "%.2f")) { config.StudioRimIntensity = ri; changed = true; }
+                var rp = config.StudioRimPower;
+                if (ImGui.SliderFloat("边缘锐度", ref rp, 1.2f, 6.0f, "%.2f")) { config.StudioRimPower = rp; changed = true; }
+                var ra = config.StudioRimAzimuthDeg;
+                if (ImGui.SliderFloat("轮廓光方向角 (°)", ref ra, -180f, 180f, "%.0f°")) { config.StudioRimAzimuthDeg = ra; changed = true; }
+                var rc = config.StudioRimColor;
+                if (ImGui.ColorEdit3("轮廓光颜色", ref rc)) { config.StudioRimColor = rc; changed = true; }
+                var rd = config.StudioRimMaxDist;
+                if (ImGui.SliderFloat("轮廓光距离 (m)", ref rd, 1.5f, 20f, "%.1f m")) { config.StudioRimMaxDist = rd; changed = true; }
             }
         }
 
-        if (changed)
+        // 3D Depth Atmosphere Fog
+        if (ImGui.CollapsingHeader("3D 深度大气雾 / 空间纵深"))
         {
-            _plugin.SaveConfigAndSync();
+            var fogOn = config.FogEnabled;
+            if (ImGui.Checkbox("启用 3D 深度高度雾", ref fogOn)) { config.FogEnabled = fogOn; changed = true; }
+            if (config.FogEnabled)
+            {
+                if (ImGui.SmallButton("清晨薄雾"))
+                {
+                    config.FogColor = new Vector3(0.68f, 0.78f, 0.90f);
+                    config.FogDensity = 0.22f;
+                    config.FogStartDist = 14f;
+                    config.FogMaxOpacity = 0.42f;
+                    changed = true;
+                }
+                ImGui.SameLine();
+                if (ImGui.SmallButton("黄昏暖金"))
+                {
+                    config.FogColor = new Vector3(0.95f, 0.68f, 0.42f);
+                    config.FogDensity = 0.28f;
+                    config.FogStartDist = 12f;
+                    config.FogMaxOpacity = 0.45f;
+                    changed = true;
+                }
+                ImGui.SameLine();
+                if (ImGui.SmallButton("幽蓝夜雾"))
+                {
+                    config.FogColor = new Vector3(0.20f, 0.30f, 0.52f);
+                    config.FogDensity = 0.32f;
+                    config.FogStartDist = 10f;
+                    config.FogMaxOpacity = 0.55f;
+                    changed = true;
+                }
+
+                var fd = config.FogDensity;
+                if (ImGui.SliderFloat("雾气浓度", ref fd, 0f, 1.0f, "%.2f")) { config.FogDensity = fd; changed = true; }
+                var fs = config.FogStartDist;
+                if (ImGui.SliderFloat("起雾距离 (m)", ref fs, 0f, 50f, "%.1f m")) { config.FogStartDist = fs; changed = true; }
+                var fm = config.FogMaxOpacity;
+                if (ImGui.SliderFloat("最大不透明度", ref fm, 0f, 0.85f, "%.2f")) { config.FogMaxOpacity = fm; changed = true; }
+                var fh = config.FogHeightFalloff;
+                if (ImGui.SliderFloat("高度衰减", ref fh, 0f, 1.0f, "%.2f")) { config.FogHeightFalloff = fh; changed = true; }
+                var fc = config.FogColor;
+                if (ImGui.ColorEdit3("雾气颜色", ref fc)) { config.FogColor = fc; changed = true; }
+            }
         }
+
+        return changed;
+    }
+
+    private bool DrawCinemaDofTab(Configuration config, Dx11ShaderHook hook)
+    {
+        var changed = false;
+
+        ImGui.TextDisabled($"建议在 GPose 中关闭游戏自带景深 | Compute DoF 调度：{hook.Ssgi.DofDispatchCount} 次");
+        var dofOn = config.ComputeDofEnabled;
+        if (ImGui.Checkbox("启用 SMSM 自研电影物理景深（64-tap + 5x5 奶油滤波）", ref dofOn)) { config.ComputeDofEnabled = dofOn; changed = true; }
+
+        ImGui.BeginDisabled(!config.ComputeDofEnabled);
+
+        var onlyGpose = config.ComputeDofOnlyInGPose;
+        if (ImGui.Checkbox("仅在 GPose 摄影模式下生效", ref onlyGpose)) { config.ComputeDofOnlyInGPose = onlyGpose; changed = true; }
+
+        var autoFocus = config.ComputeDofAutoFocus;
+        if (ImGui.Checkbox("自动对焦（锁定选定焦点深度）", ref autoFocus)) { config.ComputeDofAutoFocus = autoFocus; changed = true; }
+        ImGui.SameLine();
+        if (ImGui.Button(_plugin.IsPickingFocusPoint ? "点击画面中..." : "点击画面选焦点"))
+            _plugin.IsPickingFocusPoint = !_plugin.IsPickingFocusPoint;
+        ImGui.SameLine();
+        if (ImGui.SmallButton("回中心"))
+        {
+            config.ComputeDofFocusX = 0.5f;
+            config.ComputeDofFocusY = 0.5f;
+            changed = true;
+        }
+        ImGui.TextDisabled($"当前对焦点：({config.ComputeDofFocusX:F2}, {config.ComputeDofFocusY:F2})");
+
+        if (!config.ComputeDofAutoFocus)
+        {
+            var focusDist = config.ComputeDofFocusDistance;
+            if (ImGui.SliderFloat("手动对焦距离 (m)", ref focusDist, 0.5f, 40f, "%.2f m")) { config.ComputeDofFocusDistance = focusDist; changed = true; }
+        }
+
+        var aperture = config.ComputeDofApertureScale;
+        if (ImGui.SliderFloat("虚化强度（光圈效果）", ref aperture, 4f, 65f, "%.1f")) { config.ComputeDofApertureScale = aperture; changed = true; }
+        var maxRad = config.ComputeDofMaxRadiusPx;
+        if (ImGui.SliderFloat("最大散景光斑半径 (px)", ref maxRad, 8f, 42f, "%.0f px")) { config.ComputeDofMaxRadiusPx = maxRad; changed = true; }
+
+        if (ImGui.SmallButton("自然日常 (f/2.0)"))
+        {
+            config.BokehBlades = 0; config.ComputeDofApertureScale = 16f; config.ComputeDofMaxRadiusPx = 15f;
+            config.BokehHighlightBoost = 10f; config.BokehCatsEye = 0.25f; config.BokehRimBubble = 0.10f; config.BokehChromaticAberration = 0.08f;
+            changed = true;
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("六边形电影镜"))
+        {
+            config.BokehBlades = 6; config.BokehRotationDeg = 15f; config.ComputeDofApertureScale = 28f; config.ComputeDofMaxRadiusPx = 24f;
+            config.BokehHighlightBoost = 16f; config.BokehCatsEye = 0.50f; config.BokehRimBubble = 0.30f; config.BokehChromaticAberration = 0.20f;
+            changed = true;
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("复古泡泡散景"))
+        {
+            config.BokehBlades = 0; config.BokehRotationDeg = 0f; config.ComputeDofApertureScale = 30f; config.ComputeDofMaxRadiusPx = 26f;
+            config.BokehHighlightBoost = 18f; config.BokehCatsEye = 0.45f; config.BokehRimBubble = 0.85f; config.BokehChromaticAberration = 0.25f;
+            changed = true;
+        }
+
+        var bladeIdx = Array.IndexOf(BladeValues, config.BokehBlades);
+        if (bladeIdx < 0) bladeIdx = 0;
+        if (ImGui.Combo("光圈形状", ref bladeIdx, BladeLabels, BladeLabels.Length)) { config.BokehBlades = BladeValues[bladeIdx]; changed = true; }
+
+        var rot = config.BokehRotationDeg;
+        if (ImGui.SliderFloat("光圈旋转角 (°)", ref rot, 0f, 90f, "%.0f°")) { config.BokehRotationDeg = rot; changed = true; }
+        var boost = config.BokehHighlightBoost;
+        if (ImGui.SliderFloat("高光光斑亮度", ref boost, 0f, 30f, "%.1f")) { config.BokehHighlightBoost = boost; changed = true; }
+        var catsEye = config.BokehCatsEye;
+        if (ImGui.SliderFloat("边缘猫眼口径蚀", ref catsEye, 0f, 1f, "%.2f")) { config.BokehCatsEye = catsEye; changed = true; }
+        var rim = config.BokehRimBubble;
+        if (ImGui.SliderFloat("泡泡散景亮边", ref rim, 0f, 1f, "%.2f")) { config.BokehRimBubble = rim; changed = true; }
+        var ca = config.BokehChromaticAberration;
+        if (ImGui.SliderFloat("焦外光学色散", ref ca, 0f, 1f, "%.2f")) { config.BokehChromaticAberration = ca; changed = true; }
+
+        ImGui.EndDisabled();
+        return changed;
+    }
+
+    private bool DrawBloomFilmTab(Configuration config)
+    {
+        var changed = false;
+
+        if (ImGui.CollapsingHeader("原生核心画质（r11.1 基础项）", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            var toneIdx = (int)config.TonePreset;
+            if (ImGui.Combo("色调映射", ref toneIdx, ToneLabels, ToneLabels.Length)) { config.TonePreset = (TonePreset)toneIdx; changed = true; }
+            var dither = config.DitherEnabled;
+            if (ImGui.Checkbox("去色带抖动", ref dither)) { config.DitherEnabled = dither; changed = true; }
+            ImGui.SameLine();
+            var radial = config.RadialSmsmEnabled;
+            if (ImGui.Checkbox("太阳光束增强", ref radial)) { config.RadialSmsmEnabled = radial; changed = true; }
+            ImGui.SameLine();
+            var ns = config.NormalShadowEnabled;
+            if (ImGui.Checkbox("法线细节阴影", ref ns)) { config.NormalShadowEnabled = ns; changed = true; }
+
+            var sharpenIdx = (int)config.SharpenLevel;
+            if (ImGui.Combo("自适应锐化", ref sharpenIdx, SharpenLabels, SharpenLabels.Length)) { config.SharpenLevel = (SharpenLevel)sharpenIdx; changed = true; }
+            var bokehIdx = (int)config.BokehLevel;
+            if (ImGui.Combo("原版 GPose 散景增强 (D1)", ref bokehIdx, BokehLabels, BokehLabels.Length)) { config.BokehLevel = (BokehLevel)bokehIdx; changed = true; }
+        }
+
+        if (ImGui.CollapsingHeader("物理电影 Bloom 与宽银幕光晕（不糊 UI）", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            var bloomOn = config.BloomEnabled;
+            if (ImGui.Checkbox("启用物理电影 Bloom / 横向拉丝光晕", ref bloomOn)) { config.BloomEnabled = bloomOn; changed = true; }
+            ImGui.BeginDisabled(!config.BloomEnabled);
+            var bi = config.BloomIntensity;
+            if (ImGui.SliderFloat("柔光 Bloom 强度", ref bi, 0f, 2.0f, "%.2f")) { config.BloomIntensity = bi; changed = true; }
+            var bt = config.BloomThreshold;
+            if (ImGui.SliderFloat("高光提取阈值", ref bt, 0.3f, 3.0f, "%.2f")) { config.BloomThreshold = bt; changed = true; }
+            var br = config.BloomRadius;
+            if (ImGui.SliderFloat("扩散半径", ref br, 0.6f, 3.5f, "%.2fx")) { config.BloomRadius = br; changed = true; }
+            var ana = config.AnamorphicStrength;
+            if (ImGui.SliderFloat("宽银幕横向拉丝光晕", ref ana, 0f, 2.0f, "%.2f")) { config.AnamorphicStrength = ana; changed = true; }
+            var at = config.AnamorphicTint;
+            if (ImGui.ColorEdit3("拉丝光晕色泽", ref at)) { config.AnamorphicTint = at; changed = true; }
+            ImGui.EndDisabled();
+        }
+
+        if (ImGui.CollapsingHeader("电影调色套件（白平衡 / 分离色调 / 暗角 / 胶片颗粒）", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            if (ImGui.SmallButton("重置调色"))
+            {
+                config.ColorTemp = 0f; config.ColorTint = 0f; config.Saturation = 1f;
+                config.Contrast = 1f; config.Vignette = 0f; config.FilmGrain = 0f; config.SplitStrength = 0f;
+                changed = true;
+            }
+            var temp = config.ColorTemp;
+            if (ImGui.SliderFloat("色温（冷 ←→ 暖）", ref temp, -1f, 1f, "%.2f")) { config.ColorTemp = temp; changed = true; }
+            var tint = config.ColorTint;
+            if (ImGui.SliderFloat("色调（绿 ←→ 品红）", ref tint, -1f, 1f, "%.2f")) { config.ColorTint = tint; changed = true; }
+            var sat = config.Saturation;
+            if (ImGui.SliderFloat("饱和度", ref sat, 0.5f, 1.5f, "%.2f")) { config.Saturation = sat; changed = true; }
+            var con = config.Contrast;
+            if (ImGui.SliderFloat("对比度", ref con, 0.75f, 1.35f, "%.2f")) { config.Contrast = con; changed = true; }
+            var vig = config.Vignette;
+            if (ImGui.SliderFloat("镜头暗角", ref vig, 0f, 1.0f, "%.2f")) { config.Vignette = vig; changed = true; }
+            var grain = config.FilmGrain;
+            if (ImGui.SliderFloat("35mm 胶片颗粒", ref grain, 0f, 0.10f, "%.3f")) { config.FilmGrain = grain; changed = true; }
+
+            var split = config.SplitStrength;
+            if (ImGui.SliderFloat("高光/阴影分离色调强度", ref split, 0f, 1.0f, "%.2f")) { config.SplitStrength = split; changed = true; }
+            if (config.SplitStrength > 0.001f)
+            {
+                var st = config.ShadowTint;
+                if (ImGui.ColorEdit3("阴影染色", ref st)) { config.ShadowTint = st; changed = true; }
+                var ht = config.HighlightTint;
+                if (ImGui.ColorEdit3("高光染色", ref ht)) { config.HighlightTint = ht; changed = true; }
+            }
+        }
+
+        return changed;
+    }
+
+    private bool DrawDiagnosticsTab(Configuration config, Dx11ShaderHook hook)
+    {
+        var changed = false;
+
+        var dbgIdx = Math.Clamp(config.SsgiDebugMode, 0, 2);
+        if (ImGui.Combo("SSGI 调试视图", ref dbgIdx, SsgiDebugLabels, SsgiDebugLabels.Length))
+        {
+            config.SsgiDebugMode = dbgIdx;
+            changed = true;
+        }
+
+        var showLabel = config.ShowCompareLabel;
+        if (ImGui.Checkbox("显示左上角状态标签 (A D S R B N)", ref showLabel)) { config.ShowCompareLabel = showLabel; changed = true; }
+
+        ImGui.SameLine();
+        if (ImGui.Button("重新扫描 Shader"))
+            _plugin.RescanShaders();
+        ImGui.SameLine();
+        if (ImGui.Button("清零计数"))
+            hook.ResetHitCounters();
+
+        var scan = _plugin.Scanner.LastSummary;
+        ImGui.TextDisabled($"扫描：资源 {scan.ResourcesVisited}（ShCd={scan.ShcdVisited}, ShPk={scan.ShpkVisited}），命中 {scan.MatchedShaders}");
+        ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo}");
+
+        if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+        {
+            ImGui.TableSetupColumn("效果");
+            ImGui.TableSetupColumn("哈希");
+            ImGui.TableSetupColumn("匹配来源");
+            ImGui.TableSetupColumn("执行次数");
+            ImGui.TableHeadersRow();
+
+            foreach (var slot in hook.Slots)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(slot.Spec.DisplayName);
+                ImGui.TableNextColumn();
+                ImGui.TextDisabled(slot.Spec.HashHex);
+                ImGui.TableNextColumn();
+                if (slot.LastOriginalPointer != 0)
+                    ImGui.TextColored(new Vector4(0.35f, 0.90f, 0.45f, 1.0f), slot.DiscoverySource);
+                else
+                    ImGui.TextDisabled("等待加载");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(slot.HitCount.ToString());
+            }
+
+            ImGui.EndTable();
+        }
+
+        ImGui.Spacing();
+        var diagBokeh = config.DiagnosticBokehPurple;
+        if (ImGui.Checkbox("诊断：原版 GPose 景深染紫", ref diagBokeh)) { config.DiagnosticBokehPurple = diagBokeh; changed = true; }
+        var diagSun = config.DiagnosticStripDirectSun;
+        if (ImGui.Checkbox("诊断：去除太阳直射光", ref diagSun)) { config.DiagnosticStripDirectSun = diagSun; changed = true; }
+
+        return changed;
     }
 }

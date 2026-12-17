@@ -32,7 +32,25 @@ Tex2D sToneMap;
 Texture1D<float4> IniParams : register(t120);
 Texture2D<float4> SsgiTex : register(t121);
 Texture2D<float4> CinemaDofTex : register(t122);
+Texture2D<float4> CinemaBloomTex : register(t123);
+Texture2D<float4> StudioFxTex : register(t124);
 Texture2D<float4> StereoParams : register(t125);
+
+cbuffer SmsmFilmCb : register(b12)
+{
+  float  smsmBloomEnable;
+  float  smsmStudioFxEnable;
+  float  smsmColorTemp;       // -1..+1
+  float  smsmColorTint;       // -1..+1
+  float  smsmSaturation;      // 0.5..1.5 (1 = neutral)
+  float  smsmContrast;        // 0.7..1.4 (1 = neutral)
+  float  smsmVignette;        // 0..1.0
+  float  smsmFilmGrain;       // 0..0.12
+  float3 smsmShadowTint;      // Split toning shadows
+  float  smsmSplitStrength;   // 0..1.0
+  float3 smsmHighlightTint;   // Split toning highlights
+  float  smsmFrameSeed;       // Temporal grain seed
+}
 
 #include "Configuration.h"
  
@@ -127,6 +145,18 @@ void main (
     if (!any(isnan(dofColor)) && !any(isinf(dofColor)))
       color.rgb = lerp(dofColor.rgb, color.rgb, saturate(dofColor.a));
   }
+  else if (smsmStudioFxEnable > 0.5)
+  {
+    // Apply 3D Studio Fill/Rim Light + 3D Depth Atmosphere Fog (when Compute DoF is off).
+    float4 studioCol = StudioFxTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+    if (!any(isnan(studioCol)) && !any(isinf(studioCol)))
+    {
+      // Preserve S2c sharpening high-frequency detail delta on top of studio-lit scene.
+      float3 rawIn = sInput.T.Sample(sInput.S_s, v1.xy).rgb;
+      float3 sharpDelta = color.rgb - rawIn;
+      color.rgb = max(studioCol.rgb + sharpDelta, 0.0);
+    }
+  }
   // Phase 3: Half-res Compute SSGI + Contact SSAO (true linear space, reflectance-modulated).
   // IniParams[3]: x = enable (0/1), y = giBlend (0..3), z = aoBlend (0..1), w = debugMode (0=normal, 1=GI, 2=AO).
   // SsgiTex layout: rgb = linear indirect irradiance, a = occlusion [0..1] (0 = fail-safe neutral).
@@ -144,6 +174,17 @@ void main (
     float3 reflectance = saturate(baseSqrt * 1.15);
     float3 giLin = max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0) * reflectance * 0.45;
     color.rgb = sqrt(max(baseLin * aoVis + giLin, 0.0));
+  }
+  // Physical Cinema Bloom + Anamorphic Horizontal Flare (linear HDR, before ToneMapping).
+  if (smsmBloomEnable > 0.5)
+  {
+    float3 bloomLin = max(CinemaBloomTex.SampleLevel(sInput.S_s, v1.xy, 0.0).rgb, 0.0);
+    if (!any(isnan(bloomLin)) && !any(isinf(bloomLin)))
+    {
+      float3 cLin = max(color.rgb, 0.0);
+      cLin = cLin * cLin + bloomLin;
+      color.rgb = sqrt(max(cLin, 0.0));
+    }
   }
   float3 sourceColor = color.rgb;
 
@@ -401,6 +442,55 @@ void main (
     uint2 cellN = (smsmPixel - uint2(88, 28)) / 2;
     if ((rowsN[cellN.y] >> (4u - cellN.x)) & 1u) o0.rgb = float3(0.55, 0.85, 1.0);
   }
+  // Film Color Grading: White Balance (Temp/Tint), Split Toning, Contrast, Saturation, Vignette, 35mm Grain.
+  if (abs(smsmColorTemp) > 0.001 || abs(smsmColorTint) > 0.001 ||
+      abs(smsmSaturation - 1.0) > 0.001 || abs(smsmContrast - 1.0) > 0.001 ||
+      smsmSplitStrength > 0.001 || smsmVignette > 0.001 || smsmFilmGrain > 0.001)
+  {
+    float3 g = saturate(o0.rgb);
+    // White balance (temperature & tint)
+    float3 wb = float3(1.0 + smsmColorTemp * 0.14 + smsmColorTint * 0.07,
+                       1.0 - smsmColorTint * 0.07,
+                       1.0 - smsmColorTemp * 0.14 + smsmColorTint * 0.07);
+    g = saturate(g * wb);
+
+    // Split toning (shadows vs highlights)
+    if (smsmSplitStrength > 0.001)
+    {
+      float gl = dot(g, float3(0.2126, 0.7152, 0.0722));
+      float3 tintMix = lerp(smsmShadowTint, smsmHighlightTint, smoothstep(0.15, 0.85, gl));
+      g = saturate(lerp(g, g * tintMix * 1.15, smsmSplitStrength * 0.55));
+    }
+
+    // S-curve contrast around mid-gray
+    if (abs(smsmContrast - 1.0) > 0.001)
+      g = saturate((g - 0.5) * smsmContrast + 0.5);
+
+    // Saturation
+    if (abs(smsmSaturation - 1.0) > 0.001)
+    {
+      float gl = dot(g, float3(0.2126, 0.7152, 0.0722));
+      g = saturate(lerp(gl.xxx, g, smsmSaturation));
+    }
+
+    // Optical vignette
+    if (smsmVignette > 0.001)
+    {
+      float2 vigUv = (v1.xy - 0.5) * float2(1.45, 1.0);
+      float vig = saturate(1.0 - dot(vigUv, vigUv) * smsmVignette * 0.85);
+      g *= (vig * vig);
+    }
+
+    // Subtle 35mm organic film grain
+    if (smsmFilmGrain > 0.001)
+    {
+      float gn = frac(sin(dot(v0.xy + smsmFrameSeed * 17.3, float2(12.9898, 78.233))) * 43758.5453);
+      g = saturate(g + (gn - 0.5) * smsmFilmGrain);
+    }
+
+    o0.rgb = g;
+  }
+
   // Phase 3 SSGI / SSAO debug visualization (1 = Indirect GI Only, 2 = Contact AO Only).
   if (ssgiCtrl.x > 0.5 && ssgiCtrl.w > 0.5)
   {

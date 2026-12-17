@@ -23,7 +23,10 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         SceneMode sceneMode,
         out bool shouldBypassAll,
         out SsgiComputeSettings ssgiCompute,
-        out CinemaDofComputeSettings dofCompute)
+        out CinemaDofComputeSettings dofCompute,
+        out StudioAtmoSettings studioCompute,
+        out BloomSettings bloomCompute,
+        out FilmGradingSettings filmGrading)
     {
         shouldBypassAll = !config.Enabled;
 
@@ -36,6 +39,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         var normalShadow = config.NormalShadowEnabled;
         var ssgiEnabled = config.SsgiEnabled;
         var computeDofActive = config.ComputeDofEnabled && (!config.ComputeDofOnlyInGPose || sceneMode == SceneMode.GPose);
+        var studioAllowed = !config.StudioOnlyInGPose || sceneMode == SceneMode.GPose;
 
         if (config.Enabled && config.EnableAutoProfiles)
         {
@@ -64,9 +68,11 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             }
         }
 
+        var active = config.Enabled && !shouldBypassAll;
+
         ssgiCompute = new SsgiComputeSettings
         {
-            Enabled = config.Enabled && !shouldBypassAll && ssgiEnabled,
+            Enabled = active && ssgiEnabled,
             RadiusPx = Math.Clamp(config.SsgiRadiusPx, 16f, 200f),
             MaxDistance = Math.Clamp(config.SsgiMaxDistance, 0.5f, 16f),
             BounceIntensity = Math.Clamp(config.SsgiBounceIntensity, 0f, 4f),
@@ -76,8 +82,10 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
 
         dofCompute = new CinemaDofComputeSettings
         {
-            Enabled = config.Enabled && !shouldBypassAll && computeDofActive,
+            Enabled = active && computeDofActive,
             AutoFocus = config.ComputeDofAutoFocus,
+            FocusX = Math.Clamp(config.ComputeDofFocusX, 0.02f, 0.98f),
+            FocusY = Math.Clamp(config.ComputeDofFocusY, 0.02f, 0.98f),
             FocusDistance = Math.Clamp(config.ComputeDofFocusDistance, 0.3f, 80f),
             ApertureScale = Math.Clamp(config.ComputeDofApertureScale, 2f, 80f),
             MaxRadiusPx = Math.Clamp(config.ComputeDofMaxRadiusPx, 6f, 48f),
@@ -87,6 +95,50 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             CatsEye = Math.Clamp(config.BokehCatsEye, 0f, 1f),
             RimBubble = Math.Clamp(config.BokehRimBubble, 0f, 1f),
             ChromaticAb = Math.Clamp(config.BokehChromaticAberration, 0f, 1f),
+        };
+
+        studioCompute = new StudioAtmoSettings
+        {
+            FillEnabled = active && studioAllowed && config.StudioFillEnabled,
+            FillIntensity = Math.Clamp(config.StudioFillIntensity, 0f, 2f),
+            FillColor = config.StudioFillColor,
+            FillMaxDist = Math.Clamp(config.StudioFillMaxDist, 1f, 30f),
+            RimEnabled = active && studioAllowed && config.StudioRimEnabled,
+            RimIntensity = Math.Clamp(config.StudioRimIntensity, 0f, 3f),
+            RimPower = Math.Clamp(config.StudioRimPower, 1.2f, 6f),
+            RimAzimuthRad = config.StudioRimAzimuthDeg * (MathF.PI / 180f),
+            RimColor = config.StudioRimColor,
+            RimMaxDist = Math.Clamp(config.StudioRimMaxDist, 1f, 30f),
+            FogEnabled = active && config.FogEnabled,
+            FogDensity = Math.Clamp(config.FogDensity, 0f, 1f),
+            FogStartDist = Math.Clamp(config.FogStartDist, 0f, 60f),
+            FogMaxOpacity = Math.Clamp(config.FogMaxOpacity, 0f, 0.85f),
+            FogColor = config.FogColor,
+            FogHeightFalloff = Math.Clamp(config.FogHeightFalloff, 0f, 1f),
+        };
+
+        bloomCompute = new BloomSettings
+        {
+            Enabled = active && config.BloomEnabled,
+            Threshold = Math.Clamp(config.BloomThreshold, 0.2f, 4f),
+            SoftKnee = Math.Clamp(config.BloomSoftKnee, 0.1f, 1f),
+            Intensity = Math.Clamp(config.BloomIntensity, 0f, 2.5f),
+            Radius = Math.Clamp(config.BloomRadius, 0.5f, 4f),
+            AnamorphicStrength = Math.Clamp(config.AnamorphicStrength, 0f, 2.5f),
+            AnamorphicTint = config.AnamorphicTint,
+        };
+
+        filmGrading = new FilmGradingSettings
+        {
+            ColorTemp = config.ColorTemp,
+            ColorTint = config.ColorTint,
+            Saturation = config.Saturation,
+            Contrast = config.Contrast,
+            Vignette = config.Vignette,
+            FilmGrain = config.FilmGrain,
+            ShadowTint = config.ShadowTint,
+            SplitStrength = config.SplitStrength,
+            HighlightTint = config.HighlightTint,
         };
 
         return new IniParamsBuffer
@@ -130,19 +182,11 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
     }
 
     public bool Equals(IniParamsBuffer other) =>
-        Row0 == other.Row0 &&
-        Row1 == other.Row1 &&
-        Row2 == other.Row2 &&
-        Row3 == other.Row3 &&
-        Row4 == other.Row4 &&
-        Row5 == other.Row5 &&
-        Row6 == other.Row6 &&
-        Row7 == other.Row7;
+        Row0 == other.Row0 && Row1 == other.Row1 && Row2 == other.Row2 && Row3 == other.Row3 &&
+        Row4 == other.Row4 && Row5 == other.Row5 && Row6 == other.Row6 && Row7 == other.Row7;
 
     public override bool Equals(object? obj) => obj is IniParamsBuffer other && Equals(other);
-
     public override int GetHashCode() => HashCode.Combine(Row1, Row2, Row3, Row4, Row5, Row6, Row7);
-
     public static bool operator ==(IniParamsBuffer left, IniParamsBuffer right) => left.Equals(right);
     public static bool operator !=(IniParamsBuffer left, IniParamsBuffer right) => !left.Equals(right);
 }
