@@ -118,13 +118,12 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 viewPos = ReconstructViewPos(uv, centerDepth);
     float3 worldPos = ViewToWorldPos(viewPos);
 
-    // World-locked organic puddles: flat mirror-like water pools on top of damp darkened stone.
+    // World-locked organic puddles: glossy mirror-like water pools on top of rain-soaked stone.
     float puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz) : 1.0;
     float localWet = saturate(Wetness) * surfaceMask;
-    float puddleMask = lerp(0.32, 1.0, puddle) * localWet;
 
-    // Flatten surface normal slightly inside puddles so reflections look like still water.
-    float3 reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), puddle * localWet * 0.85));
+    // Flatten surface normal inside puddles so reflections look like still water.
+    float3 reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), puddle * localWet * 0.90));
     float3 viewNormal = normalize(float3(
         dot(camera[0].xyz, reflWorldNormal),
         dot(camera[1].xyz, reflWorldNormal),
@@ -134,13 +133,13 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 reflDir = normalize(reflect(viewDir, viewNormal));
 
     float ndotv = saturate(dot(-viewDir, viewNormal));
-    // Real water puddles keep strong reflectivity (F0 ~ 0.35 in puddles) even when looking steeply down!
-    float f0 = lerp(0.12, 0.42, puddle);
-    float fresnel = lerp(f0, 1.0, pow(1.0 - ndotv, max(FresnelPower, 1.2)));
+    // Strong realistic water reflectivity inside puddles even at medium downward viewing angles.
+    float f0 = lerp(0.18, 0.55, puddle);
+    float fresnel = lerp(f0, 1.0, pow(1.0 - ndotv, max(FresnelPower * 0.75, 1.0)));
 
     float ign = InterleavedGradientNoise(float2(tid.xy));
     float maxDist = max(MaxDistance, 4.0);
-    float thick = max(Thickness, 0.35);
+    float thick = max(Thickness, 0.85);
 
     static const uint STEPS = 32;
     float3 hitColor = 0.0;
@@ -149,7 +148,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     [loop] for (uint i = 1; i <= STEPS; ++i)
     {
         float t = ((float)i - 0.5 + ign * 0.5) / (float)STEPS;
-        float marchDist = maxDist * (t * t);
+        float marchDist = maxDist * pow(t, 1.5);
         float3 rayPos = viewPos + reflDir * marchDist;
 
         float2 rayUV;
@@ -163,7 +162,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 scenePos = ReconstructViewPos(rayUV, sceneDepth);
         float delta = length(rayPos) - length(scenePos);
 
-        if (delta > 0.015 && delta < thick * (1.0 + t * 3.0))
+        if (delta > 0.02 && delta < thick * (1.0 + t * 3.5))
         {
             float3 sampleRaw = max(HdrSceneTex.SampleLevel(LinearClamp, rayUV, 0.0).rgb, 0.0);
             float3 sampleLin = sampleRaw * sampleRaw;
@@ -173,20 +172,26 @@ void main(uint3 tid : SV_DispatchThreadID)
 
             float2 edge2 = saturate(min(rayUV, 1.0 - rayUV) * 10.0);
             hitColor = sampleLin;
-            hitFound = edge2.x * edge2.y * saturate(1.0 - t * 0.85);
+            hitFound = edge2.x * edge2.y * saturate(1.0 - t * 0.75);
             break;
         }
     }
 
-    // When ray misses geometry (points to sky above), sample subtle upper-screen sky/ambient sheen so puddles still glisten!
+    // When ray misses geometry (points to sky above), sample upper-screen sky sheen so puddles glisten naturally.
     if (hitFound < 0.01)
     {
         float2 skyUV = float2(saturate(uv.x), 0.06);
         float3 skyRaw = max(HdrSceneTex.SampleLevel(LinearClamp, skyUV, 0.0).rgb, 0.0);
-        hitColor = (skyRaw * skyRaw) * 0.65;
-        hitFound = 0.45 * puddle;
+        hitColor = (skyRaw * skyRaw) * 0.75;
+        hitFound = 0.65;
     }
 
-    float finalBlend = saturate(hitFound * puddleMask * fresnel);
+    // Single puddle weight (no double attenuation) so puddles clearly pop as glossy mirror pools!
+    float finalBlend = saturate(hitFound * lerp(0.25, 1.0, puddle) * fresnel * localWet);
+    if (any(isnan(hitColor)) || any(isinf(hitColor)) || isnan(finalBlend) || isinf(finalBlend))
+    {
+        hitColor = 0.0;
+        finalBlend = 0.0;
+    }
     OutSsr[tid.xy] = float4(hitColor, finalBlend);
 }

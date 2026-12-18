@@ -94,10 +94,10 @@ public sealed class MainWindow : Window
         {
             ImGui.SameLine();
             ImGui.SetNextItemWidth(160f);
-            var sx = config.SplitCompareX;
-            if (ImGui.SliderFloat("##SplitX", ref sx, 0.05f, 0.95f, "%.0f%%"))
+            var pct = config.SplitCompareX * 100f;
+            if (ImGui.SliderFloat("##SplitX", ref pct, 5f, 95f, "%.0f%%"))
             {
-                config.SplitCompareX = sx;
+                config.SplitCompareX = pct / 100f;
                 changed = true;
             }
         }

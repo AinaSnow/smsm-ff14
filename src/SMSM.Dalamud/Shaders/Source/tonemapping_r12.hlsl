@@ -194,7 +194,7 @@ void main (
       cLin *= cLin;
       float blend = saturate(ssrSample.a * smsmSsrStrength);
       // Rain-soaked stone darkens diffuse albedo while water puddles reflect crisp HDR light.
-      float3 wetBase = cLin * (1.0 - 0.42 * saturate(ssrSample.a * 1.4));
+      float3 wetBase = cLin * (1.0 - 0.50 * saturate(blend * 1.3));
       cLin = lerp(wetBase, ssrSample.rgb, blend);
       color.rgb = sqrt(max(cLin, 0.0));
     }
