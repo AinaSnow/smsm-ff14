@@ -22,7 +22,7 @@ public sealed class MainWindow : Window
     private string _lutFeedback = string.Empty;
 
     public MainWindow(Plugin plugin)
-        : base("SMSM Native Shader Studio (r12.1)##SMSMMainWindow")
+        : base("SMSM Native Shader Studio (r12.2)##SMSMMainWindow")
     {
         _plugin = plugin;
         SizeConstraints = new WindowSizeConstraints
