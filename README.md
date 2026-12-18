@@ -38,13 +38,9 @@
 
 ### 方式一：通过 Dalamud 自定义插件源安装（推荐）
 1. 打开游戏内 `/xlsettings` → **实验性（Experimental）** → **自定义插件仓库（Custom Plugin Repositories）**。
-2. 添加以下任一仓库地址并勾选启用、保存：
+2. 添加以下仓库地址并勾选启用、保存：
    ```text
    https://raw.githubusercontent.com/AinaSnow/FFXIV-Dalamud-Plugins/main/pluginmaster.json
-   ```
-   备用 Gitea 源：
-   ```text
-   https://git.hare.fun/NemophilaHare/DalamudPlugins/raw/branch/main/repo.json
    ```
 3. 打开 `/xlplugins`，搜索 **SMSM Native Shader Studio** 并安装。
 4. 在聊天栏输入 **`/smsm`** 即可打开控制面板（在 GPose 中同样可见）。
