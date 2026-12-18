@@ -107,7 +107,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float surfaceMask = 1.0;
     if (GroundOnly > 0.5)
     {
-        surfaceMask = smoothstep(0.65, 0.88, worldNormal.y);
+        // Tight upward-normal threshold keeps rain puddles on flat flagstones/floors and off curved cat/character backs.
+        surfaceMask = smoothstep(0.86, 0.96, worldNormal.y);
         if (surfaceMask <= 0.005)
         {
             OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -177,16 +178,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    // When ray misses geometry (points to sky above), sample upper-screen sky sheen so puddles glisten naturally.
-    if (hitFound < 0.01)
-    {
-        float2 skyUV = float2(saturate(uv.x), 0.06);
-        float3 skyRaw = max(HdrSceneTex.SampleLevel(LinearClamp, skyUV, 0.0).rgb, 0.0);
-        hitColor = (skyRaw * skyRaw) * 0.75;
-        hitFound = 0.65;
-    }
-
-    // Single puddle weight (no double attenuation) so puddles clearly pop as glossy mirror pools!
+    // When ray misses geometry, do NOT sample a single top-edge row (which stretches characters at y=0.06 vertically!).
+    // Instead leave hitFound = 0 so only genuine 3D raymarch hits reflect cleanly in the puddles.
     float finalBlend = saturate(hitFound * lerp(0.25, 1.0, puddle) * fresnel * localWet);
     if (any(isnan(hitColor)) || any(isinf(hitColor)) || isnan(finalBlend) || isinf(finalBlend))
     {
