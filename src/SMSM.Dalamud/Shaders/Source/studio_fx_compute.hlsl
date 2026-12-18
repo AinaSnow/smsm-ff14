@@ -61,10 +61,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     float4 rawSample = HdrSceneTex.SampleLevel(LinearClamp, uv, 0.0);
     float rawDepth = DepthTex.SampleLevel(LinearClamp, uv, 0.0).x;
 
-    // Sky pixels: untouched by character studio lights; gentle optional horizon fog only.
+    // Sky pixels: untouched by character studio lights; mark alpha=1.0 so ToneMapping knows output is valid.
     if (rawDepth <= 0.00015)
     {
-        OutScene[tid.xy] = rawSample;
+        OutScene[tid.xy] = float4(rawSample.rgb, 1.0);
         return;
     }
 
@@ -116,5 +116,5 @@ void main(uint3 tid : SV_DispatchThreadID)
         lin = lerp(lin, fogLin, fogAmt);
     }
 
-    OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), rawSample.a);
+    OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), 1.0);
 }

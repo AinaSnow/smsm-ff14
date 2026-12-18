@@ -156,9 +156,9 @@ void main (
   }
   else if (smsmStudioFxEnable > 0.5)
   {
-    // Apply 3D Studio Fill/Rim Light + 3D Depth Atmosphere Fog (when Compute DoF is off).
+    // Apply 3D Studio Fill/Rim Light + 3D Depth Atmosphere Fog (alpha > 0.5 guarantees valid output, never black screen).
     float4 studioCol = StudioFxTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
-    if (!any(isnan(studioCol)) && !any(isinf(studioCol)))
+    if (studioCol.a > 0.5 && !any(isnan(studioCol)) && !any(isinf(studioCol)))
     {
       // Preserve S2c sharpening high-frequency detail delta on top of studio-lit scene.
       float3 rawIn = sInput.T.Sample(sInput.S_s, v1.xy).rgb;

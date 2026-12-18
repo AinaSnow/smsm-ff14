@@ -178,6 +178,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private int _timerIndex;
     private GpuTimingSnapshot _lastTiming;
 
+    private readonly object _gpuLock = new();
     private readonly object _settingsLock = new();
     private SsgiComputeSettings _settings;
     private CinemaDofComputeSettings _dofSettings;
@@ -343,65 +344,79 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         if (!IsReady)
             return;
-        if (isPriorityLighting && _capturedPriorityThisFrame)
-            return;
-        if (!isPriorityLighting && _capturedThisFrame)
-            return;
 
-        ID3D11Buffer* camCb = null;
-        context->PSGetConstantBuffers(1, 1, &camCb);
-        if (camCb == null)
-            return;
-
-        ID3D11ShaderResourceView* depth = null;
-        ID3D11ShaderResourceView* normal = null;
-
-        try
+        lock (_gpuLock)
         {
-            D3D11_BUFFER_DESC cbDesc;
-            camCb->GetDesc(&cbDesc);
-            if (cbDesc.ByteWidth < 944 || cbDesc.ByteWidth > 4096)
+            if (!IsReady)
+                return;
+            if (isPriorityLighting && _capturedPriorityThisFrame)
+                return;
+            if (!isPriorityLighting && _capturedThisFrame)
                 return;
 
-            context->PSGetShaderResources(0, 1, &depth);
-            context->PSGetShaderResources(3, 1, &normal);
-            if (depth == null || normal == null)
+            ID3D11Buffer* camCb = null;
+            context->PSGetConstantBuffers(1, 1, &camCb);
+            if (camCb == null)
                 return;
 
-            if (!TryGetSrvInfo(depth, out var dw, out var dh, out var dFmt) ||
-                !TryGetSrvInfo(normal, out var nw, out var nh, out var nFmt) ||
-                dw < 640 || dh < 360 || dw != nw || dh != nh)
+            ID3D11ShaderResourceView* depth = null;
+            ID3D11ShaderResourceView* normal = null;
+
+            try
             {
-                return;
+                D3D11_BUFFER_DESC cbDesc;
+                camCb->GetDesc(&cbDesc);
+                if (cbDesc.ByteWidth < 944 || cbDesc.ByteWidth > 4096)
+                    return;
+
+                context->PSGetShaderResources(0, 1, &depth);
+                context->PSGetShaderResources(3, 1, &normal);
+                if (depth == null || normal == null)
+                    return;
+
+                if (!TryGetSrvInfo(depth, out var dw, out var dh, out var dFmt) ||
+                    !TryGetSrvInfo(normal, out var nw, out var nh, out var nFmt) ||
+                    dw < 640 || dh < 360 || dw != nw || dh != nh)
+                {
+                    return;
+                }
+
+                if (!IsDepthFormat(dFmt) || IsDepthFormat(nFmt))
+                    return;
+
+                if (!EnsureCameraSnapshotBuffer(cbDesc.ByteWidth))
+                    return;
+
+                context->CopyResource((ID3D11Resource*)_cameraSnapshotCb, (ID3D11Resource*)camCb);
+
+                ReleaseCapturedGBuffer();
+                depth->AddRef();
+                normal->AddRef();
+                _capturedDepthSrv = depth;
+                _capturedNormalSrv = normal;
+                _capturedThisFrame = true;
+                if (isPriorityLighting)
+                    _capturedPriorityThisFrame = true;
+                CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(isPriorityLighting ? "[DL]" : "[Auto]")}";
             }
-
-            if (!IsDepthFormat(dFmt) || IsDepthFormat(nFmt))
-                return;
-
-            if (!EnsureCameraSnapshotBuffer(cbDesc.ByteWidth))
-                return;
-
-            context->CopyResource((ID3D11Resource*)_cameraSnapshotCb, (ID3D11Resource*)camCb);
-
-            ReleaseCapturedGBuffer();
-            depth->AddRef();
-            normal->AddRef();
-            _capturedDepthSrv = depth;
-            _capturedNormalSrv = normal;
-            _capturedThisFrame = true;
-            if (isPriorityLighting)
-                _capturedPriorityThisFrame = true;
-            CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(isPriorityLighting ? "[DL]" : "[Auto]")}";
-        }
-        finally
-        {
-            if (depth != null) depth->Release();
-            if (normal != null) normal->Release();
-            camCb->Release();
+            finally
+            {
+                if (depth != null) depth->Release();
+                if (normal != null) normal->Release();
+                camCb->Release();
+            }
         }
     }
 
     public void ExecuteAndBindOnRenderThread(ID3D11DeviceContext* context, bool isImmediateContext = true)
+    {
+        lock (_gpuLock)
+        {
+            ExecuteAndBindLocked(context, isImmediateContext);
+        }
+    }
+
+    private void ExecuteAndBindLocked(ID3D11DeviceContext* context, bool isImmediateContext)
     {
         var freshGBuffer = _capturedThisFrame;
         _capturedThisFrame = false;
@@ -1237,8 +1252,17 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     public void Dispose()
     {
+        lock (_gpuLock)
+        {
+            DisposeLocked();
+        }
+    }
+
+    private void DisposeLocked()
+    {
         IsReady = false;
         _capturedThisFrame = false;
+        _capturedPriorityThisFrame = false;
 
         for (var i = 0; i < QueryRingSize; i++)
         {
