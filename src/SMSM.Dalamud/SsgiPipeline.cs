@@ -401,7 +401,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
-    public void ExecuteAndBindOnRenderThread(ID3D11DeviceContext* context)
+    public void ExecuteAndBindOnRenderThread(ID3D11DeviceContext* context, bool isImmediateContext = true)
     {
         var freshGBuffer = _capturedThisFrame;
         _capturedThisFrame = false;
@@ -456,10 +456,11 @@ public sealed unsafe class SsgiPipeline : IDisposable
             var runSsr = canUse3D && ssrCfg.AnyActive && IsSsrReady;
             var runBloom = bloomCfg.AnyActive && IsBloomReady;
 
-            // Read back oldest timer frame (non-stalling) and begin current frame query.
-            TryReadOldestGpuTimer(context);
+            // GPU timestamp queries are only valid on the immediate context (never call GetData on deferred contexts).
+            if (isImmediateContext)
+                TryReadOldestGpuTimer(context);
             ref var q = ref _timerRing[_timerIndex];
-            var timerActive = q.Disjoint != null;
+            var timerActive = isImmediateContext && q.Disjoint != null;
             if (timerActive)
             {
                 context->Begin((ID3D11Asynchronous*)q.Disjoint);

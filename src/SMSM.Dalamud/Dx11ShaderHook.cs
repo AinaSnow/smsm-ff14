@@ -108,8 +108,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private Hook<DrawInstancedDelegate>? _drawInstancedHook;
 
     public SsgiPipeline Ssgi { get; }
-    private bool _pendingPriorityGBuffer;
-    private bool _pendingRunSsgi;
+    [ThreadStatic] private static bool _pendingPriorityGBuffer;
+    [ThreadStatic] private static bool _pendingRunSsgi;
 
     private readonly object _paramsLock = new();
     private IniParamsBuffer _pendingParams;
@@ -361,11 +361,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
-            if (context == _immediateContext)
-            {
-                _pendingPriorityGBuffer = false;
-                _pendingRunSsgi = false;
-            }
+            _pendingPriorityGBuffer = false;
+            _pendingRunSsgi = false;
 
             if (!_shuttingDown &&
                 !_bypassAll &&
@@ -373,16 +370,13 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 _pointerMap.TryGetValue((nint)pPixelShader, out var slot) &&
                 slot.ReplacementShader != null)
             {
-                if (context == _immediateContext)
-                {
-                    if (_paramsDirty)
-                        FlushIniParamsOnRenderThread(context);
+                if (_paramsDirty)
+                    FlushIniParamsOnRenderThread(context);
 
-                    if (slot.Spec.EffectGroup == "shadows")
-                        _pendingPriorityGBuffer = true;
-                    else if (slot.Spec.EffectGroup == "tone")
-                        _pendingRunSsgi = true;
-                }
+                if (slot.Spec.EffectGroup == "shadows")
+                    _pendingPriorityGBuffer = true;
+                else if (slot.Spec.EffectGroup == "tone")
+                    _pendingRunSsgi = true;
 
                 if (_iniParamsSrv != null)
                 {
@@ -405,13 +399,15 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 
     private void OnBeforeDraw(ID3D11DeviceContext* context)
     {
-        if (_shuttingDown || _bypassAll || context != _immediateContext)
+        if (_shuttingDown || _bypassAll || context == null)
             return;
+
+        var isImmediate = context == _immediateContext;
 
         if (_pendingRunSsgi)
         {
             _pendingRunSsgi = false;
-            Ssgi.ExecuteAndBindOnRenderThread(context);
+            Ssgi.ExecuteAndBindOnRenderThread(context, isImmediate);
             return;
         }
 
