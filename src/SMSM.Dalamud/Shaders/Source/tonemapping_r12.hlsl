@@ -523,18 +523,23 @@ void main (
       o0.rgb = lerp(o0.rgb, lutCol, saturate(smsmLutIntensity));
   }
 
-  // Phase 3 SSGI / SSAO debug visualization (1 = Indirect GI Only, 2 = Contact AO Only).
-  if (ssgiCtrl.x > 0.5 && ssgiCtrl.w > 0.5)
+  // Phase 3 SSGI / SSAO / SSR debug visualization (1 = GI Only, 2 = AO Only, 3 = SSR Only).
+  if (ssgiCtrl.w > 0.5)
   {
     if (ssgiCtrl.w < 1.5)
     {
       float3 dbgGi = max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0);
       o0.rgb = pow(saturate(dbgGi / (1.0 + dbgGi)), 1.0 / 2.2);
     }
-    else
+    else if (ssgiCtrl.w < 2.5)
     {
       float dbgAo = saturate(1.0 - saturate(ssgiSample.a) * saturate(ssgiCtrl.z));
       o0.rgb = float3(dbgAo, dbgAo, dbgAo);
+    }
+    else
+    {
+      float4 dbgSsr = SsrTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+      o0.rgb = sqrt(max(dbgSsr.rgb, 0.0)) * saturate(dbgSsr.a * 2.0) + float3(0.0, dbgSsr.a * 0.25, dbgSsr.a * 0.35);
     }
   }
 

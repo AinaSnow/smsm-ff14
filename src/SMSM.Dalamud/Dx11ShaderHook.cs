@@ -418,14 +418,14 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         if (_pendingPriorityGBuffer)
         {
             _pendingPriorityGBuffer = false;
-            Ssgi.CaptureGBufferOnRenderThread(context, forceOverwrite: true);
+            Ssgi.CaptureGBufferOnRenderThread(context, isPriorityLighting: true);
             return;
         }
 
         // Universal G-Buffer capture fallback for indoor scenes where directionallighting does not run.
         if (!Ssgi.CapturedThisFrame)
         {
-            Ssgi.CaptureGBufferOnRenderThread(context, forceOverwrite: false);
+            Ssgi.CaptureGBufferOnRenderThread(context, isPriorityLighting: false);
         }
     }
 

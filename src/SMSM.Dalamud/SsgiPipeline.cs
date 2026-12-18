@@ -171,6 +171,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _cameraSnapshotCb;
     private uint _cameraSnapshotSize;
     private volatile bool _capturedThisFrame;
+    private volatile bool _capturedPriorityThisFrame;
 
     // Non-stalling 3-frame ring GPU timestamp queries.
     private readonly GpuTimerFrame[] _timerRing = new GpuTimerFrame[QueryRingSize];
@@ -188,6 +189,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private uint _frameIndex;
     private long _dispatchCount;
     private long _dofDispatchCount;
+    private long _ssrDispatchCount;
 
     public bool IsReady { get; private set; }
     public bool IsDofReady => _dofCs != null && _dofParamsCb != null;
@@ -196,10 +198,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool IsSsrReady => _ssrCs != null && _ssrParamsCb != null;
     public bool HasCapturedGBuffer => _capturedDepthSrv != null && _capturedNormalSrv != null && _cameraSnapshotCb != null;
     public bool CapturedThisFrame => _capturedThisFrame;
+    public bool CapturedPriorityThisFrame => _capturedPriorityThisFrame;
     public uint HalfWidth => _halfWidth;
     public uint HalfHeight => _halfHeight;
     public long DispatchCount => Volatile.Read(ref _dispatchCount);
     public long DofDispatchCount => Volatile.Read(ref _dofDispatchCount);
+    public long SsrDispatchCount => Volatile.Read(ref _ssrDispatchCount);
     public string CaptureInfo { get; private set; } = "尚未捕获";
     public GpuTimingSnapshot LastTiming => _lastTiming;
 
@@ -335,9 +339,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
-    public void CaptureGBufferOnRenderThread(ID3D11DeviceContext* context, bool forceOverwrite = false)
+    public void CaptureGBufferOnRenderThread(ID3D11DeviceContext* context, bool isPriorityLighting = false)
     {
-        if (!IsReady || (_capturedThisFrame && !forceOverwrite))
+        if (!IsReady)
+            return;
+        if (isPriorityLighting && _capturedPriorityThisFrame)
+            return;
+        if (!isPriorityLighting && _capturedThisFrame)
             return;
 
         ID3D11Buffer* camCb = null;
@@ -381,7 +389,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
             _capturedDepthSrv = depth;
             _capturedNormalSrv = normal;
             _capturedThisFrame = true;
-            CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(forceOverwrite ? "[DL]" : "[Auto]")}";
+            if (isPriorityLighting)
+                _capturedPriorityThisFrame = true;
+            CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(isPriorityLighting ? "[DL]" : "[Auto]")}";
         }
         finally
         {
@@ -395,6 +405,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         var freshGBuffer = _capturedThisFrame;
         _capturedThisFrame = false;
+        _capturedPriorityThisFrame = false;
 
         if (!IsReady)
         {
@@ -623,6 +634,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     var sFinal = _ssrSrv;
                     context->PSSetShaderResources(SsrSrvSlot, 1, &sFinal);
                     ssrRan = true;
+                    Interlocked.Increment(ref _ssrDispatchCount);
                 }
             }
             if (!ssrRan && _fallbackSrv != null)

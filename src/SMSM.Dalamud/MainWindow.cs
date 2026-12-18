@@ -13,7 +13,7 @@ public sealed class MainWindow : Window
     private static readonly string[] BokehLabels = ["关", "普通", "强（默认）"];
     private static readonly string[] BladeLabels = ["完美圆形 (0)", "五边形复古 (5)", "六边形电影 (6)", "八边形定焦 (8)"];
     private static readonly int[] BladeValues = [0, 5, 6, 8];
-    private static readonly string[] SsgiDebugLabels = ["正常混合（最终画面）", "仅显示间接反弹光 (GI)", "仅显示接触遮蔽 (AO)"];
+    private static readonly string[] SsgiDebugLabels = ["正常混合（最终画面）", "仅显示间接反弹光 (GI)", "仅显示接触遮蔽 (AO)", "仅显示 SSR 水洼反射图"];
 
     private string _newPresetName = string.Empty;
     private string _shareCodeInput = string.Empty;
@@ -403,7 +403,7 @@ public sealed class MainWindow : Window
         // Compute SSR & Rain Wet Ground
         if (ImGui.CollapsingHeader("雨天动态湿润反射（Compute SSR + 天气联动）"))
         {
-            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 实时雨天湿润度：{_plugin.LiveRainWetness * 100f:F0}%");
+            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 雨天湿润：{_plugin.LiveRainWetness * 100f:F0}% | SSR 调度：{hook.Ssgi.SsrDispatchCount} 次");
             var ssrOn = config.SsrEnabled;
             if (ImGui.Checkbox("启用半分辨率 Compute SSR 屏幕空间反射", ref ssrOn)) { config.SsrEnabled = ssrOn; changed = true; }
             if (config.SsrEnabled)
@@ -746,8 +746,8 @@ public sealed class MainWindow : Window
     {
         var changed = false;
 
-        var dbgIdx = Math.Clamp(config.SsgiDebugMode, 0, 2);
-        if (ImGui.Combo("SSGI 调试视图", ref dbgIdx, SsgiDebugLabels, SsgiDebugLabels.Length))
+        var dbgIdx = Math.Clamp(config.SsgiDebugMode, 0, 3);
+        if (ImGui.Combo("SSGI / SSR 调试视图", ref dbgIdx, SsgiDebugLabels, SsgiDebugLabels.Length))
         {
             config.SsgiDebugMode = dbgIdx;
             changed = true;
