@@ -119,6 +119,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Scanner.ScanLoadedShaders(ShaderHook);
     }
 
+    public void ResetEnvPresetLatch()
+    {
+        _lastAppliedEnvBucket = string.Empty;
+    }
+
     private void OnCommand(string command, string args)
     {
         var sub = args.Trim().ToLowerInvariant();

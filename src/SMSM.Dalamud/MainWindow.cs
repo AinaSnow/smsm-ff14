@@ -201,6 +201,15 @@ public sealed class MainWindow : Window
         if (ImGui.Checkbox("按艾欧泽亚昼夜 / 雨天自动切换已保存预设", ref envAuto))
         {
             config.EnableEnvAutoPresets = envAuto;
+            _plugin.ResetEnvPresetLatch();
+            changed = true;
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("一键载入官方四时套组"))
+        {
+            config.InstallOfficialEnvPresetSuite();
+            _plugin.ResetEnvPresetLatch();
+            _presetFeedback = "已载入并绑定官方四时套组（晴日通透 / 黄金日落 / 霓虹星夜 / 雨夜镜面）！";
             changed = true;
         }
         if (config.EnableEnvAutoPresets)

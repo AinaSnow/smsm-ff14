@@ -230,6 +230,75 @@ public sealed class Configuration : IPluginConfiguration
         SplitStrength = 0.25f;
     }
 
+    /// <summary>
+    /// Populates 4 cohesive FF14-calibrated presets (Day / Dusk / Night / Rain) and binds them to ET/Weather auto-switching.
+    /// </summary>
+    public void InstallOfficialEnvPresetSuite()
+    {
+        const string nameDay = "官方·晴日通透";
+        const string nameDusk = "官方·黄金日落";
+        const string nameNight = "官方·霓虹星夜";
+        const string nameRain = "官方·雨夜镜面";
+
+        // 1. Day: Crisp, airy, clean daylight with subtle mist & soft highlight bloom.
+        var day = new Configuration();
+        day.ApplyDefaultPreset();
+        day.SsgiEnabled = true; day.SsgiBounceIntensity = 0.80f; day.SsgiAoIntensity = 0.65f;
+        day.FogEnabled = true; day.FogDensity = 0.08f; day.FogStartDist = 28f; day.FogMaxOpacity = 0.18f;
+        day.FogColor = new Vector3(0.68f, 0.78f, 0.90f); day.FogHeightFalloff = 0.75f;
+        day.BloomEnabled = true; day.BloomIntensity = 0.22f; day.BloomThreshold = 1.45f; day.BloomRadius = 1.6f; day.AnamorphicStrength = 0.0f;
+        day.ColorTemp = -0.06f; day.ColorTint = -0.02f; day.Saturation = 1.06f; day.Contrast = 1.03f; day.Vignette = 0.06f;
+        day.SplitStrength = 0.16f; day.ShadowTint = new Vector3(0.84f, 0.94f, 1.0f); day.HighlightTint = new Vector3(1.0f, 0.98f, 0.94f);
+        day.SsrEnabled = true; day.SsrAutoRainWetness = true; day.SsrManualWetness = 0f; day.SsrStrength = 0.70f;
+        SavedPresets[nameDay] = day.ExportShareCode();
+
+        // 2. Dusk: Golden hour warmth, soft golden haze, gentle warm cinema flare.
+        var dusk = new Configuration();
+        dusk.ApplyDefaultPreset();
+        dusk.SsgiEnabled = true; dusk.SsgiBounceIntensity = 0.95f; dusk.SsgiAoIntensity = 0.68f;
+        dusk.FogEnabled = true; dusk.FogDensity = 0.12f; dusk.FogStartDist = 24f; dusk.FogMaxOpacity = 0.24f;
+        dusk.FogColor = new Vector3(0.92f, 0.66f, 0.42f); dusk.FogHeightFalloff = 0.70f;
+        dusk.BloomEnabled = true; dusk.BloomIntensity = 0.36f; dusk.BloomThreshold = 1.25f; dusk.BloomRadius = 1.9f;
+        dusk.AnamorphicStrength = 0.16f; dusk.AnamorphicTint = new Vector3(1.0f, 0.80f, 0.55f);
+        dusk.ColorTemp = 0.20f; dusk.ColorTint = 0.03f; dusk.Saturation = 1.06f; dusk.Contrast = 1.05f; dusk.Vignette = 0.18f;
+        dusk.SplitStrength = 0.30f; dusk.ShadowTint = new Vector3(0.76f, 0.80f, 0.96f); dusk.HighlightTint = new Vector3(1.0f, 0.88f, 0.72f);
+        dusk.SsrEnabled = true; dusk.SsrAutoRainWetness = true; dusk.SsrManualWetness = 0f; dusk.SsrStrength = 0.72f;
+        SavedPresets[nameDusk] = dusk.ExportShareCode();
+
+        // 3. Night: Rich deep blacks, vibrant lamp/crystal GI bounce, cinematic cool-blue anamorphic streak.
+        var night = new Configuration();
+        night.ApplyDefaultPreset();
+        night.SsgiEnabled = true; night.SsgiBounceIntensity = 1.10f; night.SsgiAoIntensity = 0.72f;
+        night.FogEnabled = true; night.FogDensity = 0.12f; night.FogStartDist = 22f; night.FogMaxOpacity = 0.22f;
+        night.FogColor = new Vector3(0.18f, 0.28f, 0.48f); night.FogHeightFalloff = 0.72f;
+        night.BloomEnabled = true; night.BloomIntensity = 0.42f; night.BloomThreshold = 1.15f; night.BloomRadius = 2.0f;
+        night.AnamorphicStrength = 0.32f; night.AnamorphicTint = new Vector3(0.58f, 0.82f, 1.0f);
+        night.ColorTemp = -0.10f; night.ColorTint = 0.02f; night.Saturation = 1.04f; night.Contrast = 1.07f; night.Vignette = 0.22f;
+        night.SplitStrength = 0.26f; night.ShadowTint = new Vector3(0.72f, 0.82f, 1.0f); night.HighlightTint = new Vector3(1.0f, 0.94f, 0.84f);
+        night.SsrEnabled = true; night.SsrAutoRainWetness = true; night.SsrManualWetness = 0f; night.SsrStrength = 0.75f;
+        SavedPresets[nameNight] = night.ExportShareCode();
+
+        // 4. Rain: Full wet-stone Compute SSR puddles, atmospheric mist, cool cinematic contrast.
+        var rain = new Configuration();
+        rain.ApplyDefaultPreset();
+        rain.SsgiEnabled = true; rain.SsgiBounceIntensity = 0.90f; rain.SsgiAoIntensity = 0.75f;
+        rain.FogEnabled = true; rain.FogDensity = 0.14f; rain.FogStartDist = 20f; rain.FogMaxOpacity = 0.24f;
+        rain.FogColor = new Vector3(0.42f, 0.50f, 0.62f); rain.FogHeightFalloff = 0.68f;
+        rain.BloomEnabled = true; rain.BloomIntensity = 0.34f; rain.BloomThreshold = 1.20f; rain.BloomRadius = 1.85f;
+        rain.AnamorphicStrength = 0.22f; rain.AnamorphicTint = new Vector3(0.62f, 0.84f, 1.0f);
+        rain.ColorTemp = -0.14f; rain.ColorTint = -0.02f; rain.Saturation = 0.96f; rain.Contrast = 1.08f; rain.Vignette = 0.24f;
+        rain.SplitStrength = 0.32f; rain.ShadowTint = new Vector3(0.70f, 0.84f, 0.98f); rain.HighlightTint = new Vector3(0.96f, 0.98f, 1.0f);
+        rain.SsrEnabled = true; rain.SsrAutoRainWetness = true; rain.SsrManualWetness = 0f;
+        rain.SsrStrength = 0.72f; rain.SsrMaxDistance = 22f; rain.SsrThickness = 0.75f; rain.SsrGroundOnly = true; rain.SsrFresnelPower = 2.8f;
+        SavedPresets[nameRain] = rain.ExportShareCode();
+
+        PresetForDay = nameDay;
+        PresetForDusk = nameDusk;
+        PresetForNight = nameNight;
+        PresetForRain = nameRain;
+        EnableEnvAutoPresets = true;
+    }
+
     public string ExportShareCode()
     {
         var clone = JsonSerializer.SerializeToUtf8Bytes(this, ShareJsonOptions);
