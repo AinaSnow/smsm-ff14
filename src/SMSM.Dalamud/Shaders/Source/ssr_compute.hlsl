@@ -1,20 +1,23 @@
-// SMSM r12 — Half-Resolution Compute Screen-Space Reflections (SSR) & Rain Wet Ground (cs_5_0)
-// Uses FF14's live Linear HDR (t0), Depth (t1), World Normal (t2), and CameraParameter (b0).
+// SMSM r12 — Half-Resolution Compute Rain Wet Ground & Screen-Space Reflections (SSR) (cs_5_0)
+// Features:
+//  - World-space locked organic rain puddles (using FF14's exact m_InverseViewMatrix camera[3..5])
+//  - Mirror-like puddle SSR reflecting characters, lamps, and buildings + sky sheen fallback
+//  - Packs wet-stone darkening + reflection blend so rainy stone immediately looks authentically rain-soaked
 
 cbuffer Camera : register(b0)
 {
-    float4 camera[22]; // 0..2 = View, 14..17 = InvProj, 18..21 = Proj
+    float4 camera[22]; // 0..2 = View, 3..5 = InvView, 14..17 = InvProj, 18..21 = Proj
 }
 
 cbuffer SsrParams : register(b1)
 {
     float2 InvHalfRes;
-    float  Wetness;       // 0..1 effective wetness / reflectivity
+    float  Wetness;       // 0..1 effective wetness (auto from rain or manual override)
     float  MaxDistance;   // Max raymarch distance in meters (e.g. 12..35)
     float  Thickness;     // Hit depth thickness in meters (e.g. 0.4..1.5)
     float  GroundOnly;    // >0.5 = upward-facing wet ground/puddles only; <=0.5 = all surfaces
-    float  FresnelPower;  // 2.0..5.0
-    float  PuddleScale;   // Organic puddle breakup (0..1)
+    float  FresnelPower;  // 1.5..5.0
+    float  PuddleScale;   // World puddle noise scale
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
@@ -22,7 +25,7 @@ Texture2D<float4> DepthTex    : register(t1);
 Texture2D<float4> NormalTex   : register(t2);
 SamplerState LinearClamp      : register(s0);
 
-RWTexture2D<float4> OutSsr    : register(u0);
+RWTexture2D<float4> OutSsr    : register(u0); // rgb = reflected linear HDR, a = reflection blend [0..1]
 
 float3 ReconstructViewPos(float2 uv, float rawDepth)
 {
@@ -30,6 +33,12 @@ float3 ReconstructViewPos(float2 uv, float rawDepth)
     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     float w = dot(camera[17], clip);
     return float3(dot(camera[14], clip), dot(camera[15], clip), dot(camera[16], clip)) / (abs(w) > 1e-6 ? w : 1e-6);
+}
+
+float3 ViewToWorldPos(float3 vp)
+{
+    float4 v4 = float4(vp, 1.0);
+    return float3(dot(camera[3], v4), dot(camera[4], v4), dot(camera[5], v4));
 }
 
 bool ProjectViewToUV(float3 vp, out float2 uv)
@@ -46,6 +55,31 @@ bool ProjectViewToUV(float3 vp, out float2 uv)
     float2 ndc = float2(x, y) / w;
     uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     return all(uv > 0.002) && all(uv < 0.998);
+}
+
+float Hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float ValueNoise(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = Hash21(i);
+    float b = Hash21(i + float2(1.0, 0.0));
+    float c = Hash21(i + float2(0.0, 1.0));
+    float d = Hash21(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float PuddleNoise(float2 worldXZ)
+{
+    float n = ValueNoise(worldXZ * 0.22) * 0.65 + ValueNoise(worldXZ * 0.65) * 0.35;
+    return smoothstep(0.36, 0.68, n);
 }
 
 float InterleavedGradientNoise(float2 pos)
@@ -73,8 +107,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float surfaceMask = 1.0;
     if (GroundOnly > 0.5)
     {
-        // Restrict rain reflections to upward-facing wet ground, flagstones, stairs, and roofs.
-        surfaceMask = smoothstep(0.62, 0.88, worldNormal.y);
+        surfaceMask = smoothstep(0.65, 0.88, worldNormal.y);
         if (surfaceMask <= 0.005)
         {
             OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -83,30 +116,39 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     float3 viewPos = ReconstructViewPos(uv, centerDepth);
+    float3 worldPos = ViewToWorldPos(viewPos);
+
+    // World-locked organic puddles: flat mirror-like water pools on top of damp darkened stone.
+    float puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz) : 1.0;
+    float localWet = saturate(Wetness) * surfaceMask;
+    float puddleMask = lerp(0.32, 1.0, puddle) * localWet;
+
+    // Flatten surface normal slightly inside puddles so reflections look like still water.
+    float3 reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), puddle * localWet * 0.85));
     float3 viewNormal = normalize(float3(
-        dot(camera[0].xyz, worldNormal),
-        dot(camera[1].xyz, worldNormal),
-        dot(camera[2].xyz, worldNormal)));
+        dot(camera[0].xyz, reflWorldNormal),
+        dot(camera[1].xyz, reflWorldNormal),
+        dot(camera[2].xyz, reflWorldNormal)));
 
     float3 viewDir = normalize(viewPos); // Camera -> surface
     float3 reflDir = normalize(reflect(viewDir, viewNormal));
 
-    // Don't trace rays pointing back toward the camera.
     float ndotv = saturate(dot(-viewDir, viewNormal));
-    float fresnel = lerp(0.08, 1.0, pow(1.0 - ndotv, max(FresnelPower, 1.0)));
+    // Real water puddles keep strong reflectivity (F0 ~ 0.35 in puddles) even when looking steeply down!
+    float f0 = lerp(0.12, 0.42, puddle);
+    float fresnel = lerp(f0, 1.0, pow(1.0 - ndotv, max(FresnelPower, 1.2)));
 
     float ign = InterleavedGradientNoise(float2(tid.xy));
     float maxDist = max(MaxDistance, 4.0);
-    float thick = max(Thickness, 0.25);
+    float thick = max(Thickness, 0.35);
 
-    static const uint STEPS = 24;
+    static const uint STEPS = 32;
     float3 hitColor = 0.0;
-    float hitAlpha = 0.0;
+    float hitFound = 0.0;
 
     [loop] for (uint i = 1; i <= STEPS; ++i)
     {
         float t = ((float)i - 0.5 + ign * 0.5) / (float)STEPS;
-        // Quadratic step spacing: dense near contact points, long reach for distant buildings/lamps.
         float marchDist = maxDist * (t * t);
         float3 rayPos = viewPos + reflDir * marchDist;
 
@@ -119,28 +161,32 @@ void main(uint3 tid : SV_DispatchThreadID)
             continue;
 
         float3 scenePos = ReconstructViewPos(rayUV, sceneDepth);
-        float rayLen = length(rayPos);
-        float sceneLen = length(scenePos);
-        float delta = rayLen - sceneLen;
+        float delta = length(rayPos) - length(scenePos);
 
-        // Ray crossed behind a visible surface within thickness tolerance -> reflection hit!
-        if (delta > 0.02 && delta < thick * (1.0 + t * 2.5))
+        if (delta > 0.015 && delta < thick * (1.0 + t * 3.0))
         {
             float3 sampleRaw = max(HdrSceneTex.SampleLevel(LinearClamp, rayUV, 0.0).rgb, 0.0);
             float3 sampleLin = sampleRaw * sampleRaw;
             float luma = dot(sampleLin, float3(0.2126, 0.7152, 0.0722));
-            if (luma > 6.0)
-                sampleLin *= (6.0 / luma);
+            if (luma > 5.0)
+                sampleLin *= (5.0 / luma);
 
-            float2 edge2 = saturate(min(rayUV, 1.0 - rayUV) * 12.0);
-            float edgeFade = edge2.x * edge2.y;
-            float distFade = saturate(1.0 - t);
-
+            float2 edge2 = saturate(min(rayUV, 1.0 - rayUV) * 10.0);
             hitColor = sampleLin;
-            hitAlpha = edgeFade * distFade * surfaceMask * fresnel * saturate(Wetness);
+            hitFound = edge2.x * edge2.y * saturate(1.0 - t * 0.85);
             break;
         }
     }
 
-    OutSsr[tid.xy] = float4(hitColor, saturate(hitAlpha));
+    // When ray misses geometry (points to sky above), sample subtle upper-screen sky/ambient sheen so puddles still glisten!
+    if (hitFound < 0.01)
+    {
+        float2 skyUV = float2(saturate(uv.x), 0.06);
+        float3 skyRaw = max(HdrSceneTex.SampleLevel(LinearClamp, skyUV, 0.0).rgb, 0.0);
+        hitColor = (skyRaw * skyRaw) * 0.65;
+        hitFound = 0.45 * puddle;
+    }
+
+    float finalBlend = saturate(hitFound * puddleMask * fresnel);
+    OutSsr[tid.xy] = float4(hitColor, finalBlend);
 }
