@@ -1,105 +1,75 @@
-# SMSM for FF14
+# SMSM Native Shader Studio for FF14 (r12)
 
-面向《最终幻想 14》的原生 Shader 画质改进包（基于官方 3DMigoto 1.3.16）。
+面向《最终幻想 14》的**纯 Dalamud 原生 DX11 Shader 画质工作室**。
 
-与外挂后处理滤镜不同，SMSM 直接在游戏原生渲染管线中改进色调映射、去色带、锐化、光束、GPose 景深散景与法线阴影——**不影响 UI 界面，无需配置预设，解压后双击即可安装**（自带嵌入式 Python，无需额外安装运行环境）。
+从 **r12** 起，SMSM 彻底摆脱了传统 `d3d11.dll` / 3DMigoto 代理注入：直接通过 Dalamud 插件与游戏原生渲染管线协作，**不污染游戏目录、不劫持 DirectComposition、完整兼容 Dalamud 外部窗口与热重载、完全不影响 UI 界面**，所有画质模块均在游戏内通过 `/smsm` 实时调节。
 
-- **当前版本**：**r11.1**（[前往 Releases 下载](https://github.com/AinaSnow/smsm-ff14/releases) · [完整发布说明](docs/RELEASE-r11.md)）
-- **已验证客户端**：国际服 `2026.11.03`（支持其他版本，详见下方“游戏更新后”）
+- **当前版本**：**r12 (`v1.12.0.0`)**（[前往 Releases 下载](https://github.com/AinaSnow/smsm-ff14/releases)）
+- **运行要求**：Dalamud API Level 15（FF14 7.x DX11 客户端）
+- **性能开销**：全套 Compute 光影管线（SSGI + 3D 雾 + SSR + Bloom + 调色）在 1080p 下 GPU 总耗时约 **0.9–1.3 ms**（内置实时 GPU 耗时监控）
 
 ---
 
-## 画质改进一览
+## 核心功能一览
 
-所有效果均经游戏内实景对比选定默认值，且支持在游戏内随时热键开关对比：
+### 1. 原生 Shader 画质基础（完整保留 r11.1 全部 6 项改进）
+- **色调映射（ToneMapping）**：改善高光发白与色相偏移，高光区域保留更自然的色彩层次。
+- **去色带抖动（Dither）**：消除天空与暗部过渡的色阶断层。
+- **自适应锐化（Adaptive Sharpen）**：增强细节清晰度并在高光区自动收弱避免白边。
+- **太阳光束（RadialBlur）**：更柔和修长的径向光束过渡。
+- **法线细节阴影（Normal Shadows）**：在阳光照射下的衣褶、石缝补充更贴合的接触阴影。
 
-| 效果 | 默认档位 | 画面改进说明 |
-| :--- | :---: | :--- |
-| **色调映射** | `A` | 改善高光发白与色相偏移，亮灯、彩色玻璃等高光区域保留更自然的色彩层次 |
-| **去色带抖动** | 开 | 加入微弱抖动噪点，消除天空与暗部过渡时的色阶条纹（Banding） |
-| **自适应锐化** | 轻 | 增强画面细节清晰度，并在灯光、太阳等高亮区域自动减弱以避免过锐白边 |
-| **太阳光束** | `SMSM` | 改进径向模糊采样，使太阳光芒过渡更柔和、光束更修长自然 |
-| **GPose 景深散景** | 强 | 提升焦外亮点的权重，让 GPose 景深中的背景灯光更明亮饱满 |
-| **法线细节阴影** | 开 | 在阳光照射下的衣褶、石缝等表面微结构处补充更贴合的接触阴影 |
+### 2. Compute DX11 次世代光影与电影级后处理（r12 新增）
+- **实时全局光照与接触遮蔽（Compute SSGI + Contact SSAO）**：半分辨率屏幕空间间接光反弹 + 5×5 双边滤波，补足暗部环境光与物体接地感。
+- **3D 摄影棚补光 & 轮廓光（Studio Fill / Rim Light）**：基于真实 3D 深度与法线的正面柔光反光板和电影轮廓光，拯救“死亡顶光”，支持仅在 GPose 生效。
+- **3D 深度高度雾（Atmosphere Fog）**：线性空间 3D 距离与高度衰减雾效，内置清晨薄雾 / 黄昏暖金 / 幽蓝夜雾预设。
+- **雨天联动湿地反射（Compute SSR + Weather）**：半分辨率屏幕空间反射 + 4 步二分搜索精化；自动读取游戏天气系统，下雨时地面石板自动变湿泛镜面反光，晴天自动变干（也支持手动滑条预览）。
+- **物理电影景深（Compute Cinema DoF）**：全分辨率 64-tap 多边形光圈散景 + 5×5 CoC 滤波，支持**屏幕点击对焦**与**锁定目标自动追焦**，替代容易产生鬼影的原版景深。
+- **物理泛光与变形镜头眩光（Cinema Bloom + Anamorphic Flare）**：1/4 分辨率物理泛光 + 独立线性采样器 `s15`（杜绝马赛克光晕），内置多种风格化泛光预设。
+- **胶片调色、3D `.cube` LUT 与 A/B 分屏对比**：色温/色调/对比度/饱和度/暗角/胶片颗粒/高光阴影分离色调、导入标准 `.cube` 3D LUT、实时拖动 **A/B 分屏对比线**。
 
-> 游戏原版的 **Bloom（泛光）** 与 **反射** 保持不变。
+### 3. 智能预设与分享
+- **官方四时/天气套装**：一键载入并绑定 `官方·晴日通透`、`官方·黄金日落`、`官方·霓虹星夜`、`官方·雨夜镜面`，按艾欧泽亚昼夜时间（ET）与雨天自动平滑切换。
+- **一键预设分享码**：支持将当前全套参数导出为 `SMSM1:...` 短码，粘贴即可一键复现。
 
 ---
 
 ## 快速安装
 
-发布包内已自带官方嵌入式 Python，**不需要**提前在电脑上安装 Python。
+### 方式一：通过 Dalamud 自定义插件源安装（推荐）
+1. 打开游戏内 `/xlsettings` → **实验性（Experimental）** → **自定义插件仓库（Custom Plugin Repositories）**。
+2. 添加以下仓库地址并勾选启用、保存：
+   ```text
+   https://git.hare.fun/NemophilaHare/DalamudPlugins/raw/branch/main/repo.json
+   ```
+3. 打开 `/xlplugins`，搜索 **SMSM Native Shader Studio** 并安装。
+4. 在聊天栏输入 **`/smsm`** 即可打开控制面板（在 GPose 中同样可见）。
 
-1. 从 [Releases](https://github.com/AinaSnow/smsm-ff14/releases) 下载最新压缩包并解压到任意文件夹。
-2. **完全退出游戏**，双击运行 **`Install.cmd`**。安装程序会自动完成以下步骤：
-   - 自动检测游戏目录（依次查找 XIVLauncher 配置 → Steam 库 → Square Enix 默认路径）；
-   - 自动将 Dalamud 的外部窗口设为关闭（`IsDisableViewport=true`，避免与 3DMigoto 冲突崩溃），修改前会自动备份原配置；
-   - 自动备份安装前的游戏文件，并将画质包部署到 `%LOCALAPPDATA%\SMSM`。
-3. 正常启动游戏即可生效（安装完成后可以删除解压文件夹）。
+### 方式二：手动安装 Release 压缩包
+1. 从 [GitHub Releases](https://github.com/AinaSnow/smsm-ff14/releases) 下载 `SMSM.Dalamud-1.12.0.0.zip` 并解压到任意目录。
+2. 在 `/xlsettings` → **实验性** → **开发插件位置** 中添加解压目录（或使用本地插件加载）。
 
-### 附带脚本说明
+> **从旧版 r11.1（3DMigoto）升级**：请先卸载/删除游戏 `game/` 目录下的旧版 `d3d11.dll`、`d3dx.ini`、`d3dcompiler_46.dll`、`ShaderFixes/` 等文件，即可恢复开启 Dalamud 外部窗口。
 
-| 脚本 | 作用 |
+---
+
+## 常用指令
+
+| 指令 | 作用 |
 | :--- | :--- |
-| `Install.cmd` | 安装或重新安装全部默认效果 |
-| `Status.cmd` | 查看已检测到的游戏目录、版本匹配状态与当前安装情况 |
-| `Uninstall.cmd` | 卸载并恢复游戏原版文件（Dalamud 窗口设置保持关闭） |
-| `Rollback.cmd` | 撤销上一次安装、卸载或回退操作 |
-
-> **手动指定路径**：若未能自动找到游戏目录，可在命令行执行：  
-> `Install.cmd --client-root "<包含 game 文件夹的游戏根目录>"`  
-> 若仅想安装运行库而不启用画质效果，可附加 `--profile vanilla`。
+| `/smsm` | 打开 / 关闭 SMSM Native Shader Studio 控制面板 |
+| `/smsm toggle` | 快速全局开关 SMSM 效果 |
+| `/smsm rescan` | 手动重新扫描已加载的游戏 Shader 资源 |
 
 ---
 
-## 游戏内快捷键
+## 旧版 3DMigoto 分支说明
 
-无需开启 Hunting 模式，进入游戏后即可实时切换效果：
-
-| 快捷键 | 功能 |
-| :--- | :--- |
-| `Ctrl + F7` | 显示 / 隐藏左上角状态标签：`A`（色调）`D`（抖动）`S`（锐化）`R`（光束）`B`（散景）`N`（法线阴影） |
-| `Ctrl + F8` | 切换色调：`A` / `R10` |
-| `Ctrl + F6` | 开关去色带抖动 |
-| `Ctrl + F4` | 切换锐化：`关` / `轻`（绿）/ `中`（浅蓝）/ `强`（橙） |
-| `Ctrl + F5` | 切换光束：`SMSM` / 游戏原版 |
-| `Ctrl + F2` | 切换 GPose 散景：`关` / `普通`（淡黄）/ `强`（橙） |
-| `Ctrl + F1` | 开关法线细节阴影 |
-
-- 状态标签默认隐藏；截图对比时建议先按 `Ctrl + F7` 显示当前开启的档位。
-- 快捷键切换状态不会持久化，重启游戏后恢复默认值。
-- 如与其他软件热键冲突，或想修改启动默认档位，可编辑游戏目录下 `game/d3dx.ini` 末尾的配置（详细段落名见 [修改按键说明](docs/RELEASE-r11.md#修改按键)）。
-- `Ctrl + F3`（GPose 模糊通道染紫）与 `Ctrl + F11`（去除太阳直射）为排错诊断键，日常游玩无需使用。
-
----
-
-## 常见问题与注意事项
-
-- **Dalamud / XIVLauncher 兼容性**  
-  3DMigoto 与 Dalamud 的“外部窗口”功能存在 DirectComposition 冲突会导致崩溃。`Install.cmd` 会自动在 `dalamudConfig.json` 中设置 `IsDisableViewport=true`，请保持插件窗口留在游戏内，不要重新开启外部窗口。
-- **游戏更新后还能用吗？**  
-  可以。3DMigoto 按 Shader 内容哈希精确匹配：游戏更新未改动的 Shader 效果照常生效；若某项 Shader 在更新中被官方修改，对应效果会自动失效，不会导致替换错位或画面异常。若发现某项效果消失，等待维护者适配新版本即可。
-- **安装器提示路径过长？**  
-  当数据目录（`%LOCALAPPDATA%\SMSM`）路径超过约 130 字符时，安装器会拒绝执行以避开 Windows 260 字符路径限制。
-- **已知画面特性**  
-  色调 `A` 整体略亮于早期 `R10`；轻度锐化在雨天湿地场景下仍可能轻微放大细碎反光；GPose 散景主打更亮更饱满的高光权重，并非硬边圆盘散景。
-
----
-
-## 进阶与开发者文档
-
-如需手动命令行部署、查看各效果的技术验证记录或参与版本维护，请查阅：
-
-- [r11.1 完整发布说明与维护流程](docs/RELEASE-r11.md)
-- [3DMigoto / Dalamud 兼容性说明](docs/3DMIGOTO-COMPATIBILITY.md)
-- [命令行管理工具说明](docs/MANAGEMENT.md) · [后续维护计划](docs/PLAN-NEXT.md)
-- 单项技术记录：[色调 T1](docs/TONE-PRESETS-T1.md) · [抖动 T2](docs/DITHER-T2.md) · [锐化 S1](docs/SHARPEN-S1.md) · [光束 T2](docs/RADIAL-T2.md) · [景深 D1](docs/DOF-D1.md) · [法线阴影 N1](docs/SHADOW-N1.md)
+如需继续使用旧版 3DMigoto 1.3.16 安装包（r11.1），可在 [Releases](https://github.com/AinaSnow/smsm-ff14/releases/tag/r11.1) 下载历史版本或查阅 `docs/RELEASE-r11.md`。
 
 ---
 
 ## 来源与许可
 
-- 本项目源自 [Silent's Messy Shader Mod](https://github.com/s-ilent/smsm-ff14)。
-- 项目自有代码遵循 [MIT License](LICENSE)。
-- 3DMigoto 运行库遵循 [GPLv3](COPYING)（对应源码：[bo3b/3Dmigoto 1.3.16](https://github.com/bo3b/3Dmigoto/tree/1.3.16)）。
-- 发布包自带的官方嵌入式 Python 遵循 PSF License。
+- 原版 Shader 调优思路源自 [Silent's Messy Shader Mod](https://github.com/s-ilent/smsm-ff14)。
+- 本项目自有代码（包含 r12 Dalamud 插件与全部 Compute HLSL 着色器）遵循 [MIT License](LICENSE)。
