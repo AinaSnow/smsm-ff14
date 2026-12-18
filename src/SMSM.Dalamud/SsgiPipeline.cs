@@ -152,11 +152,11 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11UnorderedAccessView* _bloomUav;
     private ID3D11ShaderResourceView* _bloomSrv;
 
-    // Half-res ping-pong targets for Compute SSR + bilateral smoothing.
+    // Half-res target for Compute SSR & Rain Wet Ground.
     private uint _ssrWidth, _ssrHeight;
-    private ID3D11Texture2D* _ssrTex, _ssrBlurTex;
-    private ID3D11UnorderedAccessView* _ssrUav, _ssrBlurUav;
-    private ID3D11ShaderResourceView* _ssrSrv, _ssrBlurSrv;
+    private ID3D11Texture2D* _ssrTex;
+    private ID3D11UnorderedAccessView* _ssrUav;
+    private ID3D11ShaderResourceView* _ssrSrv;
 
     // 3D .cube LUT Texture3D + SRV (t127).
     private readonly object _lutLock = new();
@@ -608,7 +608,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
             if (timerActive) context->End((ID3D11Asynchronous*)q.TsAfterSsgi);
 
-            // Pass D0: Half-Res Compute SSR + Bilateral Smoothing -> t126.
+            // Pass D0: Half-Res Compute SSR & Rain Wet Ground -> t126.
             var ssrRan = false;
             if (runSsr)
             {
@@ -616,47 +616,23 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var sH = Math.Max(fullH / 2, 1u);
                 if (EnsureTarget(sW, sH, ref _ssrWidth, ref _ssrHeight, ref _ssrTex, ref _ssrUav, ref _ssrSrv))
                 {
-                    uint sbW = _ssrBlurTex != null ? sW : 0u, sbH = _ssrBlurTex != null ? sH : 0u;
-                    var hasBlur = EnsureTarget(sW, sH, ref sbW, ref sbH, ref _ssrBlurTex, ref _ssrBlurUav, ref _ssrBlurSrv);
-
                     UpdateSsrCb(context, ssrCfg, sW, sH);
                     var sCbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _ssrParamsCb };
                     var sSrvs = stackalloc ID3D11ShaderResourceView*[3] { sceneForDownstream, _capturedDepthSrv, _capturedNormalSrv };
                     var sUav = _ssrUav;
-                    var sGroupsX = (sW + 7u) / 8u;
-                    var sGroupsY = (sH + 7u) / 8u;
 
                     context->CSSetShader(_ssrCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
                     context->CSSetConstantBuffers(0, 2, sCbs);
                     context->CSSetShaderResources(0, 3, sSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &sUav, null);
-                    context->Dispatch(sGroupsX, sGroupsY, 1);
+                    context->Dispatch((sW + 7u) / 8u, (sH + 7u) / 8u, 1);
 
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
                     context->CSSetShaderResources(0, 3, nullSrvs);
                     context->CSSetConstantBuffers(0, 2, nullCbs);
 
                     var sFinal = _ssrSrv;
-                    if (hasBlur && _blurCs != null && _blurParamsCb != null)
-                    {
-                        WriteCb(context, _blurParamsCb, new BlurParamsCb { InvW = 1f / sW, InvH = 1f / sH });
-                        var bCb = _blurParamsCb;
-                        var bSrvs = stackalloc ID3D11ShaderResourceView*[3] { _ssrSrv, _capturedDepthSrv, _capturedNormalSrv };
-                        var bUav = _ssrBlurUav;
-
-                        context->CSSetShader(_blurCs, null, 0);
-                        context->CSSetConstantBuffers(0, 1, &bCb);
-                        context->CSSetShaderResources(0, 3, bSrvs);
-                        context->CSSetUnorderedAccessViews(0, 1, &bUav, null);
-                        context->Dispatch(sGroupsX, sGroupsY, 1);
-
-                        context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                        context->CSSetShaderResources(0, 3, nullSrvs);
-                        context->CSSetConstantBuffers(0, 1, nullCbs);
-                        sFinal = _ssrBlurSrv;
-                    }
-
                     context->PSSetShaderResources(SsrSrvSlot, 1, &sFinal);
                     ssrRan = true;
                     Interlocked.Increment(ref _ssrDispatchCount);
@@ -1282,8 +1258,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
         ReleaseTarget(ref _studioWidth, ref _studioHeight, ref _studioTex, ref _studioUav, ref _studioSrv);
         ReleaseTarget(ref _bloomWidth, ref _bloomHeight, ref _bloomTex, ref _bloomUav, ref _bloomSrv);
         ReleaseTarget(ref _ssrWidth, ref _ssrHeight, ref _ssrTex, ref _ssrUav, ref _ssrSrv);
-        uint dummyW = 0, dummyH = 0;
-        ReleaseTarget(ref dummyW, ref dummyH, ref _ssrBlurTex, ref _ssrBlurUav, ref _ssrBlurSrv);
         ClearCubeLut();
 
         if (_fallbackSrv != null) { _fallbackSrv->Release(); _fallbackSrv = null; }

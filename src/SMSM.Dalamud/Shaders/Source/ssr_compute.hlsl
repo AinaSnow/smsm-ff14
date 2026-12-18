@@ -149,7 +149,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     [loop] for (uint i = 1; i <= STEPS; ++i)
     {
-        float t = ((float)i - 0.5 + ign * 0.5) / (float)STEPS;
+        float t = ((float)i - 0.5 + ign * 0.15) / (float)STEPS;
         float marchDist = maxDist * pow(t, 1.5);
         float3 rayPos = viewPos + reflDir * marchDist;
 
