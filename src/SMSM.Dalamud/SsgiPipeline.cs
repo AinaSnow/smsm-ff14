@@ -172,6 +172,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private uint _cameraSnapshotSize;
     private volatile bool _capturedThisFrame;
     private volatile bool _capturedPriorityThisFrame;
+    private int _gbufferMissedFrames;
 
     // Non-stalling 3-frame ring GPU timestamp queries.
     private readonly GpuTimerFrame[] _timerRing = new GpuTimerFrame[QueryRingSize];
@@ -421,6 +422,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
         var freshGBuffer = _capturedThisFrame;
         _capturedThisFrame = false;
         _capturedPriorityThisFrame = false;
+        if (freshGBuffer)
+            _gbufferMissedFrames = 0;
+        else if (_gbufferMissedFrames < 10)
+            _gbufferMissedFrames++;
 
         if (!IsReady)
         {
@@ -464,7 +469,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 return;
             }
 
-            var canUse3D = freshGBuffer && HasCapturedGBuffer;
+            var canUse3D = (freshGBuffer || _gbufferMissedFrames <= 2) && HasCapturedGBuffer;
             var runStudio = canUse3D && studioCfg.AnyActive && IsStudioReady;
             var runDof = canUse3D && dofCfg.Enabled && IsDofReady;
             var runSsgi = canUse3D && ssgiCfg.Enabled;
