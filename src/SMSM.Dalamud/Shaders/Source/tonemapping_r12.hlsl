@@ -37,6 +37,7 @@ Texture2D<float4> StudioFxTex : register(t124);
 Texture2D<float4> StereoParams : register(t125);
 Texture2D<float4> SsrTex : register(t126);
 Texture3D<float4> LutTex : register(t127);
+SamplerState SmsmLinearSampler : register(s15);
 
 cbuffer SmsmFilmCb : register(b12)
 {
@@ -173,7 +174,7 @@ void main (
   float4 ssgiSample = float4(0.0, 0.0, 0.0, 0.0);
   if (ssgiCtrl.x > 0.5)
   {
-    ssgiSample = SsgiTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+    ssgiSample = SsgiTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
     if (any(isnan(ssgiSample)) || any(isinf(ssgiSample)))
       ssgiSample = float4(0.0, 0.0, 0.0, 0.0);
     float aoVis = saturate(1.0 - saturate(ssgiSample.a) * saturate(ssgiCtrl.z));
@@ -187,7 +188,7 @@ void main (
   // Half-Res Compute SSR & Rain Wet Ground Reflections (true linear HDR, before Bloom & ToneMapping).
   if (smsmSsrEnable > 0.5 && smsmSsrStrength > 0.001)
   {
-    float4 ssrSample = SsrTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+    float4 ssrSample = SsrTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
     if (!any(isnan(ssrSample)) && !any(isinf(ssrSample)) && ssrSample.a > 0.001)
     {
       float3 cLin = max(color.rgb, 0.0);
@@ -202,7 +203,7 @@ void main (
   // Physical Cinema Bloom + Anamorphic Horizontal Flare (linear HDR, before ToneMapping).
   if (smsmBloomEnable > 0.5)
   {
-    float3 bloomLin = max(CinemaBloomTex.SampleLevel(sInput.S_s, v1.xy, 0.0).rgb, 0.0);
+    float3 bloomLin = max(CinemaBloomTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0).rgb, 0.0);
     if (!any(isnan(bloomLin)) && !any(isinf(bloomLin)))
     {
       float3 cLin = max(color.rgb, 0.0);
@@ -518,7 +519,7 @@ void main (
   // 3D .cube LUT Color Grading (hardware trilinear Texture3D sampling, before UI).
   if (smsmLutEnable > 0.5 && smsmLutIntensity > 0.001)
   {
-    float3 lutCol = LutTex.SampleLevel(sInput.S_s, saturate(o0.rgb), 0.0).rgb;
+    float3 lutCol = LutTex.SampleLevel(SmsmLinearSampler, saturate(o0.rgb), 0.0).rgb;
     if (!any(isnan(lutCol)) && !any(isinf(lutCol)))
       o0.rgb = lerp(o0.rgb, lutCol, saturate(smsmLutIntensity));
   }
@@ -538,7 +539,7 @@ void main (
     }
     else
     {
-      float4 dbgSsr = SsrTex.SampleLevel(sInput.S_s, v1.xy, 0.0);
+      float4 dbgSsr = SsrTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
       o0.rgb = sqrt(max(dbgSsr.rgb, 0.0)) * saturate(dbgSsr.a * 2.0) + float3(0.0, dbgSsr.a * 0.25, dbgSsr.a * 0.35);
     }
   }

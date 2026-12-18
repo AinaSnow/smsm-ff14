@@ -48,19 +48,24 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 uv = (float2(tid.xy) + 0.5) * InvQuarterRes;
     float3 bloomAccum = 0.0;
 
-    // 1. Wide 25-tap dual-ring isotropic cinema bloom (covers large soft glow in 1 fast quarter-res pass).
+    // 1. Smooth 17-tap tight dual-ring cinema bloom (no discrete ring gaps on small bright VFX like fishing '!').
     if (BloomIntensity > 0.001)
     {
-        float2 step1 = InvQuarterRes * (1.8 * BloomRadius);
-        float2 step2 = InvQuarterRes * (4.2 * BloomRadius);
+        float2 step1 = InvQuarterRes * (1.15 * BloomRadius);
+        float2 step2 = InvQuarterRes * (2.35 * BloomRadius);
         float wSum = 0.0;
 
-        float3 c0 = ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, uv, 0.0).rgb);
-        bloomAccum += c0 * 0.20;
-        wSum += 0.20;
+        // 4-tap sub-texel box average at center to eliminate quarter-res aliasing on tiny bright sparks.
+        float2 halfPx = InvQuarterRes * 0.35;
+        float3 c0 = (ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + float2(-halfPx.x, -halfPx.y)), 0.0).rgb)
+                   + ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + float2( halfPx.x, -halfPx.y)), 0.0).rgb)
+                   + ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + float2(-halfPx.x,  halfPx.y)), 0.0).rgb)
+                   + ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + float2( halfPx.x,  halfPx.y)), 0.0).rgb)) * 0.25;
+        bloomAccum += c0 * 0.24;
+        wSum += 0.24;
 
         static const float2 Ring8[8] = {
-            float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
+            float2(1, 0), float2(-1, 0), float2(0, 1), float2(-1, 0) * 0 + float2(0, -1),
             float2(0.7071, 0.7071), float2(-0.7071, 0.7071),
             float2(0.7071, -0.7071), float2(-0.7071, -0.7071)
         };
@@ -69,8 +74,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             float3 s1 = ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + Ring8[i] * step1), 0.0).rgb);
             float3 s2 = ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + Ring8[i] * step2), 0.0).rgb);
-            bloomAccum += s1 * 0.085 + s2 * 0.045;
-            wSum += 0.130;
+            bloomAccum += s1 * 0.065 + s2 * 0.030;
+            wSum += 0.095;
         }
 
         bloomAccum = (bloomAccum / max(wSum, 1e-5)) * BloomIntensity;

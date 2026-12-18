@@ -766,6 +766,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
         WriteCb(context, _filmCb, cb);
         var filmBuf = _filmCb;
         context->PSSetConstantBuffers(FilmCbSlot, 1, &filmBuf);
+
+        if (_linearClampSampler != null)
+        {
+            var psLinearSamp = _linearClampSampler;
+            context->PSSetSamplers(15, 1, &psLinearSamp);
+        }
     }
 
     private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH)
