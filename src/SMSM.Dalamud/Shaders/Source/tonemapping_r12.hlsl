@@ -42,10 +42,10 @@ cbuffer SmsmFilmCb : register(b12)
 {
   float  smsmBloomEnable;
   float  smsmStudioFxEnable;
-  float  smsmColorTemp;       // -1..+1
-  float  smsmColorTint;       // -1..+1
-  float  smsmSaturation;      // 0.5..1.5 (1 = neutral)
-  float  smsmContrast;        // 0.7..1.4 (1 = neutral)
+  float  smsmColorTemp;       // -1..+1 (0 = neutral)
+  float  smsmColorTint;       // -1..+1 (0 = neutral)
+  float  smsmSaturationDelta; // -0.5..+0.5 (0 = neutral 1.0, fail-safe when b12 is unbound!)
+  float  smsmContrastDelta;   // -0.3..+0.4 (0 = neutral 1.0, fail-safe when b12 is unbound!)
   float  smsmVignette;        // 0..1.0
   float  smsmFilmGrain;       // 0..0.12
   float3 smsmShadowTint;      // Split toning shadows
@@ -465,9 +465,9 @@ void main (
     uint2 cellN = (smsmPixel - uint2(88, 28)) / 2;
     if ((rowsN[cellN.y] >> (4u - cellN.x)) & 1u) o0.rgb = float3(0.55, 0.85, 1.0);
   }
-  // Film Color Grading: White Balance (Temp/Tint), Split Toning, Contrast, Saturation, Vignette, 35mm Grain.
+  // Film Color Grading: all-zeros in b12 is 100% neutral pass-through (fail-safe on title screen/load).
   if (abs(smsmColorTemp) > 0.001 || abs(smsmColorTint) > 0.001 ||
-      abs(smsmSaturation - 1.0) > 0.001 || abs(smsmContrast - 1.0) > 0.001 ||
+      abs(smsmSaturationDelta) > 0.001 || abs(smsmContrastDelta) > 0.001 ||
       smsmSplitStrength > 0.001 || smsmVignette > 0.001 || smsmFilmGrain > 0.001)
   {
     float3 g = saturate(o0.rgb);
@@ -486,14 +486,14 @@ void main (
     }
 
     // S-curve contrast around mid-gray
-    if (abs(smsmContrast - 1.0) > 0.001)
-      g = saturate((g - 0.5) * smsmContrast + 0.5);
+    if (abs(smsmContrastDelta) > 0.001)
+      g = saturate((g - 0.5) * (1.0 + smsmContrastDelta) + 0.5);
 
     // Saturation
-    if (abs(smsmSaturation - 1.0) > 0.001)
+    if (abs(smsmSaturationDelta) > 0.001)
     {
       float gl = dot(g, float3(0.2126, 0.7152, 0.0722));
-      g = saturate(lerp(gl.xxx, g, smsmSaturation));
+      g = saturate(lerp(gl.xxx, g, 1.0 + smsmSaturationDelta));
     }
 
     // Optical vignette

@@ -76,6 +76,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         _log = log;
 
         Config = _pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        if (Config.Saturation < 0.2f) Config.Saturation = 1.0f;
+        if (Config.Contrast < 0.2f) Config.Contrast = 1.0f;
         ShaderHook = new Dx11ShaderHook(_log, interop);
         Scanner = new ResourceShaderScanner(dataManager, _log);
 
