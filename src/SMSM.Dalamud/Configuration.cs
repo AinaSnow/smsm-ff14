@@ -99,11 +99,11 @@ public sealed class Configuration : IPluginConfiguration
 
     // Feature 3: 3D Depth & Height Atmosphere Fog
     public bool FogEnabled { get; set; } = false;
-    public float FogDensity { get; set; } = 0.25f;
-    public float FogStartDist { get; set; } = 14f;
-    public float FogMaxOpacity { get; set; } = 0.45f;
+    public float FogDensity { get; set; } = 0.12f;
+    public float FogStartDist { get; set; } = 24f;
+    public float FogMaxOpacity { get; set; } = 0.25f;
     public Vector3 FogColor { get; set; } = new(0.65f, 0.74f, 0.86f);
-    public float FogHeightFalloff { get; set; } = 0.65f;
+    public float FogHeightFalloff { get; set; } = 0.70f;
 
     // Feature 2: Physical Cinema Bloom & Anamorphic Flare
     public bool BloomEnabled { get; set; } = false;

@@ -107,11 +107,13 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (FogEnable > 0.5 && FogDensity > 0.001)
     {
         float dAfterStart = max(dist - FogStartDist, 0.0);
-        float expFog = 1.0 - exp(-dAfterStart * FogDensity * 0.025);
+        float expFog = 1.0 - exp(-dAfterStart * FogDensity * 0.014);
         // Vertical attenuation in view space (more mist near ground/horizon, clearer high up).
         float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
         float fogAmt = min(expFog * heightFade, saturate(FogMaxOpacity));
-        lin = lerp(lin, FogColor, fogAmt);
+        // Convert UI sRGB FogColor to true linear space so fog stays airy and never glows opaque white.
+        float3 fogLin = FogColor * FogColor * 0.75;
+        lin = lerp(lin, fogLin, fogAmt);
     }
 
     OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), rawSample.a);

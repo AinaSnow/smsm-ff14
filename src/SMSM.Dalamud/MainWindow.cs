@@ -362,28 +362,28 @@ public sealed class MainWindow : Window
             {
                 if (ImGui.SmallButton("清晨薄雾"))
                 {
-                    config.FogColor = new Vector3(0.68f, 0.78f, 0.90f);
-                    config.FogDensity = 0.22f;
-                    config.FogStartDist = 14f;
-                    config.FogMaxOpacity = 0.42f;
+                    config.FogColor = new Vector3(0.66f, 0.76f, 0.88f);
+                    config.FogDensity = 0.12f;
+                    config.FogStartDist = 24f;
+                    config.FogMaxOpacity = 0.24f;
                     changed = true;
                 }
                 ImGui.SameLine();
                 if (ImGui.SmallButton("黄昏暖金"))
                 {
-                    config.FogColor = new Vector3(0.95f, 0.68f, 0.42f);
-                    config.FogDensity = 0.28f;
-                    config.FogStartDist = 12f;
-                    config.FogMaxOpacity = 0.45f;
+                    config.FogColor = new Vector3(0.92f, 0.66f, 0.42f);
+                    config.FogDensity = 0.15f;
+                    config.FogStartDist = 22f;
+                    config.FogMaxOpacity = 0.28f;
                     changed = true;
                 }
                 ImGui.SameLine();
                 if (ImGui.SmallButton("幽蓝夜雾"))
                 {
-                    config.FogColor = new Vector3(0.20f, 0.30f, 0.52f);
-                    config.FogDensity = 0.32f;
-                    config.FogStartDist = 10f;
-                    config.FogMaxOpacity = 0.55f;
+                    config.FogColor = new Vector3(0.18f, 0.28f, 0.48f);
+                    config.FogDensity = 0.18f;
+                    config.FogStartDist = 18f;
+                    config.FogMaxOpacity = 0.32f;
                     changed = true;
                 }
 
