@@ -774,7 +774,7 @@ public sealed class MainWindow : Window
 
         var scan = _plugin.Scanner.LastSummary;
         ImGui.TextDisabled($"扫描：资源 {scan.ResourcesVisited}（ShCd={scan.ShcdVisited}, ShPk={scan.ShpkVisited}），命中 {scan.MatchedShaders}");
-        ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo}");
+        ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo} | ToneExec：Imm={hook.ToneExecImmCount} Def={hook.ToneExecDefCount}");
 
         if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
         {

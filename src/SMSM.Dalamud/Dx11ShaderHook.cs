@@ -115,8 +115,11 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private Hook<DrawInstancedDelegate>? _defDrawInstancedHook;
 
     public SsgiPipeline Ssgi { get; }
-    [ThreadStatic] private static bool _pendingPriorityGBuffer;
-    [ThreadStatic] private static bool _pendingRunSsgi;
+    private readonly ConcurrentDictionary<nint, byte> _contextPending = new();
+    private long _toneExecImmCount;
+    private long _toneExecDefCount;
+    public long ToneExecImmCount => Interlocked.Read(ref _toneExecImmCount);
+    public long ToneExecDefCount => Interlocked.Read(ref _toneExecDefCount);
 
     private readonly object _paramsLock = new();
     private IniParamsBuffer _pendingParams;
@@ -444,8 +447,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
-            _pendingPriorityGBuffer = false;
-            _pendingRunSsgi = false;
+            var ctxKey = (nint)context;
+            _contextPending.TryRemove(ctxKey, out _);
 
             if (!_shuttingDown &&
                 !_bypassAll &&
@@ -457,9 +460,9 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                     FlushIniParamsOnRenderThread(context);
 
                 if (slot.Spec.EffectGroup == "shadows")
-                    _pendingPriorityGBuffer = true;
+                    _contextPending[ctxKey] = 1;
                 else if (slot.Spec.EffectGroup == "tone")
-                    _pendingRunSsgi = true;
+                    _contextPending[ctxKey] = 2;
 
                 if (_iniParamsSrv != null)
                 {
@@ -485,20 +488,23 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         if (_shuttingDown || _bypassAll || context == null)
             return;
 
-        var isImmediate = context == _immediateContext;
-
-        if (_pendingRunSsgi)
+        var ctxKey = (nint)context;
+        if (!_contextPending.IsEmpty && _contextPending.TryRemove(ctxKey, out var pending))
         {
-            _pendingRunSsgi = false;
-            Ssgi.ExecuteAndBindOnRenderThread(context, isImmediate);
-            return;
-        }
+            var isImmediate = context == _immediateContext;
+            if (pending == 2)
+            {
+                if (isImmediate) Interlocked.Increment(ref _toneExecImmCount);
+                else Interlocked.Increment(ref _toneExecDefCount);
+                Ssgi.ExecuteAndBindOnRenderThread(context, isImmediate);
+                return;
+            }
 
-        if (_pendingPriorityGBuffer)
-        {
-            _pendingPriorityGBuffer = false;
-            Ssgi.CaptureGBufferOnRenderThread(context, isPriorityLighting: true);
-            return;
+            if (pending == 1)
+            {
+                Ssgi.CaptureGBufferOnRenderThread(context, isPriorityLighting: true);
+                return;
+            }
         }
 
         // Universal G-Buffer capture fallback for indoor scenes where directionallighting does not run.
@@ -712,6 +718,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 
         _pointerMap.Clear();
         _gbufferTriggerPointers.Clear();
+        _contextPending.Clear();
 
         foreach (var slot in _slotsByHash.Values)
         {
