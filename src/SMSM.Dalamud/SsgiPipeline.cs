@@ -335,9 +335,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
-    public void CaptureGBufferOnRenderThread(ID3D11DeviceContext* context)
+    public void CaptureGBufferOnRenderThread(ID3D11DeviceContext* context, bool forceOverwrite = false)
     {
-        if (!IsReady || _capturedThisFrame)
+        if (!IsReady || (_capturedThisFrame && !forceOverwrite))
             return;
 
         ID3D11Buffer* camCb = null;
@@ -381,7 +381,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             _capturedDepthSrv = depth;
             _capturedNormalSrv = normal;
             _capturedThisFrame = true;
-            CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt}";
+            CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(forceOverwrite ? "[DL]" : "[Auto]")}";
         }
         finally
         {

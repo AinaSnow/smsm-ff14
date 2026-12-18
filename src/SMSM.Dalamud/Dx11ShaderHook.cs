@@ -108,6 +108,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private Hook<DrawInstancedDelegate>? _drawInstancedHook;
 
     public SsgiPipeline Ssgi { get; }
+    private bool _pendingPriorityGBuffer;
     private bool _pendingRunSsgi;
 
     private readonly object _paramsLock = new();
@@ -362,6 +363,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         {
             if (context == _immediateContext)
             {
+                _pendingPriorityGBuffer = false;
                 _pendingRunSsgi = false;
             }
 
@@ -376,7 +378,9 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                     if (_paramsDirty)
                         FlushIniParamsOnRenderThread(context);
 
-                    if (slot.Spec.EffectGroup == "tone")
+                    if (slot.Spec.EffectGroup == "shadows")
+                        _pendingPriorityGBuffer = true;
+                    else if (slot.Spec.EffectGroup == "tone")
                         _pendingRunSsgi = true;
                 }
 
@@ -411,11 +415,17 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
             return;
         }
 
-        // Universal G-Buffer capture: checks b1 (g_CameraParameter) + t0(Depth) + t3(Normal)
-        // until captured ONCE per frame, working seamlessly both indoors and outdoors.
+        if (_pendingPriorityGBuffer)
+        {
+            _pendingPriorityGBuffer = false;
+            Ssgi.CaptureGBufferOnRenderThread(context, forceOverwrite: true);
+            return;
+        }
+
+        // Universal G-Buffer capture fallback for indoor scenes where directionallighting does not run.
         if (!Ssgi.CapturedThisFrame)
         {
-            Ssgi.CaptureGBufferOnRenderThread(context);
+            Ssgi.CaptureGBufferOnRenderThread(context, forceOverwrite: false);
         }
     }
 
