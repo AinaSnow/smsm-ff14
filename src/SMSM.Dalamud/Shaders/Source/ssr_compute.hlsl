@@ -145,6 +145,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     static const uint STEPS = 32;
     float3 hitColor = 0.0;
     float hitFound = 0.0;
+    float3 prevPos = viewPos;
 
     [loop] for (uint i = 1; i <= STEPS; ++i)
     {
@@ -158,24 +159,57 @@ void main(uint3 tid : SV_DispatchThreadID)
 
         float sceneDepth = DepthTex.SampleLevel(LinearClamp, rayUV, 0.0).x;
         if (sceneDepth <= 0.00015)
+        {
+            prevPos = rayPos;
             continue;
+        }
 
         float3 scenePos = ReconstructViewPos(rayUV, sceneDepth);
         float delta = length(rayPos) - length(scenePos);
 
-        if (delta > 0.02 && delta < thick * (1.0 + t * 3.5))
+        if (delta > 0.015 && delta < thick * (1.0 + t * 3.5))
         {
-            float3 sampleRaw = max(HdrSceneTex.SampleLevel(LinearClamp, rayUV, 0.0).rgb, 0.0);
+            // 4-step binary search refinement between prevPos and rayPos for razor-sharp, grain-free contact hits!
+            float3 lo = prevPos;
+            float3 hi = rayPos;
+            float2 refinedUV = rayUV;
+            [unroll] for (int b = 0; b < 4; ++b)
+            {
+                float3 mid = 0.5 * (lo + hi);
+                float2 midUV;
+                if (!ProjectViewToUV(mid, midUV))
+                    break;
+                float md = DepthTex.SampleLevel(LinearClamp, midUV, 0.0).x;
+                if (md <= 0.00015)
+                {
+                    lo = mid;
+                    continue;
+                }
+                float3 mPos = ReconstructViewPos(midUV, md);
+                if (length(mid) - length(mPos) > 0.01)
+                {
+                    hi = mid;
+                    refinedUV = midUV;
+                }
+                else
+                {
+                    lo = mid;
+                }
+            }
+
+            float3 sampleRaw = max(HdrSceneTex.SampleLevel(LinearClamp, refinedUV, 0.0).rgb, 0.0);
             float3 sampleLin = sampleRaw * sampleRaw;
             float luma = dot(sampleLin, float3(0.2126, 0.7152, 0.0722));
             if (luma > 5.0)
                 sampleLin *= (5.0 / luma);
 
-            float2 edge2 = saturate(min(rayUV, 1.0 - rayUV) * 10.0);
+            float2 edge2 = saturate(min(refinedUV, 1.0 - refinedUV) * 10.0);
             hitColor = sampleLin;
             hitFound = edge2.x * edge2.y * saturate(1.0 - t * 0.75);
             break;
         }
+
+        prevPos = rayPos;
     }
 
     // When ray misses geometry, do NOT sample a single top-edge row (which stretches characters at y=0.06 vertically!).
