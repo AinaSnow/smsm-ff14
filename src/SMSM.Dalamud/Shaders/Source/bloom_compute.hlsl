@@ -25,15 +25,17 @@ float3 ExtractBrightWithThreshold(float3 sqrtColor, float thresh)
     float3 lin = max(sqrtColor, 0.0);
     lin *= lin;
     float br = max(max(lin.r, lin.g), lin.b);
-    float knee = max(thresh * SoftKnee, 0.05);
-    float soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);
+    // FF14's night auto-exposure pushes normal white clothes/mounts up to ~1.5-1.8 linear;
+    // keep the bright-pass floor above that so only true emissive lights bloom.
+    float effThresh = max(thresh * 1.45, 1.85);
+    float knee = max(effThresh * min(SoftKnee, 0.20), 0.05);
+    float soft = clamp(br - effThresh + knee, 0.0, 2.0 * knee);
     soft = (soft * soft) / (4.0 * knee + 1e-5);
-    float contrib = max(soft, br - thresh) / max(br, 1e-5);
+    float contrib = max(soft, br - effThresh) / max(br, 1e-5);
     float3 extracted = lin * max(contrib, 0.0);
-    // Smooth Reinhard compression on extreme emissive sources (e.g. Il Mheg neon vines) so bloom
-    // stays lush & colorful and never nuclear-clips foreground characters/mounts.
+    // Smooth Reinhard compression on extreme emissive sources (e.g. Il Mheg neon vines).
     float luma = dot(extracted, float3(0.2126, 0.7152, 0.0722));
-    extracted *= 1.0 / (1.0 + luma * 0.45);
+    extracted *= 1.0 / (1.0 + luma * 0.75);
     return extracted;
 }
 
@@ -83,16 +85,16 @@ void main(uint3 tid : SV_DispatchThreadID)
             wSum += 0.095;
         }
 
-        bloomAccum = (bloomAccum / max(wSum, 1e-5)) * BloomIntensity;
+        bloomAccum = (bloomAccum / max(wSum, 1e-5)) * (BloomIntensity * 0.55);
     }
 
     // 2. Anamorphic horizontal lens flare streak (dense 25-tap continuous Gaussian streak, zero ghost clones).
-    // Uses a higher threshold (1.4x) so only true emissive light sources streak, not white clothes.
+    // Uses a high threshold so only true emissive light sources streak, never white outfits.
     if (AnamorphicStrength > 0.001)
     {
         float3 streak = 0.0;
         float swSum = 0.0;
-        float anamThresh = max(Threshold * 1.4, 1.1);
+        float anamThresh = max(Threshold * 1.9, 2.4);
         float hStep = InvQuarterRes.x * (0.85 * clamp(BloomRadius, 0.8, 2.0));
         [unroll] for (int k = -12; k <= 12; ++k)
         {
@@ -103,7 +105,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             swSum += w;
         }
         float3 tint = float3(AnamorphicTintR, AnamorphicTintG, AnamorphicTintB);
-        bloomAccum += (streak / max(swSum, 1e-5)) * tint * (AnamorphicStrength * 0.85);
+        bloomAccum += (streak / max(swSum, 1e-5)) * tint * (AnamorphicStrength * 0.45);
     }
 
     OutBloom[tid.xy] = float4(max(bloomAccum, 0.0), 1.0);
