@@ -20,21 +20,26 @@ SamplerState LinearClamp      : register(s0);
 
 RWTexture2D<float4> OutBloom  : register(u0);
 
-float3 ExtractBright(float3 sqrtColor)
+float3 ExtractBrightWithThreshold(float3 sqrtColor, float thresh)
 {
     float3 lin = max(sqrtColor, 0.0);
     lin *= lin;
     float br = max(max(lin.r, lin.g), lin.b);
-    float knee = max(Threshold * SoftKnee, 0.05);
-    float soft = clamp(br - Threshold + knee, 0.0, 2.0 * knee);
+    float knee = max(thresh * SoftKnee, 0.05);
+    float soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);
     soft = (soft * soft) / (4.0 * knee + 1e-5);
-    float contrib = max(soft, br - Threshold) / max(br, 1e-5);
+    float contrib = max(soft, br - thresh) / max(br, 1e-5);
     float3 extracted = lin * max(contrib, 0.0);
-    // Clamp extreme fireflies so bloom stays dreamy and never explodes.
+    // Smooth Reinhard compression on extreme emissive sources (e.g. Il Mheg neon vines) so bloom
+    // stays lush & colorful and never nuclear-clips foreground characters/mounts.
     float luma = dot(extracted, float3(0.2126, 0.7152, 0.0722));
-    if (luma > 8.0)
-        extracted *= (8.0 / luma);
+    extracted *= 1.0 / (1.0 + luma * 0.45);
     return extracted;
+}
+
+float3 ExtractBright(float3 sqrtColor)
+{
+    return ExtractBrightWithThreshold(sqrtColor, Threshold);
 }
 
 [numthreads(8, 8, 1)]
@@ -81,18 +86,20 @@ void main(uint3 tid : SV_DispatchThreadID)
         bloomAccum = (bloomAccum / max(wSum, 1e-5)) * BloomIntensity;
     }
 
-    // 2. Anamorphic horizontal lens flare streak (iconic cinema widescreen horizontal glow on bright lights).
+    // 2. Anamorphic horizontal lens flare streak (dense 25-tap continuous Gaussian streak, zero ghost clones).
+    // Uses a higher threshold (1.4x) so only true emissive light sources streak, not white clothes.
     if (AnamorphicStrength > 0.001)
     {
         float3 streak = 0.0;
         float swSum = 0.0;
-        float hStep = InvQuarterRes.x * (3.2 * BloomRadius);
-        [unroll] for (int k = -6; k <= 6; ++k)
+        float anamThresh = max(Threshold * 1.4, 1.1);
+        float hStep = InvQuarterRes.x * (0.85 * clamp(BloomRadius, 0.8, 2.0));
+        [unroll] for (int k = -12; k <= 12; ++k)
         {
             float fk = (float)k;
-            float w = exp(-0.18 * fk * fk);
+            float w = exp(-0.045 * fk * fk);
             float2 suv = saturate(float2(uv.x + fk * hStep, uv.y));
-            streak += ExtractBright(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb) * w;
+            streak += ExtractBrightWithThreshold(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, anamThresh) * w;
             swSum += w;
         }
         float3 tint = float3(AnamorphicTintR, AnamorphicTintG, AnamorphicTintB);

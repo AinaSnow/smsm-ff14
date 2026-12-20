@@ -182,7 +182,10 @@ void main (
     float3 baseSqrt = max(color.rgb, 0.0);
     float3 baseLin = baseSqrt * baseSqrt;
     float3 reflectance = saturate(baseSqrt * 1.15);
-    float3 giLin = max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0) * reflectance * 0.45;
+    // Protect already-bright white surfaces (white dresses/mounts) from nuclear highlight clipping under neon GI.
+    float baseLuma = dot(baseLin, float3(0.2126, 0.7152, 0.0722));
+    float giGuard = 1.0 / (1.0 + baseLuma * 1.35);
+    float3 giLin = max(ssgiSample.rgb, 0.0) * max(ssgiCtrl.y, 0.0) * reflectance * (0.45 * giGuard);
     color.rgb = sqrt(max(baseLin * aoVis + giLin, 0.0));
   }
   // Half-Res Compute SSR & Rain Wet Ground Reflections (true linear HDR, before Bloom & ToneMapping).
@@ -206,6 +209,8 @@ void main (
     float3 bloomLin = max(CinemaBloomTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0).rgb, 0.0);
     if (!any(isnan(bloomLin)) && !any(isinf(bloomLin)))
     {
+      float bLuma = dot(bloomLin, float3(0.2126, 0.7152, 0.0722));
+      bloomLin *= 1.0 / (1.0 + bLuma * 0.65);
       float3 cLin = max(color.rgb, 0.0);
       cLin = cLin * cLin + bloomLin;
       color.rgb = sqrt(max(cLin, 0.0));

@@ -2,7 +2,7 @@
   "Author": "AinaSnow",
   "Name": "SMSM Native Shader Studio",
   "InternalName": "SMSM.Dalamud",
-  "AssemblyVersion": "1.12.4.0",
+  "AssemblyVersion": "1.12.5.0",
   "RepoUrl": "https://github.com/AinaSnow/smsm-ff14",
   "DalamudApiLevel": 15,
   "ApplicableVersion": "any",
