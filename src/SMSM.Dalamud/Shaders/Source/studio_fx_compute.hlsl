@@ -61,15 +61,24 @@ void main(uint3 tid : SV_DispatchThreadID)
     float4 rawSample = HdrSceneTex.SampleLevel(LinearClamp, uv, 0.0);
     float rawDepth = DepthTex.SampleLevel(LinearClamp, uv, 0.0).x;
 
-    // Sky pixels: untouched by character studio lights; mark alpha=1.0 so ToneMapping knows output is valid.
-    if (rawDepth <= 0.00015)
-    {
-        OutScene[tid.xy] = float4(rawSample.rgb, 1.0);
-        return;
-    }
-
     float3 baseSqrt = max(rawSample.rgb, 0.0);
     float3 lin = baseSqrt * baseSqrt;
+
+    // True skybox pixels (Reverse-Z == 0): skip character studio lights, but allow subtle horizon-only
+    // atmospheric haze so distant skybox mountains never get a harsh cutout against mid-ground fog.
+    if (rawDepth <= 1e-6)
+    {
+        if (FogEnable > 0.5 && FogDensity > 0.001)
+        {
+            float horizonBand = smoothstep(0.28, 0.62, uv.y);
+            float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
+            float skyFogAmt = min(horizonBand * heightFade * saturate(FogDensity * 2.5), saturate(FogMaxOpacity) * 0.65);
+            float3 fogLin = FogColor * FogColor * 0.28;
+            lin = lerp(lin, fogLin, skyFogAmt);
+        }
+        OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), 1.0);
+        return;
+    }
 
     float3 viewPos = ReconstructViewPos(uv, rawDepth);
     float dist = length(viewPos);
@@ -111,8 +120,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         // Vertical attenuation in view space (more mist near ground/horizon, clearer high up).
         float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
         float fogAmt = min(expFog * heightFade, saturate(FogMaxOpacity));
-        // Convert UI sRGB FogColor to true linear space so fog stays airy and never glows opaque white.
-        float3 fogLin = FogColor * FogColor * 0.75;
+        // Calibrated to FF14's pre-tonemap linear HDR scale so fog stays airy and translucent.
+        float3 fogLin = FogColor * FogColor * 0.28;
         lin = lerp(lin, fogLin, fogAmt);
     }
 
