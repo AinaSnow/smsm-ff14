@@ -41,6 +41,9 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private const int VtblDraw = 13;
     private const int VtblDrawIndexedInstanced = 20;
     private const int VtblDrawInstanced = 21;
+    private const int VtblDrawAuto = 38;
+    private const int VtblDrawIndexedInstancedIndirect = 39;
+    private const int VtblDrawInstancedIndirect = 40;
     private const uint IniParamsSlot = 120;
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -93,6 +96,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 
     private readonly Dictionary<ulong, ShaderRuntimeSlot> _slotsByHash = new();
     private readonly ConcurrentDictionary<nint, ShaderRuntimeSlot> _pointerMap = new();
+    private readonly ConcurrentDictionary<nint, ShaderRuntimeSlot> _replacementMap = new();
     private readonly ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
 
     private ID3D11Device* _device;
@@ -113,6 +117,13 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private Hook<DrawDelegate>? _defDrawHook;
     private Hook<DrawIndexedInstancedDelegate>? _defDrawIndexedInstancedHook;
     private Hook<DrawInstancedDelegate>? _defDrawInstancedHook;
+
+    // Dynamic draw-hook registry: d3d11.dll CContext uses a per-instance mutable vtable (ctx+8) that swaps
+    // Draw* entries at runtime between Fast / Amortized / Locked variants. We auto-hook any unseen Draw* variant once.
+    private readonly object _hookInstallLock = new();
+    private readonly ConcurrentDictionary<nint, byte> _hookedDrawAddrs = new();
+    private readonly List<Action> _dynamicHookDisablers = new();
+    private readonly List<IDisposable> _dynamicHooks = new();
 
     public SsgiPipeline Ssgi { get; }
     private readonly ConcurrentDictionary<nint, byte> _contextPending = new();
@@ -300,6 +311,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 }
 
                 slot.ReplacementShader = ps;
+                _replacementMap[(nint)ps] = slot;
                 count++;
             }
         }
@@ -321,18 +333,22 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         var drawIndexedAddr = (nint)ctxVtbl[VtblDrawIndexed];
         _drawIndexedHook = _interop.HookFromAddress<DrawIndexedDelegate>(drawIndexedAddr, DrawIndexedDetour);
         _drawIndexedHook.Enable();
+        _hookedDrawAddrs[drawIndexedAddr] = 1;
 
         var drawAddr = (nint)ctxVtbl[VtblDraw];
         _drawHook = _interop.HookFromAddress<DrawDelegate>(drawAddr, DrawDetour);
         _drawHook.Enable();
+        _hookedDrawAddrs[drawAddr] = 1;
 
         var drawIdxInstAddr = (nint)ctxVtbl[VtblDrawIndexedInstanced];
         _drawIndexedInstancedHook = _interop.HookFromAddress<DrawIndexedInstancedDelegate>(drawIdxInstAddr, DrawIndexedInstancedDetour);
         _drawIndexedInstancedHook.Enable();
+        _hookedDrawAddrs[drawIdxInstAddr] = 1;
 
         var drawInstAddr = (nint)ctxVtbl[VtblDrawInstanced];
         _drawInstancedHook = _interop.HookFromAddress<DrawInstancedDelegate>(drawInstAddr, DrawInstancedDetour);
         _drawInstancedHook.Enable();
+        _hookedDrawAddrs[drawInstAddr] = 1;
 
         // Also inspect and hook DX11 Deferred Context vtable if any Draw*/PSSetShader entry differs from Immediate Context.
         ID3D11DeviceContext* tempDeferred = null;
@@ -352,7 +368,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 }
 
                 var defDrawIdxAddr = (nint)defVtbl[VtblDrawIndexed];
-                if (defDrawIdxAddr != drawIndexedAddr)
+                if (_hookedDrawAddrs.TryAdd(defDrawIdxAddr, 1))
                 {
                     _defDrawIndexedHook = _interop.HookFromAddress<DrawIndexedDelegate>(defDrawIdxAddr, DefDrawIndexedDetour);
                     _defDrawIndexedHook.Enable();
@@ -360,7 +376,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 }
 
                 var defDrawAddr = (nint)defVtbl[VtblDraw];
-                if (defDrawAddr != drawAddr)
+                if (_hookedDrawAddrs.TryAdd(defDrawAddr, 1))
                 {
                     _defDrawHook = _interop.HookFromAddress<DrawDelegate>(defDrawAddr, DefDrawDetour);
                     _defDrawHook.Enable();
@@ -368,7 +384,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 }
 
                 var defDrawIdxInstAddr = (nint)defVtbl[VtblDrawIndexedInstanced];
-                if (defDrawIdxInstAddr != drawIdxInstAddr)
+                if (_hookedDrawAddrs.TryAdd(defDrawIdxInstAddr, 1))
                 {
                     _defDrawIndexedInstancedHook = _interop.HookFromAddress<DrawIndexedInstancedDelegate>(defDrawIdxInstAddr, DefDrawIndexedInstancedDetour);
                     _defDrawIndexedInstancedHook.Enable();
@@ -376,7 +392,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 }
 
                 var defDrawInstAddr = (nint)defVtbl[VtblDrawInstanced];
-                if (defDrawInstAddr != drawInstAddr)
+                if (_hookedDrawAddrs.TryAdd(defDrawInstAddr, 1))
                 {
                     _defDrawInstancedHook = _interop.HookFromAddress<DrawInstancedDelegate>(defDrawInstAddr, DefDrawInstancedDetour);
                     _defDrawInstancedHook.Enable();
@@ -388,6 +404,92 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
             finally
             {
                 tempDeferred->Release();
+            }
+        }
+    }
+
+    private void EnsureDrawHooksForContext(ID3D11DeviceContext* context)
+    {
+        if (_shuttingDown || context == null)
+            return;
+
+        var vtbl = *(void***)context;
+        var a12 = (nint)vtbl[VtblDrawIndexed];
+        var a13 = (nint)vtbl[VtblDraw];
+        var a20 = (nint)vtbl[VtblDrawIndexedInstanced];
+        var a21 = (nint)vtbl[VtblDrawInstanced];
+
+        if (_hookedDrawAddrs.ContainsKey(a12) &&
+            _hookedDrawAddrs.ContainsKey(a13) &&
+            _hookedDrawAddrs.ContainsKey(a20) &&
+            _hookedDrawAddrs.ContainsKey(a21))
+        {
+            return;
+        }
+
+        lock (_hookInstallLock)
+        {
+            if (_shuttingDown || _dynamicHooks.Count >= 24)
+                return;
+
+            if (a12 != 0 && _hookedDrawAddrs.TryAdd(a12, 1))
+            {
+                Hook<DrawIndexedDelegate>? h = null;
+                h = _interop.HookFromAddress<DrawIndexedDelegate>(a12, (ctx, ic, sil, bvl) =>
+                {
+                    Interlocked.Increment(ref _activeCallbacks);
+                    try { OnBeforeDraw(ctx); h!.Original(ctx, ic, sil, bvl); }
+                    finally { Interlocked.Decrement(ref _activeCallbacks); }
+                });
+                h.Enable();
+                _dynamicHookDisablers.Add(() => h.Disable());
+                _dynamicHooks.Add(h);
+                _log.Information($"[SMSM] Dynamically hooked swapped DX11 DrawIndexed variant at 0x{a12:X}");
+            }
+
+            if (a13 != 0 && _hookedDrawAddrs.TryAdd(a13, 1))
+            {
+                Hook<DrawDelegate>? h = null;
+                h = _interop.HookFromAddress<DrawDelegate>(a13, (ctx, vc, svl) =>
+                {
+                    Interlocked.Increment(ref _activeCallbacks);
+                    try { OnBeforeDraw(ctx); h!.Original(ctx, vc, svl); }
+                    finally { Interlocked.Decrement(ref _activeCallbacks); }
+                });
+                h.Enable();
+                _dynamicHookDisablers.Add(() => h.Disable());
+                _dynamicHooks.Add(h);
+                _log.Information($"[SMSM] Dynamically hooked swapped DX11 Draw variant at 0x{a13:X}");
+            }
+
+            if (a20 != 0 && _hookedDrawAddrs.TryAdd(a20, 1))
+            {
+                Hook<DrawIndexedInstancedDelegate>? h = null;
+                h = _interop.HookFromAddress<DrawIndexedInstancedDelegate>(a20, (ctx, icpi, ic, sil, bvl, sinst) =>
+                {
+                    Interlocked.Increment(ref _activeCallbacks);
+                    try { OnBeforeDraw(ctx); h!.Original(ctx, icpi, ic, sil, bvl, sinst); }
+                    finally { Interlocked.Decrement(ref _activeCallbacks); }
+                });
+                h.Enable();
+                _dynamicHookDisablers.Add(() => h.Disable());
+                _dynamicHooks.Add(h);
+                _log.Information($"[SMSM] Dynamically hooked swapped DX11 DrawIndexedInstanced variant at 0x{a20:X}");
+            }
+
+            if (a21 != 0 && _hookedDrawAddrs.TryAdd(a21, 1))
+            {
+                Hook<DrawInstancedDelegate>? h = null;
+                h = _interop.HookFromAddress<DrawInstancedDelegate>(a21, (ctx, vcpi, ic, svl, sinst) =>
+                {
+                    Interlocked.Increment(ref _activeCallbacks);
+                    try { OnBeforeDraw(ctx); h!.Original(ctx, vcpi, ic, svl, sinst); }
+                    finally { Interlocked.Decrement(ref _activeCallbacks); }
+                });
+                h.Enable();
+                _dynamicHookDisablers.Add(() => h.Disable());
+                _dynamicHooks.Add(h);
+                _log.Information($"[SMSM] Dynamically hooked swapped DX11 DrawInstanced variant at 0x{a21:X}");
             }
         }
     }
@@ -460,9 +562,15 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                     FlushIniParamsOnRenderThread(context);
 
                 if (slot.Spec.EffectGroup == "shadows")
+                {
+                    EnsureDrawHooksForContext(context);
                     _contextPending[ctxKey] = 1;
+                }
                 else if (slot.Spec.EffectGroup == "tone")
+                {
+                    EnsureDrawHooksForContext(context);
                     _contextPending[ctxKey] = 2;
+                }
 
                 if (_iniParamsSrv != null)
                 {
@@ -473,6 +581,25 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 slot.RecordHit();
                 original(context, slot.ReplacementShader, ppClassInstances, numClassInstances);
                 return;
+            }
+
+            // If another DX11 plugin/overlay (e.g. AcrylicXIV) saved & restored our replacement shader around its own pass,
+            // restore our pending Draw hook state and IniParams SRV so ToneMapping/GBuffer passes are not dropped.
+            if (!_shuttingDown &&
+                !_bypassAll &&
+                pPixelShader != null &&
+                _replacementMap.TryGetValue((nint)pPixelShader, out var restoredSlot))
+            {
+                if (restoredSlot.Spec.EffectGroup == "shadows")
+                    _contextPending[ctxKey] = 1;
+                else if (restoredSlot.Spec.EffectGroup == "tone")
+                    _contextPending[ctxKey] = 2;
+
+                if (_iniParamsSrv != null)
+                {
+                    var srv = _iniParamsSrv;
+                    context->PSSetShaderResources(IniParamsSlot, 1, &srv);
+                }
             }
 
             original(context, pPixelShader, ppClassInstances, numClassInstances);
@@ -674,6 +801,13 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         _shuttingDown = true;
         IsInitialized = false;
 
+        lock (_hookInstallLock)
+        {
+            foreach (var disable in _dynamicHookDisablers)
+            {
+                try { disable(); } catch { /* ignore */ }
+            }
+        }
         try { _defDrawInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _defDrawIndexedInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _defDrawHook?.Disable(); } catch { /* ignore during shutdown */ }
@@ -691,6 +825,16 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         while (Volatile.Read(ref _activeCallbacks) > 0 && Environment.TickCount64 < deadline)
             Thread.SpinWait(64);
 
+        lock (_hookInstallLock)
+        {
+            foreach (var dh in _dynamicHooks)
+            {
+                try { dh.Dispose(); } catch { /* ignore */ }
+            }
+            _dynamicHooks.Clear();
+            _dynamicHookDisablers.Clear();
+            _hookedDrawAddrs.Clear();
+        }
         try { _defDrawInstancedHook?.Dispose(); } catch { /* ignore */ }
         try { _defDrawIndexedInstancedHook?.Dispose(); } catch { /* ignore */ }
         try { _defDrawHook?.Dispose(); } catch { /* ignore */ }
@@ -717,6 +861,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Ssgi.Dispose();
 
         _pointerMap.Clear();
+        _replacementMap.Clear();
         _gbufferTriggerPointers.Clear();
         _contextPending.Clear();
 

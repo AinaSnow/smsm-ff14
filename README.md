@@ -4,7 +4,7 @@
 
 从 **r12** 起，SMSM 彻底摆脱了传统 `d3d11.dll` / 3DMigoto 代理注入：直接通过 Dalamud 插件与游戏原生渲染管线协作，**不污染游戏目录、不劫持 DirectComposition、完整兼容 Dalamud 外部窗口与热重载、完全不影响 UI 界面**，所有画质模块均在游戏内通过 `/smsm` 实时调节。
 
-- **当前版本**：**r12.2 (`v1.12.2.0`)**（[前往 Releases 下载](https://github.com/AinaSnow/smsm-ff14/releases)）
+- **当前版本**：**r12.3 (`v1.12.3.0`)**（[前往 Releases 下载](https://github.com/AinaSnow/smsm-ff14/releases)）
 - **运行要求**：Dalamud API Level 15（FF14 7.x DX11 客户端）
 - **性能开销**：全套 Compute 光影管线（SSGI + 3D 雾 + SSR + Bloom + 调色）在 1080p 下 GPU 总耗时约 **0.9–1.3 ms**（内置实时 GPU 耗时监控）
 
@@ -46,7 +46,7 @@
 4. 在聊天栏输入 **`/smsm`** 即可打开控制面板（在 GPose 中同样可见）。
 
 ### 方式二：手动安装 Release 压缩包
-1. 从 [GitHub Releases](https://github.com/AinaSnow/smsm-ff14/releases) 下载 `SMSM.Dalamud-1.12.2.0.zip` 并解压到任意目录。
+1. 从 [GitHub Releases](https://github.com/AinaSnow/smsm-ff14/releases) 下载 `SMSM.Dalamud-1.12.3.0.zip` 并解压到任意目录。
 2. 在 `/xlsettings` → **实验性** → **开发插件位置** 中添加解压目录（或使用本地插件加载）。
 
 > **从旧版 r11.1（3DMigoto）升级**：请先卸载/删除游戏 `game/` 目录下的旧版 `d3d11.dll`、`d3dx.ini`、`d3dcompiler_46.dll`、`ShaderFixes/` 等文件，即可恢复开启 Dalamud 外部窗口。
