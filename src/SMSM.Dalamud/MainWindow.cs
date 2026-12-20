@@ -14,6 +14,8 @@ public sealed class MainWindow : Window
     private static readonly string[] BladeLabels = ["完美圆形 (0)", "五边形复古 (5)", "六边形电影 (6)", "八边形定焦 (8)"];
     private static readonly int[] BladeValues = [0, 5, 6, 8];
     private static readonly string[] SsgiDebugLabels = ["正常混合（最终画面）", "仅显示间接反弹光 (GI)", "仅显示接触遮蔽 (AO)", "仅显示 SSR 水洼反射图"];
+    private static readonly string[] StudioAnchorLabels = ["绑定摄像机（经典机顶灯）", "绑定自身角色（拉远镜头不灭）", "绑定当前目标（无目标时绑自身）"];
+    private static readonly string[] StudioRimDirLabels = ["跟随摄像机视角", "锁定世界方向（转镜头不动）", "自动追踪太阳/月光 (ET)"];
 
     private string _newPresetName = string.Empty;
     private string _shareCodeInput = string.Empty;
@@ -22,7 +24,7 @@ public sealed class MainWindow : Window
     private string _lutFeedback = string.Empty;
 
     public MainWindow(Plugin plugin)
-        : base("SMSM Native Shader Studio (r12.5)##SMSMMainWindow")
+        : base("SMSM Native Shader Studio (r12.6)##SMSMMainWindow")
     {
         _plugin = plugin;
         SizeConstraints = new WindowSizeConstraints
@@ -332,6 +334,15 @@ public sealed class MainWindow : Window
             var onlyGpose = config.StudioOnlyInGPose;
             if (ImGui.Checkbox("补光灯仅在 GPose 中生效", ref onlyGpose)) { config.StudioOnlyInGPose = onlyGpose; changed = true; }
 
+            var anchorIdx = Math.Clamp(config.StudioAnchorMode, 0, StudioAnchorLabels.Length - 1);
+            if (ImGui.Combo("灯光绑定基准", ref anchorIdx, StudioAnchorLabels, StudioAnchorLabels.Length))
+            {
+                config.StudioAnchorMode = anchorIdx;
+                changed = true;
+            }
+            if (config.StudioAnchorMode != 0)
+                ImGui.TextDisabled($"当前绑定物体：{_plugin.StudioAnchorName}（下方“距离”将以该物体为中心半径）");
+
             var fillOn = config.StudioFillEnabled;
             if (ImGui.Checkbox("正面柔光反光板（仅照近景人物）", ref fillOn)) { config.StudioFillEnabled = fillOn; changed = true; }
             if (config.StudioFillEnabled)
@@ -341,7 +352,8 @@ public sealed class MainWindow : Window
                 var fc = config.StudioFillColor;
                 if (ImGui.ColorEdit3("正面补光色温", ref fc)) { config.StudioFillColor = fc; changed = true; }
                 var fd = config.StudioFillMaxDist;
-                if (ImGui.SliderFloat("正面补光距离 (m)", ref fd, 1.5f, 20f, "%.1f m")) { config.StudioFillMaxDist = fd; changed = true; }
+                var fdLabel = config.StudioAnchorMode == 0 ? "正面补光距离 (m)" : "绑定物体补光半径 (m)";
+                if (ImGui.SliderFloat(fdLabel, ref fd, 1.5f, 20f, "%.1f m")) { config.StudioFillMaxDist = fd; changed = true; }
             }
 
             ImGui.Spacing();
@@ -349,16 +361,24 @@ public sealed class MainWindow : Window
             if (ImGui.Checkbox("3D 电影轮廓光 (Rim Light)", ref rimOn)) { config.StudioRimEnabled = rimOn; changed = true; }
             if (config.StudioRimEnabled)
             {
+                var rimMode = Math.Clamp(config.StudioRimDirMode, 0, StudioRimDirLabels.Length - 1);
+                if (ImGui.Combo("轮廓光追踪模式", ref rimMode, StudioRimDirLabels, StudioRimDirLabels.Length))
+                {
+                    config.StudioRimDirMode = rimMode;
+                    changed = true;
+                }
                 var ri = config.StudioRimIntensity;
                 if (ImGui.SliderFloat("轮廓光强度", ref ri, 0f, 3.0f, "%.2f")) { config.StudioRimIntensity = ri; changed = true; }
                 var rp = config.StudioRimPower;
                 if (ImGui.SliderFloat("边缘锐度", ref rp, 1.2f, 6.0f, "%.2f")) { config.StudioRimPower = rp; changed = true; }
                 var ra = config.StudioRimAzimuthDeg;
-                if (ImGui.SliderFloat("轮廓光方向角 (°)", ref ra, -180f, 180f, "%.0f°")) { config.StudioRimAzimuthDeg = ra; changed = true; }
+                var raLabel = config.StudioRimDirMode == 2 ? "太阳/月光方向偏移 (°)" : "轮廓光方向角 (°)";
+                if (ImGui.SliderFloat(raLabel, ref ra, -180f, 180f, "%.0f°")) { config.StudioRimAzimuthDeg = ra; changed = true; }
                 var rc = config.StudioRimColor;
                 if (ImGui.ColorEdit3("轮廓光颜色", ref rc)) { config.StudioRimColor = rc; changed = true; }
                 var rd = config.StudioRimMaxDist;
-                if (ImGui.SliderFloat("轮廓光距离 (m)", ref rd, 1.5f, 20f, "%.1f m")) { config.StudioRimMaxDist = rd; changed = true; }
+                var rdLabel = config.StudioAnchorMode == 0 ? "轮廓光距离 (m)" : "绑定物体轮廓半径 (m)";
+                if (ImGui.SliderFloat(rdLabel, ref rd, 1.5f, 20f, "%.1f m")) { config.StudioRimMaxDist = rd; changed = true; }
             }
         }
 

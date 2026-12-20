@@ -62,6 +62,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float FogEnable, FogDensity, FogStartDist, FogMaxOpacity;
         public Vector3 FogColor;
         public float FogHeightFalloff;
+        public Vector3 AnchorWorldPos;
+        public float UseWorldAnchor;
+        public Vector3 WorldRimDir;
+        public float UseWorldRimDir;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -816,6 +820,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
             FogMaxOpacity = Math.Clamp(cfg.FogMaxOpacity, 0f, 0.85f),
             FogColor = cfg.FogColor,
             FogHeightFalloff = Math.Clamp(cfg.FogHeightFalloff, 0f, 1f),
+            AnchorWorldPos = cfg.AnchorWorldPos,
+            UseWorldAnchor = cfg.UseWorldAnchor ? 1f : 0f,
+            WorldRimDir = cfg.WorldRimDir,
+            UseWorldRimDir = cfg.UseWorldRimDir ? 1f : 0f,
         };
         WriteCb(context, _studioParamsCb, cb);
     }

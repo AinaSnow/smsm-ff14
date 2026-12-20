@@ -44,11 +44,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public float LiveRainWetness { get; private set; }
     public float? TrackedTargetDistance { get; private set; }
     public string TrackedTargetName { get; private set; } = "无";
+    public Vector3? StudioAnchorWorldPos { get; private set; }
+    public string StudioAnchorName { get; private set; } = "摄像机";
+    public Vector3 StudioWorldRimDir { get; private set; } = new(0.7f, 0.45f, 0.55f);
 
     private SceneMode _lastAppliedSceneMode = (SceneMode)(-1);
     private bool _lastHoldCompare;
     private float _lastSyncedWetness = -1f;
     private float _lastSyncedTargetDist = -1f;
+    private Vector3 _lastSyncedAnchorPos = new(float.NaN);
+    private Vector3 _lastSyncedRimDir = new(float.NaN);
     private string _lastAppliedEnvBucket = string.Empty;
     private long _focusIndicatorUntilTick;
     private readonly Dictionary<byte, (string Name, bool Wet)> _weatherCache = new();
@@ -149,12 +154,22 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         UpdateEnvironmentState((float)framework.UpdateDelta.TotalSeconds);
         UpdateTrackedTargetDistance();
+        UpdateStudioLightTracking();
         TryApplyEnvAutoPreset();
+
+        var anchorMoved = Config.StudioAnchorMode != 0 &&
+                          StudioAnchorWorldPos.HasValue &&
+                          (float.IsNaN(_lastSyncedAnchorPos.X) || Vector3.DistanceSquared(StudioAnchorWorldPos.Value, _lastSyncedAnchorPos) > 0.0025f);
+        var rimDirMoved = Config.StudioRimEnabled &&
+                          Config.StudioRimDirMode != 0 &&
+                          (float.IsNaN(_lastSyncedRimDir.X) || Vector3.DistanceSquared(StudioWorldRimDir, _lastSyncedRimDir) > 0.0004f);
 
         var needSync = sceneMode != _lastAppliedSceneMode ||
                        HoldToCompareVanilla != _lastHoldCompare ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
-                       (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f);
+                       (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f) ||
+                       anchorMoved ||
+                       rimDirMoved;
 
         if (needSync)
         {
@@ -162,6 +177,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             _lastHoldCompare = HoldToCompareVanilla;
             _lastSyncedWetness = LiveRainWetness;
             _lastSyncedTargetDist = TrackedTargetDistance ?? -1f;
+            _lastSyncedAnchorPos = StudioAnchorWorldPos ?? new Vector3(float.NaN);
+            _lastSyncedRimDir = StudioWorldRimDir;
             SyncParametersToGpu();
         }
     }
@@ -256,6 +273,56 @@ public sealed unsafe class Plugin : IDalamudPlugin
         TrackedTargetName = target.Name.TextValue;
     }
 
+    private void UpdateStudioLightTracking()
+    {
+        // 1. Object Anchor (Self or Target, fallback to Self)
+        if (Config.StudioAnchorMode == 0)
+        {
+            StudioAnchorWorldPos = null;
+            StudioAnchorName = "摄像机";
+        }
+        else
+        {
+            var anchorObj = Config.StudioAnchorMode == 2
+                ? (_targetManager.Target ?? _objectTable.LocalPlayer)
+                : _objectTable.LocalPlayer;
+
+            if (anchorObj != null)
+            {
+                // Offset Y +1.0m to center around character torso/shoulders.
+                StudioAnchorWorldPos = anchorObj.Position + new Vector3(0f, 1.0f, 0f);
+                StudioAnchorName = string.IsNullOrWhiteSpace(anchorObj.Name.TextValue) ? "角色" : anchorObj.Name.TextValue;
+            }
+            else
+            {
+                StudioAnchorWorldPos = null;
+                StudioAnchorName = "未找到目标（回退摄像机）";
+            }
+        }
+
+        // 2. World-Space Rim Light Direction (Mode 1 = World-Locked Azimuth, Mode 2 = Auto-Track Eorzea Sun/Moon)
+        if (Config.StudioRimDirMode == 1)
+        {
+            var rad = Config.StudioRimAzimuthDeg * (MathF.PI / 180f);
+            StudioWorldRimDir = Vector3.Normalize(new Vector3(MathF.Cos(rad), 0.35f, MathF.Sin(rad)));
+        }
+        else if (Config.StudioRimDirMode == 2)
+        {
+            // Eorzea sun rises East (+X) at 06:00, peaks overhead at 12:00, sets West (-X) at 18:00; moon follows night arc.
+            var isDay = CurrentEorzeaHour >= 6f && CurrentEorzeaHour < 18f;
+            var arc = isDay
+                ? (CurrentEorzeaHour - 6f) / 12f
+                : ((CurrentEorzeaHour >= 18f ? CurrentEorzeaHour - 18f : CurrentEorzeaHour + 6f) / 12f);
+            var sunAngle = arc * MathF.PI; // 0 = East horizon, PI/2 = zenith, PI = West horizon
+            var offsetRad = Config.StudioRimAzimuthDeg * (MathF.PI / 180f);
+            var horiz = MathF.Cos(sunAngle);
+            var elev = MathF.Max(0.22f, MathF.Sin(sunAngle) * 0.78f);
+            var x = horiz * MathF.Cos(offsetRad) - 0.35f * MathF.Sin(offsetRad);
+            var z = horiz * MathF.Sin(offsetRad) + 0.35f * MathF.Cos(offsetRad);
+            StudioWorldRimDir = Vector3.Normalize(new Vector3(x, elev, z));
+        }
+    }
+
     private void TryApplyEnvAutoPreset()
     {
         if (!Config.EnableEnvAutoPresets || Config.SavedPresets.Count == 0)
@@ -337,6 +404,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             out var bloomCompute,
             out var ssrCompute,
             out var filmGrading);
+
+        studioCompute.UseWorldAnchor = Config.StudioAnchorMode != 0 && StudioAnchorWorldPos.HasValue;
+        studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;
+        studioCompute.UseWorldRimDir = Config.StudioRimDirMode != 0;
+        studioCompute.WorldRimDir = StudioWorldRimDir;
 
         if (HoldToCompareVanilla)
         {

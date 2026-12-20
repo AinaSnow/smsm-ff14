@@ -25,6 +25,10 @@ cbuffer StudioAtmoParams : register(b1)
     float  FogMaxOpacity;     // Max fog opacity (0..0.85)
     float3 FogColor;          // Linear RGB fog color
     float  FogHeightFalloff;  // Vertical fade (0..1)
+    float3 AnchorWorldPos;    // Bound character/target 3D world position (torso center)
+    float  UseWorldAnchor;    // >0.5 = measure light distance from AnchorWorldPos instead of camera
+    float3 WorldRimDir;       // World-space normalized rim light direction (sun/moon or locked world azimuth)
+    float  UseWorldRimDir;    // >0.5 = transform WorldRimDir into view space
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
@@ -47,6 +51,12 @@ float3 ReconstructViewNormal(float2 uv)
     float3 n = NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5;
     float3 vn = float3(dot(camera[0].xyz, n), dot(camera[1].xyz, n), dot(camera[2].xyz, n));
     return vn * rsqrt(max(dot(vn, vn), 1e-8));
+}
+
+float3 ViewToWorldPos(float3 vp)
+{
+    float4 v4 = float4(vp, 1.0);
+    return float3(dot(camera[3], v4), dot(camera[4], v4), dot(camera[5], v4));
 }
 
 [numthreads(8, 8, 1)]
@@ -88,10 +98,18 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Surface reflectance proxy so pitch-black eyelashes/ribbons stay crisp black.
     float3 reflectance = saturate(baseSqrt * 1.15);
 
-    // 1. Soft Front Studio Fill Light (softbox reflector in front of camera, foreground-only).
+    // Light falloff distance: either from camera (classic camera-mounted rig) or from bound 3D character/target.
+    float lightDist = dist;
+    if (UseWorldAnchor > 0.5)
+    {
+        float3 worldPos = ViewToWorldPos(viewPos);
+        lightDist = length(worldPos - AnchorWorldPos);
+    }
+
+    // 1. Soft Front Studio Fill Light (softbox reflector in front of camera or around bound object).
     if (FillEnable > 0.5 && FillIntensity > 0.001)
     {
-        float distMask = saturate(1.0 - smoothstep(FillMaxDist * 0.55, max(FillMaxDist, 1.0), dist));
+        float distMask = saturate(1.0 - smoothstep(FillMaxDist * 0.55, max(FillMaxDist, 1.0), lightDist));
         float3 fillDir = normalize(float3(0.0, 0.18, 1.0)); // Slightly above camera eye-line
         float ndotl = saturate(dot(viewNormal, fillDir) * 0.65 + 0.35);
         // Protect already-bright highlights from clipping.
@@ -100,14 +118,24 @@ void main(uint3 tid : SV_DispatchThreadID)
         lin += FillColor * (FillIntensity * 0.38 * ndotl * distMask * hlGuard) * reflectance;
     }
 
-    // 2. 3D Cinema Rim Light (back-side Fresnel edge light with azimuth control, foreground-only).
+    // 2. 3D Cinema Rim Light (back-side Fresnel edge light: camera-relative, world-locked, or auto-tracking sun/moon).
     if (RimEnable > 0.5 && RimIntensity > 0.001)
     {
-        float distMask = saturate(1.0 - smoothstep(RimMaxDist * 0.55, max(RimMaxDist, 1.0), dist));
+        float distMask = saturate(1.0 - smoothstep(RimMaxDist * 0.55, max(RimMaxDist, 1.0), lightDist));
         float fresnel = pow(saturate(1.0 - abs(dot(viewNormal, viewDir))), max(RimPower, 1.0));
-        float s, c;
-        sincos(RimAzimuthRad, s, c);
-        float3 rimLightDir = normalize(float3(c, 0.35, s * 0.4));
+        float3 rimLightDir;
+        if (UseWorldRimDir > 0.5)
+        {
+            float3 wd = WorldRimDir;
+            float3 vd = float3(dot(camera[0].xyz, wd), dot(camera[1].xyz, wd), dot(camera[2].xyz, wd));
+            rimLightDir = vd * rsqrt(max(dot(vd, vd), 1e-8));
+        }
+        else
+        {
+            float s, c;
+            sincos(RimAzimuthRad, s, c);
+            rimLightDir = normalize(float3(c, 0.35, s * 0.4));
+        }
         float sideMask = saturate(dot(viewNormal, rimLightDir) * 0.65 + 0.45);
         lin += RimColor * (RimIntensity * 0.65 * fresnel * sideMask * distMask) * lerp(reflectance, 1.0, 0.35);
     }

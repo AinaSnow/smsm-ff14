@@ -85,6 +85,8 @@ public sealed class Configuration : IPluginConfiguration
 
     // Feature 1: 3D Virtual Studio Lighting (Soft Fill + Rim Light)
     public bool StudioOnlyInGPose { get; set; } = false;
+    public int StudioAnchorMode { get; set; } = 0; // 0=Camera, 1=Self, 2=Target (fallback Self)
+    public int StudioRimDirMode { get; set; } = 0; // 0=Camera-Relative, 1=World-Locked, 2=Auto-Track Sun/Moon (ET)
     public bool StudioFillEnabled { get; set; } = false;
     public float StudioFillIntensity { get; set; } = 0.55f;
     public Vector3 StudioFillColor { get; set; } = new(1.0f, 0.94f, 0.86f);

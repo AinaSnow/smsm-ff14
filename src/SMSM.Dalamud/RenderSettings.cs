@@ -65,6 +65,11 @@ public struct StudioAtmoSettings
     public Vector3 FogColor;
     public float FogHeightFalloff;
 
+    public bool UseWorldAnchor;
+    public Vector3 AnchorWorldPos;
+    public bool UseWorldRimDir;
+    public Vector3 WorldRimDir;
+
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
