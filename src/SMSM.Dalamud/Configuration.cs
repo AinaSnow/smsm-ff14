@@ -332,15 +332,13 @@ public sealed class Configuration : IPluginConfiguration
                 return false;
             }
 
-            // Copy all visual settings while preserving user's own SavedPresets dictionary.
-            var existingPresets = SavedPresets;
+            // Copy only visual/rendering parameters; preserve user's global automation, tracking, UI, and preset-binding preferences.
             foreach (var prop in typeof(Configuration).GetProperties())
             {
-                if (!prop.CanRead || !prop.CanWrite || prop.Name == nameof(SavedPresets))
+                if (!prop.CanRead || !prop.CanWrite || PreservedPreferenceProps.Contains(prop.Name))
                     continue;
                 prop.SetValue(this, prop.GetValue(imported));
             }
-            SavedPresets = existingPresets;
             message = "导入成功";
             return true;
         }
@@ -350,6 +348,35 @@ public sealed class Configuration : IPluginConfiguration
             return false;
         }
     }
+
+    private static readonly HashSet<string> PreservedPreferenceProps = new(StringComparer.Ordinal)
+    {
+        nameof(Version),
+        nameof(Enabled),
+        nameof(SavedPresets),
+        nameof(EnableAutoProfiles),
+        nameof(AutoBypassInDuty),
+        nameof(AutoDisableShadowsInDuty),
+        nameof(AutoDisableSsgiInDuty),
+        nameof(AutoBoostInGPose),
+        nameof(EnableEnvAutoPresets),
+        nameof(PresetForDay),
+        nameof(PresetForDusk),
+        nameof(PresetForNight),
+        nameof(PresetForRain),
+        nameof(ShowCompareLabel),
+        nameof(DiagnosticBokehPurple),
+        nameof(DiagnosticStripDirectSun),
+        nameof(SsgiDebugMode),
+        nameof(SplitCompareEnabled),
+        nameof(SplitCompareX),
+        nameof(ComputeDofOnlyInGPose),
+        nameof(ComputeDofTrackTarget),
+        nameof(StudioOnlyInGPose),
+        nameof(StudioAnchorMode),
+        nameof(StudioRimDirMode),
+        nameof(LutFilePath),
+    };
 
     private static readonly JsonSerializerOptions ShareJsonOptions = new()
     {

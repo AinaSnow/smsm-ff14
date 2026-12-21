@@ -357,20 +357,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         _lastAppliedEnvBucket = bucket;
         if (Config.SavedPresets.TryGetValue(targetPreset, out var code))
         {
-            // Keep EnableEnvAutoPresets & bindings intact when switching presets.
-            var keepEnv = Config.EnableEnvAutoPresets;
-            var pDay = Config.PresetForDay;
-            var pDusk = Config.PresetForDusk;
-            var pNight = Config.PresetForNight;
-            var pRain = Config.PresetForRain;
-
             if (Config.TryImportShareCode(code, out _))
             {
-                Config.EnableEnvAutoPresets = keepEnv;
-                Config.PresetForDay = pDay;
-                Config.PresetForDusk = pDusk;
-                Config.PresetForNight = pNight;
-                Config.PresetForRain = pRain;
                 SyncParametersToGpu();
             }
         }
