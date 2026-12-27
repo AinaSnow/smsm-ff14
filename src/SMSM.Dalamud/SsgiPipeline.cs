@@ -1,19 +1,19 @@
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Dalamud.Plugin.Services;
 using TerraFX.Interop.DirectX;
-using TerraFX.Interop.Windows;
 
 namespace SMSM.Dalamud;
 
 /// <summary>
-/// Unified DX11 Compute Shader & Post-FX pipeline for SMSM r12:
-/// - Pass A: 3D Virtual Studio Lighting (Soft Fill + Rim Light) & 3D Depth/Height Atmosphere Fog (t124)
+/// Unified DX11 Compute Shader & Post-FX pipeline for SMSM:
+/// - Pass A: 3D Virtual Studio Lighting (Soft Fill + Rim + 3-Light Rig + Contact Shadows) & 3D Depth/Height Fog (t124)
 /// - Pass B: Full-Res Physical Cinema DoF (64-tap + 5x5 CoC Tent Filter + Click-to-Focus) (t122)
-/// - Pass C: Half-Res 3D View-Space SSGI + Contact SSAO + 5x5 Bilateral Blur (t121)
-/// - Pass D: Quarter-Res Physical Cinema Bloom + Anamorphic Horizontal Flare (t123)
-/// - Film Grading Constant Buffer (b12) + Non-Stalling 3-Frame Ring DX11 GPU Timestamp Profiler
+/// - Pass C: Half-Res 3D View-Space SSGI + Contact SSAO + Temporal Reprojection Bilateral Blur (t121)
+/// - Pass D0: Half-Res Compute SSR & Rain Wet Ground Reflections (t126)
+/// - Pass D: Quarter-Res Physical Cinema Bloom + Anamorphic Flare + 35mm Halation + 3D God Rays (t123)
+/// - Film Grading Constant Buffer (b12) + 3D LUT (t127)
+/// Delegates G-Buffer capture, GPU targets/LUT, and DX11 Timestamp profiling to GBufferCapture, GpuTargetSet, and GpuProfiler.
 /// </summary>
 public sealed unsafe class SsgiPipeline : IDisposable
 {
@@ -24,7 +24,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private const uint SsrSrvSlot = 126;
     private const uint LutSrvSlot = 127;
     private const uint FilmCbSlot = 12;
-    private const int QueryRingSize = 3;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SsgiParamsCb
@@ -107,19 +106,11 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float SplitCompareX, LetterboxHeight, Pad1, Pad2;
     }
 
-    private struct GpuTimerFrame
-    {
-        public ID3D11Query* Disjoint;
-        public ID3D11Query* TsStart;
-        public ID3D11Query* TsAfterStudio;
-        public ID3D11Query* TsAfterDof;
-        public ID3D11Query* TsAfterSsgi;
-        public ID3D11Query* TsAfterBloom;
-        public bool Issued;
-    }
-
     private readonly IPluginLog _log;
-    private ID3D11Device* _device;
+    private readonly GBufferCapture _gbuffer = new();
+    private readonly GpuTargetSet _targets = new();
+    private readonly GpuProfiler _profiler = new();
+    private readonly TemporalHistoryTracker _historyTracker = new();
 
     private ID3D11ComputeShader* _computeCs;
     private ID3D11ComputeShader* _blurCs;
@@ -129,7 +120,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11ComputeShader* _bloomCs;
     private ID3D11ComputeShader* _ssrCs;
 
-    private ID3D11SamplerState* _linearClampSampler;
     private ID3D11Buffer* _ssgiParamsCb;
     private ID3D11Buffer* _blurParamsCb;
     private ID3D11Buffer* _dofParamsCb;
@@ -139,65 +129,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _ssrParamsCb;
     private ID3D11Buffer* _filmCb;
 
-    // 1x1 neutral fallback texture (0, 0, 0, 0).
-    private ID3D11Texture2D* _fallbackTex;
-    private ID3D11ShaderResourceView* _fallbackSrv;
-
-    // Half-res ping-pong + temporal history targets for SSGI.
-    private uint _halfWidth, _halfHeight;
-    private ID3D11Texture2D* _rawTex, _blurTex, _historyTex;
-    private ID3D11UnorderedAccessView* _rawUav, _blurUav;
-    private ID3D11ShaderResourceView* _rawSrv, _blurSrv, _historySrv;
-    private readonly TemporalHistoryTracker _historyTracker = new();
-
-    // Full-res ping-pong targets for Compute Cinema DoF + Tent.
-    private uint _dofWidth, _dofHeight;
-    private ID3D11Texture2D* _dofTex, _dofSmoothTex;
-    private ID3D11UnorderedAccessView* _dofUav, _dofSmoothUav;
-    private ID3D11ShaderResourceView* _dofSrv, _dofSmoothSrv;
-
-    // Full-res target for 3D Studio Light & Depth Fog.
-    private uint _studioWidth, _studioHeight;
-    private ID3D11Texture2D* _studioTex;
-    private ID3D11UnorderedAccessView* _studioUav;
-    private ID3D11ShaderResourceView* _studioSrv;
-
-    // Quarter-res target for Physical Cinema Bloom + Anamorphic Flare.
-    private uint _bloomWidth, _bloomHeight;
-    private ID3D11Texture2D* _bloomTex;
-    private ID3D11UnorderedAccessView* _bloomUav;
-    private ID3D11ShaderResourceView* _bloomSrv;
-
-    // Half-res target for Compute SSR & Rain Wet Ground.
-    private uint _ssrWidth, _ssrHeight;
-    private ID3D11Texture2D* _ssrTex;
-    private ID3D11UnorderedAccessView* _ssrUav;
-    private ID3D11ShaderResourceView* _ssrSrv;
-
-    // 3D .cube LUT Texture3D + SRV (t127).
-    private readonly object _lutLock = new();
-    private ID3D11Texture3D* _lutTex;
-    private ID3D11ShaderResourceView* _lutSrv;
-    public string LoadedLutName { get; private set; } = "未加载";
-    public bool HasLoadedLut => _lutSrv != null;
-
-    // Live per-frame G-Buffer & snapshotted camera buffer captured once per frame.
-    private ID3D11ShaderResourceView* _capturedDepthSrv;
-    private ID3D11ShaderResourceView* _capturedNormalSrv;
-    private ID3D11Buffer* _cameraSnapshotCb;
-    private ID3D11Buffer* _prevCameraSnapshotCb;
-    private uint _cameraSnapshotSize;
-    private volatile bool _capturedThisFrame;
-    private volatile bool _capturedPriorityThisFrame;
-    private int _gbufferMissedFrames;
-    private uint _captureSeq;
     private bool _hasFrameworkCameraPose;
     private CameraPoseSample _lastFrameworkCameraPose;
-
-    // Non-stalling 3-frame ring GPU timestamp queries.
-    private readonly GpuTimerFrame[] _timerRing = new GpuTimerFrame[QueryRingSize];
-    private int _timerIndex;
-    private GpuTimingSnapshot _lastTiming;
 
     private readonly object _gpuLock = new();
     private readonly object _settingsLock = new();
@@ -213,26 +146,30 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private long _dofDispatchCount;
     private long _ssrDispatchCount;
 
+    private ID3D11ShaderResourceView* _historySrv => _targets.SsgiHistorySrv;
+
     public bool IsReady { get; private set; }
     public bool IsDofReady => _dofCs != null && _dofParamsCb != null;
     public bool IsStudioReady => _studioCs != null && _studioParamsCb != null;
     public bool IsBloomReady => _bloomCs != null && _bloomParamsCb != null;
     public bool IsSsrReady => _ssrCs != null && _ssrParamsCb != null;
-    public bool HasCapturedGBuffer => _capturedDepthSrv != null && _capturedNormalSrv != null && _cameraSnapshotCb != null;
-    public bool CapturedThisFrame => _capturedThisFrame;
-    public bool CapturedPriorityThisFrame => _capturedPriorityThisFrame;
-    public uint HalfWidth => _halfWidth;
-    public uint HalfHeight => _halfHeight;
+    public bool HasCapturedGBuffer => _gbuffer.HasCaptured;
+    public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
+    public bool CapturedPriorityThisFrame => _gbuffer.CapturedPriorityThisFrame;
+    public uint HalfWidth => _targets.HalfWidth;
+    public uint HalfHeight => _targets.HalfHeight;
     public long DispatchCount => Volatile.Read(ref _dispatchCount);
     public long DofDispatchCount => Volatile.Read(ref _dofDispatchCount);
     public long SsrDispatchCount => Volatile.Read(ref _ssrDispatchCount);
-    public string CaptureInfo { get; private set; } = "尚未捕获";
-    public GpuTimingSnapshot LastTiming => _lastTiming;
-    public uint CaptureSequence => _captureSeq;
+    public string CaptureInfo => _gbuffer.CaptureInfo;
+    public GpuTimingSnapshot LastTiming => _profiler.LastTiming;
+    public uint CaptureSequence => _gbuffer.CaptureSequence;
     public long HistoryResetCount => _historyTracker.ResetCount;
     public long CameraCutCount => _historyTracker.CameraCutCount;
     public long StaleCaptureRejectCount => _historyTracker.StaleCaptureRejectCount;
     public long CbWriteFailureCount => _historyTracker.CbWriteFailureCount;
+    public string LoadedLutName => _targets.LoadedLutName;
+    public bool HasLoadedLut => _targets.HasLoadedLut;
 
     public SsgiPipeline(IPluginLog log)
     {
@@ -241,8 +178,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     public bool Initialize(ID3D11Device* device, string shaderDirectory)
     {
-        _device = device;
-
         var computePath = Path.Combine(shaderDirectory, "ssgi_compute.bin");
         var blurPath = Path.Combine(shaderDirectory, "ssgi_blur.bin");
         if (!File.Exists(computePath) || !File.Exists(blurPath))
@@ -251,118 +186,35 @@ public sealed unsafe class SsgiPipeline : IDisposable
             return false;
         }
 
-        _computeCs = CreateComputeShader(computePath);
-        _blurCs = CreateComputeShader(blurPath);
+        _computeCs = GpuTargetSet.CreateComputeShader(device, computePath, _log);
+        _blurCs = GpuTargetSet.CreateComputeShader(device, blurPath, _log);
         if (_computeCs == null || _blurCs == null)
             return false;
 
-        _dofCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "dof_cinema_compute.bin"));
-        _dofTentCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "dof_cinema_tent.bin"));
-        _studioCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "studio_fx_compute.bin"));
-        _bloomCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "bloom_compute.bin"));
-        _ssrCs = TryLoadComputeShader(Path.Combine(shaderDirectory, "ssr_compute.bin"));
+        _dofCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "dof_cinema_compute.bin"), _log);
+        _dofTentCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "dof_cinema_tent.bin"), _log);
+        _studioCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "studio_fx_compute.bin"), _log);
+        _bloomCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "bloom_compute.bin"), _log);
+        _ssrCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "ssr_compute.bin"), _log);
 
-        if (!CreateStaticResources())
+        if (!_targets.Initialize(device) || !CreateConstantBuffers(device))
             return false;
 
-        CreateGpuTimerQueries();
+        _gbuffer.Initialize(device);
+        _profiler.Initialize(device);
 
         IsReady = true;
         _log.Information($"[SMSM] Unified Compute Pipeline ready (SSGI=true, DoF={IsDofReady}, StudioFX={IsStudioReady}, Bloom={IsBloomReady}, SSR={IsSsrReady}).");
         return true;
     }
 
-    public bool LoadCubeLutFromFile(string path, out string statusMessage)
-    {
-        if (!IsReady || _device == null)
-        {
-            statusMessage = "DX11 设备尚未就绪";
-            return false;
-        }
+    public bool LoadCubeLutFromFile(string path, out string statusMessage) =>
+        _targets.LoadCubeLutFromFile(IsReady, path, out statusMessage);
 
-        if (!CubeLutLoader.TryLoad(path, out var parsed, out var err))
-        {
-            statusMessage = err;
-            return false;
-        }
+    public bool LoadBuiltInLut(int index, out string statusMessage) =>
+        _targets.LoadBuiltInLut(index, out statusMessage);
 
-        return UploadParsedLut(parsed, out statusMessage);
-    }
-
-    public bool LoadBuiltInLut(int index, out string statusMessage)
-    {
-        if (_device == null)
-        {
-            statusMessage = "DX11 设备尚未就绪";
-            return false;
-        }
-        var parsed = CubeLutLoader.CreateBuiltInLut(index);
-        return UploadParsedLut(parsed, out statusMessage);
-    }
-
-    private bool UploadParsedLut(ParsedCubeLut parsed, out string statusMessage)
-    {
-
-        var desc = new D3D11_TEXTURE3D_DESC
-        {
-            Width = (uint)parsed.Size,
-            Height = (uint)parsed.Size,
-            Depth = (uint)parsed.Size,
-            MipLevels = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT,
-            Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE,
-            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
-        };
-
-        fixed (float* pData = parsed.RgbaData)
-        {
-            var init = new D3D11_SUBRESOURCE_DATA
-            {
-                pSysMem = pData,
-                SysMemPitch = (uint)(parsed.Size * 16),
-                SysMemSlicePitch = (uint)(parsed.Size * parsed.Size * 16),
-            };
-
-            ID3D11Texture3D* newTex = null;
-            var hr = _device->CreateTexture3D(&desc, &init, &newTex);
-            if (hr.FAILED || newTex == null)
-            {
-                statusMessage = $"创建 3D LUT 纹理失败: 0x{hr.Value:X8}";
-                return false;
-            }
-
-            ID3D11ShaderResourceView* newSrv = null;
-            hr = _device->CreateShaderResourceView((ID3D11Resource*)newTex, null, &newSrv);
-            if (hr.FAILED || newSrv == null)
-            {
-                newTex->Release();
-                statusMessage = $"创建 3D LUT SRV 失败: 0x{hr.Value:X8}";
-                return false;
-            }
-
-            lock (_lutLock)
-            {
-                if (_lutSrv != null) _lutSrv->Release();
-                if (_lutTex != null) _lutTex->Release();
-                _lutTex = newTex;
-                _lutSrv = newSrv;
-                LoadedLutName = $"{parsed.Title} ({parsed.Size}³)";
-            }
-        }
-
-        statusMessage = $"已加载 LUT：{LoadedLutName}";
-        return true;
-    }
-
-    public void ClearCubeLut()
-    {
-        lock (_lutLock)
-        {
-            if (_lutSrv != null) { _lutSrv->Release(); _lutSrv = null; }
-            if (_lutTex != null) { _lutTex->Release(); _lutTex = null; }
-            LoadedLutName = "未加载";
-        }
-    }
+    public void ClearCubeLut() => _targets.ClearCubeLut();
 
     public void InvalidateTemporalHistory()
     {
@@ -432,64 +284,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         {
             if (!IsReady)
                 return;
-            if (isPriorityLighting && _capturedPriorityThisFrame)
-                return;
-            if (!isPriorityLighting && _capturedThisFrame)
-                return;
-
-            ID3D11Buffer* camCb = null;
-            context->PSGetConstantBuffers(1, 1, &camCb);
-            if (camCb == null)
-                return;
-
-            ID3D11ShaderResourceView* depth = null;
-            ID3D11ShaderResourceView* normal = null;
-
-            try
-            {
-                D3D11_BUFFER_DESC cbDesc;
-                camCb->GetDesc(&cbDesc);
-                if (cbDesc.ByteWidth < 944 || cbDesc.ByteWidth > 4096)
-                    return;
-
-                context->PSGetShaderResources(0, 1, &depth);
-                context->PSGetShaderResources(3, 1, &normal);
-                if (depth == null || normal == null)
-                    return;
-
-                if (!TryGetSrvInfo(depth, out var dw, out var dh, out var dFmt) ||
-                    !TryGetSrvInfo(normal, out var nw, out var nh, out var nFmt) ||
-                    dw < 640 || dh < 360 || dw != nw || dh != nh)
-                {
-                    return;
-                }
-
-                if (!IsDepthFormat(dFmt) || IsDepthFormat(nFmt))
-                    return;
-
-                if (!EnsureCameraSnapshotBuffer(cbDesc.ByteWidth))
-                    return;
-
-                context->CopyResource((ID3D11Resource*)_cameraSnapshotCb, (ID3D11Resource*)camCb);
-
-                ReleaseCapturedGBuffer();
-                depth->AddRef();
-                normal->AddRef();
-                _capturedDepthSrv = depth;
-                _capturedNormalSrv = normal;
-                _capturedThisFrame = true;
-                _captureSeq = unchecked(_captureSeq + 1u);
-                if (_captureSeq == 0) _captureSeq = 1u;
-                if (isPriorityLighting)
-                    _capturedPriorityThisFrame = true;
-                CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(isPriorityLighting ? "[DL]" : "[Auto]")}";
-            }
-            finally
-            {
-                if (depth != null) depth->Release();
-                if (normal != null) normal->Release();
-                camCb->Release();
-            }
+            _gbuffer.TryCapture(context, isPriorityLighting, _historyTracker);
         }
     }
 
@@ -503,14 +298,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     private void ExecuteAndBindLocked(ID3D11DeviceContext* context, bool isImmediateContext)
     {
-        var freshGBuffer = _capturedThisFrame;
-        var captureSeq = _captureSeq;
-        _capturedThisFrame = false;
-        _capturedPriorityThisFrame = false;
-        if (freshGBuffer)
-            _gbufferMissedFrames = 0;
-        else if (_gbufferMissedFrames < 10)
-            _gbufferMissedFrames++;
+        _gbuffer.BeginToneFrame(out var freshGBuffer, out var captureSeq, out var canUse3D);
 
         if (!IsReady)
         {
@@ -549,7 +337,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         try
         {
-            if (!TryGetSrvDimensions(hdrSrv, out var fullW, out var fullH) || fullW < 16 || fullH < 16)
+            if (!GpuTargetSet.TryGetSrvDimensions(hdrSrv, out var fullW, out var fullH) || fullW < 16 || fullH < 16)
             {
                 _historyTracker.InvalidateAll();
                 BindFallback(context);
@@ -557,40 +345,30 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 return;
             }
 
-            var canUse3D = (freshGBuffer || _gbufferMissedFrames <= 2) && HasCapturedGBuffer;
             var runStudio = canUse3D && studioCfg.AnyActive && IsStudioReady;
             var runDof = canUse3D && dofCfg.Enabled && IsDofReady;
             var runSsgi = canUse3D && ssgiCfg.Enabled;
             var runSsr = canUse3D && ssrCfg.AnyActive && IsSsrReady;
             var runBloom = bloomCfg.AnyActive && IsBloomReady;
 
-            // GPU timestamp queries are only valid on the immediate context (never call GetData on deferred contexts).
-            if (isImmediateContext)
-                TryReadOldestGpuTimer(context);
-            ref var q = ref _timerRing[_timerIndex];
-            var timerActive = isImmediateContext && q.Disjoint != null;
-            if (timerActive)
-            {
-                context->Begin((ID3D11Asynchronous*)q.Disjoint);
-                context->End((ID3D11Asynchronous*)q.TsStart);
-            }
+            _profiler.BeginFrame(context, isImmediateContext);
 
             ID3D11UnorderedAccessView* nullUav = null;
             var nullSrvs = stackalloc ID3D11ShaderResourceView*[3] { null, null, null };
             var nullCbs = stackalloc ID3D11Buffer*[2] { null, null };
-            var sampler = _linearClampSampler;
+            var sampler = _targets.LinearClampSampler;
             var fullGroupsX = (fullW + 7u) / 8u;
             var fullGroupsY = (fullH + 7u) / 8u;
 
-            // Pass A: 3D Virtual Studio Light (Fill + Rim) & 3D Depth/Height Atmosphere Fog -> t124.
+            // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows) & 3D Depth/Height Fog -> t124.
             var sceneForDownstream = hdrSrv;
             var studioRan = false;
-            if (runStudio && EnsureTarget(fullW, fullH, ref _studioWidth, ref _studioHeight, ref _studioTex, ref _studioUav, ref _studioSrv))
+            if (runStudio && _targets.EnsureStudio(fullW, fullH))
             {
                 UpdateStudioCb(context, studioCfg, fullW, fullH);
-                var cbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _studioParamsCb };
-                var srvs = stackalloc ID3D11ShaderResourceView*[3] { hdrSrv, _capturedDepthSrv, _capturedNormalSrv };
-                var uav = _studioUav;
+                var cbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _studioParamsCb };
+                var srvs = stackalloc ID3D11ShaderResourceView*[3] { hdrSrv, _gbuffer.DepthSrv, _gbuffer.NormalSrv };
+                var uav = _targets.Studio.Uav;
 
                 context->CSSetShader(_studioCs, null, 0);
                 context->CSSetSamplers(0, 1, &sampler);
@@ -603,24 +381,24 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 context->CSSetShaderResources(0, 3, nullSrvs);
                 context->CSSetConstantBuffers(0, 2, nullCbs);
 
-                var sSrv = _studioSrv;
+                var sSrv = _targets.Studio.Srv;
                 context->PSSetShaderResources(StudioFxSrvSlot, 1, &sSrv);
-                sceneForDownstream = _studioSrv;
+                sceneForDownstream = sSrv;
                 studioRan = true;
             }
             else
             {
                 context->PSSetShaderResources(StudioFxSrvSlot, 1, &hdrSrv);
             }
-            if (timerActive) context->End((ID3D11Asynchronous*)q.TsAfterStudio);
+            _profiler.MarkAfterStudio(context);
 
             // Pass B: Full-Res Compute Physical Cinema DoF + 5x5 CoC Tent Filter -> t122.
-            if (runDof && EnsureDofTarget(fullW, fullH))
+            if (runDof && _targets.EnsureDof(fullW, fullH))
             {
                 UpdateDofConstantBuffer(context, dofCfg, fullW, fullH);
-                var dofCbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _dofParamsCb };
-                var dofSrvs = stackalloc ID3D11ShaderResourceView*[2] { sceneForDownstream, _capturedDepthSrv };
-                var dofUav = _dofUav;
+                var dofCbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _dofParamsCb };
+                var dofSrvs = stackalloc ID3D11ShaderResourceView*[2] { sceneForDownstream, _gbuffer.DepthSrv };
+                var dofUav = _targets.Dof.Uav;
 
                 context->CSSetShader(_dofCs, null, 0);
                 context->CSSetSamplers(0, 1, &sampler);
@@ -633,12 +411,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 context->CSSetShaderResources(0, 2, nullSrvs);
                 context->CSSetConstantBuffers(0, 2, nullCbs);
 
-                var dofFinalSrv = _dofSrv;
-                if (_dofTentCs != null && _dofTentCb != null && _dofSmoothUav != null && _dofSmoothSrv != null)
+                var dofFinalSrv = _targets.Dof.Srv;
+                if (_dofTentCs != null && _dofTentCb != null && _targets.DofSmooth.IsAllocated)
                 {
                     var tentCb = _dofTentCb;
-                    var tentSrv = _dofSrv;
-                    var tentUav = _dofSmoothUav;
+                    var tentSrv = _targets.Dof.Srv;
+                    var tentUav = _targets.DofSmooth.Uav;
 
                     context->CSSetShader(_dofTentCs, null, 0);
                     context->CSSetConstantBuffers(0, 1, &tentCb);
@@ -649,7 +427,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
                     context->CSSetShaderResources(0, 1, nullSrvs);
                     context->CSSetConstantBuffers(0, 1, nullCbs);
-                    dofFinalSrv = _dofSmoothSrv;
+                    dofFinalSrv = _targets.DofSmooth.Srv;
                 }
 
                 context->PSSetShaderResources(CinemaDofSrvSlot, 1, &dofFinalSrv);
@@ -660,22 +438,22 @@ public sealed unsafe class SsgiPipeline : IDisposable
             {
                 context->PSSetShaderResources(CinemaDofSrvSlot, 1, &sceneForDownstream);
             }
-            if (timerActive) context->End((ID3D11Asynchronous*)q.TsAfterDof);
+            _profiler.MarkAfterDof(context);
 
-            // Pass C: Half-Res Compute SSGI + Contact SSAO + Bilateral Blur -> t121.
+            // Pass C: Half-Res Compute SSGI + Contact SSAO + Temporal Bilateral Blur -> t121.
             if (runSsgi)
             {
                 var targetHalfW = Math.Max(fullW / 2, 1u);
                 var targetHalfH = Math.Max(fullH / 2, 1u);
-                if (EnsureHalfResTargets(targetHalfW, targetHalfH) &&
+                if (_targets.EnsureSsgiHalfRes(targetHalfW, targetHalfH, _historyTracker) &&
                     UpdateSsgiConstantBuffers(context, ssgiCfg, targetHalfW, targetHalfH, freshGBuffer, captureSeq))
                 {
                     var groupsX = (targetHalfW + 7u) / 8u;
                     var groupsY = (targetHalfH + 7u) / 8u;
 
-                    var cbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _ssgiParamsCb };
-                    var srvs1 = stackalloc ID3D11ShaderResourceView*[3] { hdrSrv, _capturedDepthSrv, _capturedNormalSrv };
-                    var uav1 = _rawUav;
+                    var cbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _ssgiParamsCb };
+                    var srvs1 = stackalloc ID3D11ShaderResourceView*[3] { hdrSrv, _gbuffer.DepthSrv, _gbuffer.NormalSrv };
+                    var uav1 = _targets.SsgiRaw.Uav;
 
                     context->CSSetShader(_computeCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
@@ -689,9 +467,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
                     var nullSrvs4 = stackalloc ID3D11ShaderResourceView*[4] { null, null, null, null };
                     var nullCbs3 = stackalloc ID3D11Buffer*[3] { null, null, null };
-                    var blurCbs = stackalloc ID3D11Buffer*[3] { _blurParamsCb, _cameraSnapshotCb, _prevCameraSnapshotCb };
-                    var srvs2 = stackalloc ID3D11ShaderResourceView*[4] { _rawSrv, _capturedDepthSrv, _capturedNormalSrv, _historySrv };
-                    var uav2 = _blurUav;
+                    var blurCbs = stackalloc ID3D11Buffer*[3] { _blurParamsCb, _gbuffer.CameraSnapshotCb, _gbuffer.PrevCameraSnapshotCb };
+                    var srvs2 = stackalloc ID3D11ShaderResourceView*[4] { _targets.SsgiRaw.Srv, _gbuffer.DepthSrv, _gbuffer.NormalSrv, _targets.SsgiHistorySrv };
+                    var uav2 = _targets.SsgiBlur.Uav;
 
                     context->CSSetShader(_blurCs, null, 0);
                     context->CSSetConstantBuffers(0, 3, blurCbs);
@@ -703,9 +481,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     context->CSSetShaderResources(0, 4, nullSrvs4);
                     context->CSSetConstantBuffers(0, 3, nullCbs3);
 
-                    if (freshGBuffer && _historyTex != null && _blurTex != null)
+                    if (freshGBuffer && _targets.SsgiHistoryTex != null && _targets.SsgiBlur.Tex != null)
                     {
-                        context->CopyResource((ID3D11Resource*)_historyTex, (ID3D11Resource*)_blurTex);
+                        context->CopyResource((ID3D11Resource*)_targets.SsgiHistoryTex, (ID3D11Resource*)_targets.SsgiBlur.Tex);
                         _historyTracker.RecordHistoryWritten(_frameIndex, captureSeq, targetHalfW, targetHalfH);
                     }
                     else if (!freshGBuffer)
@@ -717,7 +495,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                         _historyTracker.InvalidateHistory();
                     }
 
-                    var finalSrv = _blurSrv;
+                    var finalSrv = _targets.SsgiBlur.Srv;
                     context->PSSetShaderResources(SsgiSrvSlot, 1, &finalSrv);
                     Interlocked.Increment(ref _dispatchCount);
                 }
@@ -732,7 +510,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _historyTracker.InvalidateHistory();
                 BindFallback(context);
             }
-            if (timerActive) context->End((ID3D11Asynchronous*)q.TsAfterSsgi);
+            _profiler.MarkAfterSsgi(context);
 
             // Pass D0: Half-Res Compute SSR & Rain Wet Ground -> t126.
             var ssrRan = false;
@@ -740,12 +518,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
             {
                 var sW = Math.Max(fullW / 2, 1u);
                 var sH = Math.Max(fullH / 2, 1u);
-                if (EnsureTarget(sW, sH, ref _ssrWidth, ref _ssrHeight, ref _ssrTex, ref _ssrUav, ref _ssrSrv))
+                if (_targets.EnsureSsr(sW, sH))
                 {
                     UpdateSsrCb(context, ssrCfg, sW, sH);
-                    var sCbs = stackalloc ID3D11Buffer*[2] { _cameraSnapshotCb, _ssrParamsCb };
-                    var sSrvs = stackalloc ID3D11ShaderResourceView*[3] { sceneForDownstream, _capturedDepthSrv, _capturedNormalSrv };
-                    var sUav = _ssrUav;
+                    var sCbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _ssrParamsCb };
+                    var sSrvs = stackalloc ID3D11ShaderResourceView*[3] { sceneForDownstream, _gbuffer.DepthSrv, _gbuffer.NormalSrv };
+                    var sUav = _targets.Ssr.Uav;
 
                     context->CSSetShader(_ssrCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
@@ -758,31 +536,31 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     context->CSSetShaderResources(0, 3, nullSrvs);
                     context->CSSetConstantBuffers(0, 2, nullCbs);
 
-                    var sFinal = _ssrSrv;
+                    var sFinal = _targets.Ssr.Srv;
                     context->PSSetShaderResources(SsrSrvSlot, 1, &sFinal);
                     ssrRan = true;
                     Interlocked.Increment(ref _ssrDispatchCount);
                 }
             }
-            if (!ssrRan && _fallbackSrv != null)
+            if (!ssrRan && _targets.FallbackSrv != null)
             {
-                var fb = _fallbackSrv;
+                var fb = _targets.FallbackSrv;
                 context->PSSetShaderResources(SsrSrvSlot, 1, &fb);
             }
 
-            // Pass D: Quarter-Res Physical Cinema Bloom + Anamorphic Flare -> t123.
+            // Pass D: Quarter-Res Physical Cinema Bloom + Anamorphic Flare + 35mm Halation + 3D God Rays -> t123.
             var bloomRan = false;
             if (runBloom)
             {
                 var qW = Math.Max(fullW / 4, 1u);
                 var qH = Math.Max(fullH / 4, 1u);
-                if (EnsureTarget(qW, qH, ref _bloomWidth, ref _bloomHeight, ref _bloomTex, ref _bloomUav, ref _bloomSrv))
+                if (_targets.EnsureBloom(qW, qH))
                 {
-                    var hasDepth = canUse3D && _capturedDepthSrv != null;
+                    var hasDepth = canUse3D && _gbuffer.DepthSrv != null;
                     UpdateBloomCb(context, bloomCfg, qW, qH, hasDepth);
                     var bCb = _bloomParamsCb;
-                    var bSrvs = stackalloc ID3D11ShaderResourceView*[2] { sceneForDownstream, hasDepth ? _capturedDepthSrv : _fallbackSrv };
-                    var bUav = _bloomUav;
+                    var bSrvs = stackalloc ID3D11ShaderResourceView*[2] { sceneForDownstream, hasDepth ? _gbuffer.DepthSrv : _targets.FallbackSrv };
+                    var bUav = _targets.Bloom.Uav;
 
                     context->CSSetShader(_bloomCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
@@ -795,53 +573,23 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     context->CSSetShaderResources(0, 2, nullSrvs);
                     context->CSSetConstantBuffers(0, 1, nullCbs);
 
-                    var bFinal = _bloomSrv;
+                    var bFinal = _targets.Bloom.Srv;
                     context->PSSetShaderResources(CinemaBloomSrvSlot, 1, &bFinal);
                     bloomRan = true;
                 }
             }
-            if (!bloomRan && _fallbackSrv != null)
+            if (!bloomRan && _targets.FallbackSrv != null)
             {
-                var fb = _fallbackSrv;
+                var fb = _targets.FallbackSrv;
                 context->PSSetShaderResources(CinemaBloomSrvSlot, 1, &fb);
             }
-            if (timerActive)
-            {
-                context->End((ID3D11Asynchronous*)q.TsAfterBloom);
-                context->End((ID3D11Asynchronous*)q.Disjoint);
-                q.Issued = true;
-                _timerIndex = (_timerIndex + 1) % QueryRingSize;
-            }
 
-            // Snapshot current camera buffer into previous-frame camera buffer ONLY when this frame had a fresh G-Buffer capture (S01).
-            if (freshGBuffer && HasCapturedGBuffer && _cameraSnapshotCb != null && _prevCameraSnapshotCb != null)
-            {
-                context->CopyResource((ID3D11Resource*)_prevCameraSnapshotCb, (ID3D11Resource*)_cameraSnapshotCb);
-                _historyTracker.RecordPrevCameraWritten(_frameIndex, captureSeq);
-            }
-            else if (!freshGBuffer && canUse3D)
-            {
-                _historyTracker.RecordStaleCapture();
-            }
-            else
-            {
-                _historyTracker.InvalidateAll();
-            }
+            _profiler.EndFrame(context);
+            _gbuffer.SnapshotPrevCamera(context, _frameIndex, captureSeq, freshGBuffer, canUse3D, _historyTracker);
 
             context->CSSetShader(null, null, 0);
 
-            // Bind 3D LUT SRV to t127 if loaded.
-            var lutReady = false;
-            lock (_lutLock)
-            {
-                if (_lutSrv != null && filmCfg.LutEnabled)
-                {
-                    var lutSrv = _lutSrv;
-                    context->PSSetShaderResources(LutSrvSlot, 1, &lutSrv);
-                    lutReady = true;
-                }
-            }
-
+            var lutReady = _targets.BindLutIfEnabled(context, LutSrvSlot, filmCfg.LutEnabled);
             UpdateAndBindFilmCb(
                 context,
                 filmCfg,
@@ -895,9 +643,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
         var filmBuf = _filmCb;
         context->PSSetConstantBuffers(FilmCbSlot, 1, &filmBuf);
 
-        if (_linearClampSampler != null)
+        if (_targets.LinearClampSampler != null)
         {
-            var psLinearSamp = _linearClampSampler;
+            var psLinearSamp = _targets.LinearClampSampler;
             context->PSSetSamplers(15, 1, &psLinearSamp);
         }
     }
@@ -919,7 +667,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH)
     {
-        var cb = new StudioAtmoParamsCb
+        WriteCb(context, _studioParamsCb, new StudioAtmoParamsCb
         {
             InvFullW = 1f / fullW,
             InvFullH = 1f / fullH,
@@ -951,13 +699,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
             RigLight1ColInt = cfg.RigLight1ColInt,
             RigLight2PosRad = cfg.RigLight2PosRad,
             RigLight2ColInt = cfg.RigLight2ColInt,
-        };
-        WriteCb(context, _studioParamsCb, cb);
+        });
     }
 
     private void UpdateBloomCb(ID3D11DeviceContext* context, BloomSettings cfg, uint qW, uint qH, bool hasDepth)
     {
-        var cb = new BloomParamsCb
+        WriteCb(context, _bloomParamsCb, new BloomParamsCb
         {
             InvQuarterW = 1f / qW,
             InvQuarterH = 1f / qH,
@@ -976,13 +723,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
             SunVisibility = Math.Clamp(cfg.SunVisibility, 0f, 1f),
             HasDepthTex = hasDepth ? 1f : 0f,
             GodRayColor = cfg.GodRayColor,
-        };
-        WriteCb(context, _bloomParamsCb, cb);
+        });
     }
 
     private void UpdateDofConstantBuffer(ID3D11DeviceContext* context, CinemaDofComputeSettings cfg, uint fullW, uint fullH)
     {
-        var cb = new CinemaDofParamsCb
+        WriteCb(context, _dofParamsCb, new CinemaDofParamsCb
         {
             InvFullW = 1f / fullW,
             InvFullH = 1f / fullH,
@@ -998,8 +744,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             AutoFocus = cfg.AutoFocus ? 1f : 0f,
             FocusX = Math.Clamp(cfg.FocusX, 0.02f, 0.98f),
             FocusY = Math.Clamp(cfg.FocusY, 0.02f, 0.98f),
-        };
-        WriteCb(context, _dofParamsCb, cb);
+        });
 
         if (_dofTentCb != null)
             WriteCb(context, _dofTentCb, new BlurParamsCb { InvW = 1f / fullW, InvH = 1f / fullH });
@@ -1046,472 +791,58 @@ public sealed unsafe class SsgiPipeline : IDisposable
         return true;
     }
 
-    private static bool WriteCb<T>(ID3D11DeviceContext* context, ID3D11Buffer* cb, T value) where T : unmanaged
-    {
-        if (cb == null)
-            return false;
-
-        D3D11_MAPPED_SUBRESOURCE mapped;
-        if (context->Map((ID3D11Resource*)cb, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped).SUCCEEDED && mapped.pData != null)
-        {
-            Unsafe.WriteUnaligned(mapped.pData, value);
-            context->Unmap((ID3D11Resource*)cb, 0);
-            return true;
-        }
-        return false;
-    }
-
-    private void CreateGpuTimerQueries()
-    {
-        var disjointDesc = new D3D11_QUERY_DESC { Query = D3D11_QUERY.D3D11_QUERY_TIMESTAMP_DISJOINT };
-        var tsDesc = new D3D11_QUERY_DESC { Query = D3D11_QUERY.D3D11_QUERY_TIMESTAMP };
-
-        for (var i = 0; i < QueryRingSize; i++)
-        {
-            ID3D11Query* d = null, s = null, st = null, df = null, sg = null, bl = null;
-            if (_device->CreateQuery(&disjointDesc, &d).SUCCEEDED &&
-                _device->CreateQuery(&tsDesc, &s).SUCCEEDED &&
-                _device->CreateQuery(&tsDesc, &st).SUCCEEDED &&
-                _device->CreateQuery(&tsDesc, &df).SUCCEEDED &&
-                _device->CreateQuery(&tsDesc, &sg).SUCCEEDED &&
-                _device->CreateQuery(&tsDesc, &bl).SUCCEEDED)
-            {
-                _timerRing[i] = new GpuTimerFrame
-                {
-                    Disjoint = d, TsStart = s, TsAfterStudio = st,
-                    TsAfterDof = df, TsAfterSsgi = sg, TsAfterBloom = bl,
-                };
-            }
-            else
-            {
-                if (d != null) d->Release();
-                if (s != null) s->Release();
-                if (st != null) st->Release();
-                if (df != null) df->Release();
-                if (sg != null) sg->Release();
-                if (bl != null) bl->Release();
-            }
-        }
-    }
-
-    private void TryReadOldestGpuTimer(ID3D11DeviceContext* context)
-    {
-        var readIdx = (_timerIndex + 1) % QueryRingSize;
-        ref var q = ref _timerRing[readIdx];
-        if (!q.Issued || q.Disjoint == null)
-            return;
-
-        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint;
-        if (context->GetData((ID3D11Asynchronous*)q.Disjoint, &disjoint, (uint)sizeof(D3D11_QUERY_DATA_TIMESTAMP_DISJOINT), (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK)
-            return;
-
-        q.Issued = false;
-        if (disjoint.Disjoint != 0 || disjoint.Frequency == 0)
-            return;
-
-        ulong t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0;
-        if (context->GetData((ID3D11Asynchronous*)q.TsStart, &t0, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
-            context->GetData((ID3D11Asynchronous*)q.TsAfterStudio, &t1, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
-            context->GetData((ID3D11Asynchronous*)q.TsAfterDof, &t2, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
-            context->GetData((ID3D11Asynchronous*)q.TsAfterSsgi, &t3, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
-            context->GetData((ID3D11Asynchronous*)q.TsAfterBloom, &t4, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK)
-            return;
-
-        var toMs = 1000.0 / disjoint.Frequency;
-        var studioMs = t1 >= t0 ? (t1 - t0) * toMs : 0;
-        var dofMs = t2 >= t1 ? (t2 - t1) * toMs : 0;
-        var ssgiMs = t3 >= t2 ? (t3 - t2) * toMs : 0;
-        var bloomMs = t4 >= t3 ? (t4 - t3) * toMs : 0;
-        var totalMs = t4 >= t0 ? (t4 - t0) * toMs : 0;
-
-        // Smooth exponential moving average so UI readout is easy to read.
-        var prev = _lastTiming;
-        const double a = 0.15;
-        _lastTiming = prev.TotalMs <= 0.0001
-            ? new GpuTimingSnapshot(studioMs, dofMs, ssgiMs, bloomMs, totalMs)
-            : new GpuTimingSnapshot(
-                prev.StudioMs * (1 - a) + studioMs * a,
-                prev.DofMs * (1 - a) + dofMs * a,
-                prev.SsgiMs * (1 - a) + ssgiMs * a,
-                prev.BloomMs * (1 - a) + bloomMs * a,
-                prev.TotalMs * (1 - a) + totalMs * a);
-    }
+    private static bool WriteCb<T>(ID3D11DeviceContext* context, ID3D11Buffer* cb, T value) where T : unmanaged =>
+        GpuTargetSet.WriteConstantBuffer(context, cb, value);
 
     private void BindFallback(ID3D11DeviceContext* context)
     {
-        if (_fallbackSrv != null)
+        var srv = _targets.FallbackSrv;
+        if (srv != null)
         {
-            var srv = _fallbackSrv;
             context->PSSetShaderResources(SsgiSrvSlot, 1, &srv);
             context->PSSetShaderResources(CinemaBloomSrvSlot, 1, &srv);
         }
     }
 
-    private ID3D11ComputeShader* TryLoadComputeShader(string path) =>
-        File.Exists(path) ? CreateComputeShader(path) : null;
-
-    private ID3D11ComputeShader* CreateComputeShader(string path)
+    private bool CreateConstantBuffers(ID3D11Device* device)
     {
-        var bytes = File.ReadAllBytes(path);
-        fixed (byte* pBytes = bytes)
-        {
-            ID3D11ComputeShader* cs = null;
-            var hr = _device->CreateComputeShader(pBytes, (nuint)bytes.Length, null, &cs);
-            if (hr.FAILED || cs == null)
-            {
-                _log.Error($"[SMSM] CreateComputeShader failed for {path}: 0x{hr.Value:X8}");
-                return null;
-            }
-            return cs;
-        }
-    }
-
-    private bool CreateStaticResources()
-    {
-        var sampDesc = new D3D11_SAMPLER_DESC
-        {
-            Filter = D3D11_FILTER.D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-            AddressU = D3D11_TEXTURE_ADDRESS_MODE.D3D11_TEXTURE_ADDRESS_CLAMP,
-            AddressV = D3D11_TEXTURE_ADDRESS_MODE.D3D11_TEXTURE_ADDRESS_CLAMP,
-            AddressW = D3D11_TEXTURE_ADDRESS_MODE.D3D11_TEXTURE_ADDRESS_CLAMP,
-            ComparisonFunc = D3D11_COMPARISON_FUNC.D3D11_COMPARISON_NEVER,
-            MinLOD = 0,
-            MaxLOD = float.MaxValue,
-        };
-        ID3D11SamplerState* samp = null;
-        if (_device->CreateSamplerState(&sampDesc, &samp).FAILED || samp == null)
-            return false;
-        _linearClampSampler = samp;
-
-        _ssgiParamsCb = CreateDynamicConstantBuffer((uint)sizeof(SsgiParamsCb));
-        _blurParamsCb = CreateDynamicConstantBuffer((uint)sizeof(BlurParamsCb));
-        _dofParamsCb = CreateDynamicConstantBuffer((uint)sizeof(CinemaDofParamsCb));
-        _dofTentCb = CreateDynamicConstantBuffer((uint)sizeof(BlurParamsCb));
-        _studioParamsCb = CreateDynamicConstantBuffer((uint)sizeof(StudioAtmoParamsCb));
-        _bloomParamsCb = CreateDynamicConstantBuffer((uint)sizeof(BloomParamsCb));
-        _ssrParamsCb = CreateDynamicConstantBuffer((uint)sizeof(SsrParamsCb));
-        _filmCb = CreateDynamicConstantBuffer((uint)sizeof(FilmGradingCb));
-        if (_ssgiParamsCb == null || _blurParamsCb == null || _filmCb == null)
-            return false;
-
-        var fbDesc = new D3D11_TEXTURE2D_DESC
-        {
-            Width = 1, Height = 1, MipLevels = 1, ArraySize = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT,
-            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
-            Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE,
-            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
-        };
-        var initPixel = stackalloc float[4] { 0f, 0f, 0f, 0f };
-        var initData = new D3D11_SUBRESOURCE_DATA { pSysMem = initPixel, SysMemPitch = 16 };
-        ID3D11Texture2D* fbTex = null;
-        if (_device->CreateTexture2D(&fbDesc, &initData, &fbTex).FAILED || fbTex == null)
-            return false;
-        _fallbackTex = fbTex;
-
-        ID3D11ShaderResourceView* fbSrv = null;
-        if (_device->CreateShaderResourceView((ID3D11Resource*)fbTex, null, &fbSrv).FAILED || fbSrv == null)
-            return false;
-        _fallbackSrv = fbSrv;
-
-        return true;
-    }
-
-    private ID3D11Buffer* CreateDynamicConstantBuffer(uint byteWidth)
-    {
-        var desc = new D3D11_BUFFER_DESC
-        {
-            ByteWidth = (byteWidth + 15u) & ~15u,
-            Usage = D3D11_USAGE.D3D11_USAGE_DYNAMIC,
-            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
-            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_WRITE,
-        };
-        ID3D11Buffer* cb = null;
-        return _device->CreateBuffer(&desc, null, &cb).SUCCEEDED ? cb : null;
-    }
-
-    private bool EnsureCameraSnapshotBuffer(uint byteWidth)
-    {
-        if (_cameraSnapshotCb != null && _prevCameraSnapshotCb != null && _cameraSnapshotSize == byteWidth)
-            return true;
-
-        if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; }
-        if (_prevCameraSnapshotCb != null) { _prevCameraSnapshotCb->Release(); _prevCameraSnapshotCb = null; }
-        _cameraSnapshotSize = 0;
-        _historyTracker.InvalidateAll();
-
-        var desc = new D3D11_BUFFER_DESC
-        {
-            ByteWidth = byteWidth,
-            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
-            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
-        };
-        ID3D11Buffer* buf = null;
-        ID3D11Buffer* prevBuf = null;
-        if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
-            return false;
-        if (_device->CreateBuffer(&desc, null, &prevBuf).FAILED || prevBuf == null)
-        {
-            buf->Release();
-            return false;
-        }
-
-        _cameraSnapshotCb = buf;
-        _prevCameraSnapshotCb = prevBuf;
-        _cameraSnapshotSize = byteWidth;
-        return true;
-    }
-
-    private bool EnsureTarget(
-        uint width, uint height,
-        ref uint curW, ref uint curH,
-        ref ID3D11Texture2D* tex, ref ID3D11UnorderedAccessView* uav, ref ID3D11ShaderResourceView* srv)
-    {
-        if (tex != null && curW == width && curH == height)
-            return true;
-
-        ReleaseTarget(ref curW, ref curH, ref tex, ref uav, ref srv);
-
-        var desc = new D3D11_TEXTURE2D_DESC
-        {
-            Width = width, Height = height, MipLevels = 1, ArraySize = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
-            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
-            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
-            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
-        };
-        if (!CreatePingPongTarget(&desc, out tex, out uav, out srv))
-        {
-            ReleaseTarget(ref curW, ref curH, ref tex, ref uav, ref srv);
-            return false;
-        }
-        curW = width;
-        curH = height;
-        return true;
-    }
-
-    private static void ReleaseTarget(
-        ref uint curW, ref uint curH,
-        ref ID3D11Texture2D* tex, ref ID3D11UnorderedAccessView* uav, ref ID3D11ShaderResourceView* srv)
-    {
-        if (srv != null) { srv->Release(); srv = null; }
-        if (uav != null) { uav->Release(); uav = null; }
-        if (tex != null) { tex->Release(); tex = null; }
-        curW = 0;
-        curH = 0;
-    }
-
-    private bool EnsureHalfResTargets(uint width, uint height)
-    {
-        if (_rawTex != null && _blurTex != null && _historyTex != null && _halfWidth == width && _halfHeight == height)
-            return true;
-
-        ReleaseHalfResTargets();
-        var desc = new D3D11_TEXTURE2D_DESC
-        {
-            Width = width, Height = height, MipLevels = 1, ArraySize = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
-            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
-            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
-            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
-        };
-        var histDesc = desc;
-        histDesc.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE;
-
-        ID3D11Texture2D* hTex = null;
-        ID3D11ShaderResourceView* hSrv = null;
-        if (!CreatePingPongTarget(&desc, out _rawTex, out _rawUav, out _rawSrv) ||
-            !CreatePingPongTarget(&desc, out _blurTex, out _blurUav, out _blurSrv) ||
-            _device->CreateTexture2D(&histDesc, null, &hTex).FAILED || hTex == null ||
-            _device->CreateShaderResourceView((ID3D11Resource*)hTex, null, &hSrv).FAILED || hSrv == null)
-        {
-            if (hSrv != null) hSrv->Release();
-            if (hTex != null) hTex->Release();
-            ReleaseHalfResTargets();
-            return false;
-        }
-        _historyTex = hTex;
-        _historySrv = hSrv;
-        _historyTracker.InvalidateHistory();
-        _halfWidth = width;
-        _halfHeight = height;
-        return true;
-    }
-
-    private bool EnsureDofTarget(uint width, uint height)
-    {
-        if (_dofTex != null && _dofSmoothTex != null && _dofWidth == width && _dofHeight == height)
-            return true;
-
-        ReleaseDofTarget();
-        var desc = new D3D11_TEXTURE2D_DESC
-        {
-            Width = width, Height = height, MipLevels = 1, ArraySize = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
-            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
-            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
-            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
-        };
-        if (!CreatePingPongTarget(&desc, out _dofTex, out _dofUav, out _dofSrv) ||
-            !CreatePingPongTarget(&desc, out _dofSmoothTex, out _dofSmoothUav, out _dofSmoothSrv))
-        {
-            ReleaseDofTarget();
-            return false;
-        }
-        _dofWidth = width;
-        _dofHeight = height;
-        return true;
-    }
-
-    private bool CreatePingPongTarget(
-        D3D11_TEXTURE2D_DESC* desc,
-        out ID3D11Texture2D* tex,
-        out ID3D11UnorderedAccessView* uav,
-        out ID3D11ShaderResourceView* srv)
-    {
-        tex = null; uav = null; srv = null;
-        ID3D11Texture2D* t = null;
-        if (_device->CreateTexture2D(desc, null, &t).FAILED || t == null) return false;
-        tex = t;
-        ID3D11UnorderedAccessView* u = null;
-        if (_device->CreateUnorderedAccessView((ID3D11Resource*)t, null, &u).FAILED || u == null) return false;
-        uav = u;
-        ID3D11ShaderResourceView* s = null;
-        if (_device->CreateShaderResourceView((ID3D11Resource*)t, null, &s).FAILED || s == null) return false;
-        srv = s;
-        return true;
-    }
-
-    private static bool IsDepthFormat(DXGI_FORMAT fmt) => fmt is
-        DXGI_FORMAT.DXGI_FORMAT_R24_UNORM_X8_TYPELESS or
-        DXGI_FORMAT.DXGI_FORMAT_R32_FLOAT or
-        DXGI_FORMAT.DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS or
-        DXGI_FORMAT.DXGI_FORMAT_R24G8_TYPELESS or
-        DXGI_FORMAT.DXGI_FORMAT_R32_TYPELESS or
-        DXGI_FORMAT.DXGI_FORMAT_R32G8X24_TYPELESS or
-        DXGI_FORMAT.DXGI_FORMAT_R16_FLOAT or
-        DXGI_FORMAT.DXGI_FORMAT_R16_UNORM or
-        DXGI_FORMAT.DXGI_FORMAT_D24_UNORM_S8_UINT or
-        DXGI_FORMAT.DXGI_FORMAT_D32_FLOAT;
-
-    private static bool TryGetSrvDimensions(ID3D11ShaderResourceView* srv, out uint width, out uint height)
-        => TryGetSrvInfo(srv, out width, out height, out _);
-
-    private static bool TryGetSrvInfo(ID3D11ShaderResourceView* srv, out uint width, out uint height, out DXGI_FORMAT format)
-    {
-        width = 0; height = 0; format = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN;
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
-        srv->GetDesc(&srvDesc);
-        format = srvDesc.Format;
-
-        ID3D11Resource* res = null;
-        srv->GetResource(&res);
-        if (res == null) return false;
-
-        try
-        {
-            var iid = typeof(ID3D11Texture2D).GUID;
-            ID3D11Texture2D* tex2d = null;
-            if (res->QueryInterface(&iid, (void**)&tex2d).FAILED || tex2d == null) return false;
-            try
-            {
-                D3D11_TEXTURE2D_DESC desc;
-                tex2d->GetDesc(&desc);
-                width = desc.Width;
-                height = desc.Height;
-                if (format == DXGI_FORMAT.DXGI_FORMAT_UNKNOWN) format = desc.Format;
-                return true;
-            }
-            finally { tex2d->Release(); }
-        }
-        finally { res->Release(); }
-    }
-
-    private void ReleaseHalfResTargets()
-    {
-        if (_historySrv != null) { _historySrv->Release(); _historySrv = null; }
-        if (_historyTex != null) { _historyTex->Release(); _historyTex = null; }
-        _historyTracker.InvalidateHistory();
-        if (_rawSrv != null) { _rawSrv->Release(); _rawSrv = null; }
-        if (_rawUav != null) { _rawUav->Release(); _rawUav = null; }
-        if (_rawTex != null) { _rawTex->Release(); _rawTex = null; }
-        if (_blurSrv != null) { _blurSrv->Release(); _blurSrv = null; }
-        if (_blurUav != null) { _blurUav->Release(); _blurUav = null; }
-        if (_blurTex != null) { _blurTex->Release(); _blurTex = null; }
-        _halfWidth = 0; _halfHeight = 0;
-    }
-
-    private void ReleaseDofTarget()
-    {
-        if (_dofSmoothSrv != null) { _dofSmoothSrv->Release(); _dofSmoothSrv = null; }
-        if (_dofSmoothUav != null) { _dofSmoothUav->Release(); _dofSmoothUav = null; }
-        if (_dofSmoothTex != null) { _dofSmoothTex->Release(); _dofSmoothTex = null; }
-        if (_dofSrv != null) { _dofSrv->Release(); _dofSrv = null; }
-        if (_dofUav != null) { _dofUav->Release(); _dofUav = null; }
-        if (_dofTex != null) { _dofTex->Release(); _dofTex = null; }
-        _dofWidth = 0; _dofHeight = 0;
-    }
-
-    private void ReleaseCapturedGBuffer()
-    {
-        if (_capturedDepthSrv != null) { _capturedDepthSrv->Release(); _capturedDepthSrv = null; }
-        if (_capturedNormalSrv != null) { _capturedNormalSrv->Release(); _capturedNormalSrv = null; }
+        _ssgiParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(SsgiParamsCb));
+        _blurParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(BlurParamsCb));
+        _dofParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(CinemaDofParamsCb));
+        _dofTentCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(BlurParamsCb));
+        _studioParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(StudioAtmoParamsCb));
+        _bloomParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(BloomParamsCb));
+        _ssrParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(SsrParamsCb));
+        _filmCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(FilmGradingCb));
+        return _ssgiParamsCb != null && _blurParamsCb != null && _filmCb != null;
     }
 
     public void Dispose()
     {
         lock (_gpuLock)
         {
-            DisposeLocked();
+            IsReady = false;
+            _profiler.Dispose();
+            _gbuffer.Dispose();
+            _historyTracker.InvalidateAll();
+            _targets.Dispose();
+
+            if (_filmCb != null) { _filmCb->Release(); _filmCb = null; }
+            if (_ssrParamsCb != null) { _ssrParamsCb->Release(); _ssrParamsCb = null; }
+            if (_bloomParamsCb != null) { _bloomParamsCb->Release(); _bloomParamsCb = null; }
+            if (_studioParamsCb != null) { _studioParamsCb->Release(); _studioParamsCb = null; }
+            if (_dofTentCb != null) { _dofTentCb->Release(); _dofTentCb = null; }
+            if (_dofParamsCb != null) { _dofParamsCb->Release(); _dofParamsCb = null; }
+            if (_blurParamsCb != null) { _blurParamsCb->Release(); _blurParamsCb = null; }
+            if (_ssgiParamsCb != null) { _ssgiParamsCb->Release(); _ssgiParamsCb = null; }
+
+            if (_ssrCs != null) { _ssrCs->Release(); _ssrCs = null; }
+            if (_bloomCs != null) { _bloomCs->Release(); _bloomCs = null; }
+            if (_studioCs != null) { _studioCs->Release(); _studioCs = null; }
+            if (_dofTentCs != null) { _dofTentCs->Release(); _dofTentCs = null; }
+            if (_dofCs != null) { _dofCs->Release(); _dofCs = null; }
+            if (_blurCs != null) { _blurCs->Release(); _blurCs = null; }
+            if (_computeCs != null) { _computeCs->Release(); _computeCs = null; }
         }
-    }
-
-    private void DisposeLocked()
-    {
-        IsReady = false;
-        _capturedThisFrame = false;
-        _capturedPriorityThisFrame = false;
-
-        for (var i = 0; i < QueryRingSize; i++)
-        {
-            ref var q = ref _timerRing[i];
-            if (q.Disjoint != null) { q.Disjoint->Release(); q.Disjoint = null; }
-            if (q.TsStart != null) { q.TsStart->Release(); q.TsStart = null; }
-            if (q.TsAfterStudio != null) { q.TsAfterStudio->Release(); q.TsAfterStudio = null; }
-            if (q.TsAfterDof != null) { q.TsAfterDof->Release(); q.TsAfterDof = null; }
-            if (q.TsAfterSsgi != null) { q.TsAfterSsgi->Release(); q.TsAfterSsgi = null; }
-            if (q.TsAfterBloom != null) { q.TsAfterBloom->Release(); q.TsAfterBloom = null; }
-        }
-
-        ReleaseCapturedGBuffer();
-        if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; }
-        if (_prevCameraSnapshotCb != null) { _prevCameraSnapshotCb->Release(); _prevCameraSnapshotCb = null; }
-        _cameraSnapshotSize = 0;
-        _historyTracker.InvalidateAll();
-        ReleaseHalfResTargets();
-        ReleaseDofTarget();
-        ReleaseTarget(ref _studioWidth, ref _studioHeight, ref _studioTex, ref _studioUav, ref _studioSrv);
-        ReleaseTarget(ref _bloomWidth, ref _bloomHeight, ref _bloomTex, ref _bloomUav, ref _bloomSrv);
-        ReleaseTarget(ref _ssrWidth, ref _ssrHeight, ref _ssrTex, ref _ssrUav, ref _ssrSrv);
-        ClearCubeLut();
-
-        if (_fallbackSrv != null) { _fallbackSrv->Release(); _fallbackSrv = null; }
-        if (_fallbackTex != null) { _fallbackTex->Release(); _fallbackTex = null; }
-        if (_filmCb != null) { _filmCb->Release(); _filmCb = null; }
-        if (_ssrParamsCb != null) { _ssrParamsCb->Release(); _ssrParamsCb = null; }
-        if (_bloomParamsCb != null) { _bloomParamsCb->Release(); _bloomParamsCb = null; }
-        if (_studioParamsCb != null) { _studioParamsCb->Release(); _studioParamsCb = null; }
-        if (_dofTentCb != null) { _dofTentCb->Release(); _dofTentCb = null; }
-        if (_dofParamsCb != null) { _dofParamsCb->Release(); _dofParamsCb = null; }
-        if (_blurParamsCb != null) { _blurParamsCb->Release(); _blurParamsCb = null; }
-        if (_ssgiParamsCb != null) { _ssgiParamsCb->Release(); _ssgiParamsCb = null; }
-        if (_linearClampSampler != null) { _linearClampSampler->Release(); _linearClampSampler = null; }
-        if (_ssrCs != null) { _ssrCs->Release(); _ssrCs = null; }
-        if (_bloomCs != null) { _bloomCs->Release(); _bloomCs = null; }
-        if (_studioCs != null) { _studioCs->Release(); _studioCs = null; }
-        if (_dofTentCs != null) { _dofTentCs->Release(); _dofTentCs = null; }
-        if (_dofCs != null) { _dofCs->Release(); _dofCs = null; }
-        if (_blurCs != null) { _blurCs->Release(); _blurCs = null; }
-        if (_computeCs != null) { _computeCs->Release(); _computeCs = null; }
     }
 }
