@@ -83,7 +83,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float AnamorphicTintG, AnamorphicTintB, HalationStrength, GodRayIntensity;
         public float SunScreenU, SunScreenV, SunVisibility, HasDepthTex;
         public Vector3 GodRayColor;
-        public float Pad2;
+        public float HasLightCb;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -154,6 +154,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool IsBloomReady => _bloomCs != null && _bloomParamsCb != null;
     public bool IsSsrReady => _ssrCs != null && _ssrParamsCb != null;
     public bool HasCapturedGBuffer => _gbuffer.HasCaptured;
+    public bool HasLightSnapshot => _gbuffer.HasLightSnapshot;
     public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
     public bool CapturedPriorityThisFrame => _gbuffer.CapturedPriorityThisFrame;
     public uint HalfWidth => _targets.HalfWidth;
@@ -557,21 +558,28 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 if (_targets.EnsureBloom(qW, qH))
                 {
                     var hasDepth = canUse3D && _gbuffer.DepthSrv != null;
-                    UpdateBloomCb(context, bloomCfg, qW, qH, hasDepth);
-                    var bCb = _bloomParamsCb;
+                    var hasLightCb = hasDepth && _gbuffer.HasLightSnapshot && _gbuffer.CameraSnapshotCb != null;
+                    UpdateBloomCb(context, bloomCfg, qW, qH, hasDepth, hasLightCb);
+                    var bCbs = stackalloc ID3D11Buffer*[3]
+                    {
+                        _bloomParamsCb,
+                        hasLightCb ? _gbuffer.CameraSnapshotCb : null,
+                        hasLightCb ? _gbuffer.LightSnapshotCb : null,
+                    };
+                    var nullCbs3 = stackalloc ID3D11Buffer*[3] { null, null, null };
                     var bSrvs = stackalloc ID3D11ShaderResourceView*[2] { sceneForDownstream, hasDepth ? _gbuffer.DepthSrv : _targets.FallbackSrv };
                     var bUav = _targets.Bloom.Uav;
 
                     context->CSSetShader(_bloomCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
-                    context->CSSetConstantBuffers(0, 1, &bCb);
+                    context->CSSetConstantBuffers(0, 3, bCbs);
                     context->CSSetShaderResources(0, 2, bSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &bUav, null);
                     context->Dispatch((qW + 7u) / 8u, (qH + 7u) / 8u, 1);
 
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
                     context->CSSetShaderResources(0, 2, nullSrvs);
-                    context->CSSetConstantBuffers(0, 1, nullCbs);
+                    context->CSSetConstantBuffers(0, 3, nullCbs3);
 
                     var bFinal = _targets.Bloom.Srv;
                     context->PSSetShaderResources(CinemaBloomSrvSlot, 1, &bFinal);
@@ -702,7 +710,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         });
     }
 
-    private void UpdateBloomCb(ID3D11DeviceContext* context, BloomSettings cfg, uint qW, uint qH, bool hasDepth)
+    private void UpdateBloomCb(ID3D11DeviceContext* context, BloomSettings cfg, uint qW, uint qH, bool hasDepth, bool hasLightCb)
     {
         WriteCb(context, _bloomParamsCb, new BloomParamsCb
         {
@@ -723,6 +731,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             SunVisibility = Math.Clamp(cfg.SunVisibility, 0f, 1f),
             HasDepthTex = hasDepth ? 1f : 0f,
             GodRayColor = cfg.GodRayColor,
+            HasLightCb = hasLightCb ? 1f : 0f,
         });
     }
 

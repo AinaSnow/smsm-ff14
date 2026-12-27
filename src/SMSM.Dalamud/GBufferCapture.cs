@@ -13,10 +13,13 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private ID3D11ShaderResourceView* _normalSrv;
     private ID3D11Buffer* _cameraSnapshotCb;
     private ID3D11Buffer* _prevCameraSnapshotCb;
+    private ID3D11Buffer* _lightSnapshotCb;
     private uint _cameraSnapshotSize;
+    private uint _lightSnapshotSize;
 
     private volatile bool _capturedThisFrame;
     private volatile bool _capturedPriorityThisFrame;
+    private volatile bool _hasLightSnapshot;
     private int _missedFrames;
     private uint _captureSeq;
 
@@ -24,8 +27,10 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public ID3D11ShaderResourceView* NormalSrv => _normalSrv;
     public ID3D11Buffer* CameraSnapshotCb => _cameraSnapshotCb;
     public ID3D11Buffer* PrevCameraSnapshotCb => _prevCameraSnapshotCb;
+    public ID3D11Buffer* LightSnapshotCb => _lightSnapshotCb;
 
     public bool HasCaptured => _depthSrv != null && _normalSrv != null && _cameraSnapshotCb != null;
+    public bool HasLightSnapshot => _hasLightSnapshot && _lightSnapshotCb != null;
     public bool CapturedThisFrame => _capturedThisFrame;
     public bool CapturedPriorityThisFrame => _capturedPriorityThisFrame;
     public uint CaptureSequence => _captureSeq;
@@ -79,6 +84,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
                 return;
 
             context->CopyResource((ID3D11Resource*)_cameraSnapshotCb, (ID3D11Resource*)camCb);
+
+            if (isPriorityLighting)
+                TryCaptureLightCb(context);
 
             ReleaseCapturedSrvs();
             depth->AddRef();
@@ -176,6 +184,61 @@ internal sealed unsafe class GBufferCapture : IDisposable
         if (_normalSrv != null) { _normalSrv->Release(); _normalSrv = null; }
     }
 
+    private void TryCaptureLightCb(ID3D11DeviceContext* context)
+    {
+        ID3D11Buffer* lightCb = null;
+        context->PSGetConstantBuffers(2, 1, &lightCb);
+        if (lightCb == null)
+            return;
+
+        try
+        {
+            D3D11_BUFFER_DESC desc;
+            lightCb->GetDesc(&desc);
+            // directionallighting.shpk b2 (Light) holds float4 light[25] (400B); light[1].xyz is view-space direction to Sun/Moon.
+            if (desc.ByteWidth < 64 || desc.ByteWidth > 4096)
+                return;
+
+            if (!EnsureLightSnapshotBuffer(desc.ByteWidth))
+                return;
+
+            context->CopyResource((ID3D11Resource*)_lightSnapshotCb, (ID3D11Resource*)lightCb);
+            _hasLightSnapshot = true;
+        }
+        finally
+        {
+            lightCb->Release();
+        }
+    }
+
+    private bool EnsureLightSnapshotBuffer(uint byteWidth)
+    {
+        if (_lightSnapshotCb != null && _lightSnapshotSize == byteWidth)
+            return true;
+
+        ReleaseLightBuffer();
+        var desc = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = byteWidth,
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
+        };
+        ID3D11Buffer* buf = null;
+        if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
+            return false;
+
+        _lightSnapshotCb = buf;
+        _lightSnapshotSize = byteWidth;
+        return true;
+    }
+
+    private void ReleaseLightBuffer()
+    {
+        if (_lightSnapshotCb != null) { _lightSnapshotCb->Release(); _lightSnapshotCb = null; }
+        _lightSnapshotSize = 0;
+        _hasLightSnapshot = false;
+    }
+
     private void ReleaseCameraBuffers()
     {
         if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; }
@@ -190,6 +253,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
         _missedFrames = 0;
         ReleaseCapturedSrvs();
         ReleaseCameraBuffers();
+        ReleaseLightBuffer();
         _device = null;
     }
 }

@@ -108,7 +108,7 @@ public struct BloomSettings
 
     public readonly bool AnyActive =>
         (Enabled && (Intensity > 0.001f || AnamorphicStrength > 0.001f || HalationStrength > 0.001f)) ||
-        (GodRayIntensity > 0.001f && SunVisibility > 0.01f);
+        GodRayIntensity > 0.001f;
 }
 
 [StructLayout(LayoutKind.Sequential)]

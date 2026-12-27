@@ -375,7 +375,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
         }
 
-        // 2. Always compute Eorzea Sun/Moon world direction (used by Contact Shadows & optional Sun-Track Rim Light).
+        // 2. Compute Eorzea Sun/Moon world direction (prefer FF14's real ShadowCamera light axis, fallback to ET arc).
         var isDay = CurrentEorzeaHour >= 6f && CurrentEorzeaHour < 18f;
         var arc = isDay
             ? (CurrentEorzeaHour - 6f) / 12f
@@ -383,7 +383,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var sunAngle = arc * MathF.PI; // 0 = East horizon, PI/2 = zenith, PI = West horizon
         var horiz = MathF.Cos(sunAngle);
         var elev = MathF.Max(0.25f, MathF.Sin(sunAngle) * 0.80f);
-        EorzeaSunWorldDir = Vector3.Normalize(new Vector3(horiz, elev, 0.35f));
+        var fallbackSunDir = Vector3.Normalize(new Vector3(horiz, elev, 0.35f));
+
+        if (TryReadGameSunDirection(out var realSunDir))
+            EorzeaSunWorldDir = realSunDir;
+        else
+            EorzeaSunWorldDir = fallbackSunDir;
 
         // 3. World-Space Rim Light Direction (Mode 1 = World-Locked Azimuth, Mode 2 = Auto-Track Eorzea Sun/Moon)
         if (Config.StudioRimDirMode == 1)
@@ -394,14 +399,47 @@ public sealed unsafe class Plugin : IDalamudPlugin
         else if (Config.StudioRimDirMode == 2)
         {
             var offsetRad = Config.StudioRimAzimuthDeg * (MathF.PI / 180f);
-            var x = horiz * MathF.Cos(offsetRad) - 0.35f * MathF.Sin(offsetRad);
-            var z = horiz * MathF.Sin(offsetRad) + 0.35f * MathF.Cos(offsetRad);
-            StudioWorldRimDir = Vector3.Normalize(new Vector3(x, elev, z));
+            var cosO = MathF.Cos(offsetRad);
+            var sinO = MathF.Sin(offsetRad);
+            var sx = EorzeaSunWorldDir.X;
+            var sz = EorzeaSunWorldDir.Z;
+            var x = sx * cosO - sz * sinO;
+            var z = sx * sinO + sz * cosO;
+            StudioWorldRimDir = Vector3.Normalize(new Vector3(x, EorzeaSunWorldDir.Y, z));
         }
         else
         {
             StudioWorldRimDir = EorzeaSunWorldDir;
         }
+    }
+
+    private static bool TryReadGameSunDirection(out Vector3 dirToSun)
+    {
+        dirToSun = default;
+        var env = EnvManager.Instance();
+        if (env == null)
+            return false;
+
+        var vm = env->ShadowCamera.ViewMatrix;
+        // FF14 Render.Camera.ViewMatrix stores Right/Up/Back in rows 0/1/2 (matching camera[0..2] in shaders).
+        var axis = new Vector3(vm.M31, vm.M32, vm.M33);
+
+        if (!float.IsFinite(axis.X) || !float.IsFinite(axis.Y) || !float.IsFinite(axis.Z))
+            return false;
+
+        var lenSq = axis.LengthSquared();
+        if (lenSq < 0.25f || lenSq > 4.0f)
+            return false;
+
+        axis /= MathF.Sqrt(lenSq);
+        // Directional shadow light always shines down from above the horizon; vector TOWARD the sun has Y >= 0.
+        if (axis.Y < 0f)
+            axis = -axis;
+        if (axis.Y < 0.04f)
+            return false;
+
+        dirToSun = axis;
+        return true;
     }
 
     public bool ApplyPresetShareCodeSmooth(

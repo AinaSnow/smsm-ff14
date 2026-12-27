@@ -18,7 +18,17 @@ cbuffer BloomParams : register(b0)
     float  SunVisibility;      // 0..1 fade when sun is behind camera or far off-screen
     float  HasDepthTex;        // >0.5 when DepthTex (t1) is bound
     float3 GodRayColor;        // Linear tint for volumetric shafts
-    float  Padding;
+    float  HasLightCb;         // >0.5 when FF14 live Camera (b1) + DirectionalLight (b2) are bound
+}
+
+cbuffer Camera : register(b1)
+{
+    float4 camera[22]; // 18..21 = ProjMatrix
+}
+
+cbuffer DirectionalLight : register(b2)
+{
+    float4 light[4];   // light[1].xyz = exact FF14 real-time view-space direction TOWARD Sun/Moon
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
@@ -169,36 +179,90 @@ void main(uint3 tid : SV_DispatchThreadID)
         bloomAccum += halTint * (halEnergy * 0.95);
     }
 
-    // 4. 3D Depth-Occluded Volumetric God Rays (12-step radial march toward projected Eorzea Sun/Moon).
-    if (GodRayIntensity > 0.001 && SunVisibility > 0.01 && HasDepthTex > 0.5)
+    // 4. 3D Depth-Occluded Volumetric God Rays (32-step radial march toward FF14's exact GPU Sun/Moon direction).
+    if (GodRayIntensity > 0.001 && HasDepthTex > 0.5)
     {
-        float2 deltaUV = SunScreenUV - uv;
-        float distToSun = length(deltaUV);
-        float radialMask = saturate(1.0 - distToSun * 0.85);
-        radialMask *= radialMask;
-        if (radialMask > 0.005)
-        {
-            float2 stepUV = deltaUV * (1.0 / 12.0) * 0.88;
-            float2 curUV = uv;
-            float jitter = frac(52.9829189 * frac(dot(float2(tid.xy), float2(0.06711056, 0.00583715))));
-            curUV += stepUV * jitter;
+        float2 sunUV = SunScreenUV;
+        float sunVis = SunVisibility;
 
-            float shaft = 0.0;
-            float decay = 1.0;
-            [unroll] for (int g = 0; g < 12; ++g)
+        if (HasLightCb > 0.5)
+        {
+            float3 sunViewDir = light[1].xyz;
+            float dirLenSq = dot(sunViewDir, sunViewDir);
+            if (dirLenSq > 0.01)
             {
-                curUV += stepUV;
-                if (any(curUV < 0.002) || any(curUV > 0.998))
-                    break;
-                float d = DepthTex.SampleLevel(LinearClamp, curUV, 0.0).x;
-                // Sky/far gap lets sun shafts stream through trees, windows, and archways.
-                float skyOpen = saturate((0.00045 - d) / 0.00035);
-                shaft += skyOpen * decay;
-                decay *= 0.88;
+                sunViewDir *= rsqrt(dirLenSq);
+                // In FF14 right-handed view space, in front of camera has z < 0.
+                float forward = -sunViewDir.z;
+                if (forward > 0.02)
+                {
+                    float4 farSun = float4(sunViewDir * 1000.0, 1.0);
+                    float px = dot(camera[18], farSun);
+                    float py = dot(camera[19], farSun);
+                    float pw = dot(camera[21], farSun);
+                    if (pw > 1e-4)
+                    {
+                        float2 ndc = float2(px, py) / pw;
+                        sunUV = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+                        float offScreen = max(max(-sunUV.x, sunUV.x - 1.0), max(-sunUV.y, sunUV.y - 1.0));
+                        sunVis = saturate(1.0 - offScreen * 1.8) * smoothstep(0.02, 0.22, forward);
+                        sunUV = clamp(sunUV, -0.35, 1.35);
+                    }
+                    else
+                    {
+                        sunVis = 0.0;
+                    }
+                }
+                else
+                {
+                    sunVis = 0.0;
+                }
             }
-            shaft *= (1.0 / 8.5);
-            float3 rayLin = GodRayColor * GodRayColor;
-            bloomAccum += rayLin * (shaft * radialMask * SunVisibility * GodRayIntensity * 0.42);
+        }
+
+        if (sunVis > 0.01)
+        {
+            float2 deltaUV = sunUV - uv;
+            float distToSun = length(deltaUV);
+            float radialMask = pow(saturate(1.0 - distToSun * 0.72), 1.55);
+            if (radialMask > 0.005)
+            {
+                // Attenuate volumetric haze over close-up foreground characters (< ~5m) so beams don't wash out faces/ears.
+                float centerD = DepthTex.SampleLevel(LinearClamp, uv, 0.0).x;
+                float fgAtten = 1.0 - smoothstep(0.014, 0.065, centerD) * 0.78;
+
+                const int RAY_STEPS = 32;
+                float2 stepUV = deltaUV * (0.92 / (float)RAY_STEPS);
+                float2 curUV = uv;
+                float jitter = frac(52.9829189 * frac(dot(float2(tid.xy), float2(0.06711056, 0.00583715))));
+                curUV += stepUV * jitter;
+
+                float shaft = 0.0;
+                float wSum = 0.0;
+                float decay = 1.0;
+                [unroll] for (int g = 0; g < RAY_STEPS; ++g)
+                {
+                    curUV += stepUV;
+                    if (any(curUV < 0.002) || any(curUV > 0.998))
+                        break;
+                    float d = DepthTex.SampleLevel(LinearClamp, curUV, 0.0).x;
+                    // Sky/far gap lets sun shafts stream cleanly through leaves, branches, and archways.
+                    float skyOpen = saturate((0.00045 - d) / 0.00035);
+                    if (skyOpen > 0.001)
+                    {
+                        // Weight by actual sky luminance so sunlit skies/clouds cast vivid shafts while dark skies stay subtle.
+                        float3 sc = max(HdrSceneTex.SampleLevel(LinearClamp, curUV, 0.0).rgb, 0.0);
+                        float skyLuma = dot(sc * sc, float3(0.2126, 0.7152, 0.0722));
+                        float skyBoost = lerp(0.35, 1.35, saturate(skyLuma * 0.85));
+                        shaft += skyOpen * skyBoost * decay;
+                    }
+                    wSum += decay;
+                    decay *= 0.945;
+                }
+                shaft = pow(saturate(shaft / max(wSum, 1e-4)), 1.15);
+                float3 rayLin = GodRayColor * GodRayColor;
+                bloomAccum += rayLin * (shaft * radialMask * fgAtten * sunVis * GodRayIntensity * 0.92);
+            }
         }
     }
 

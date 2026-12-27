@@ -522,7 +522,9 @@ public sealed class MainWindow : Window
             if (ImGui.Checkbox("启用深度遮挡 3D 太阳光柱（穿过树叶/建筑缝隙，不透穿人物）", ref grOn)) { config.GodRayEnabled = grOn; changed = true; }
             if (config.GodRayEnabled)
             {
-                ImGui.TextDisabled($"太阳屏幕可见度：{_plugin.SunVisibility * 100f:F0}%（面向太阳/月亮方向可见）");
+                ImGui.TextDisabled(hook.Ssgi.HasLightSnapshot
+                    ? "太阳源锁定：已直连游戏实时平行光 (DX11 Light CB，自动跟随天气/时间修改工具)"
+                    : $"太阳屏幕可见度：{_plugin.SunVisibility * 100f:F0}%（面向太阳/月亮方向可见）");
                 var gri = config.GodRayIntensity;
                 if (ImGui.SliderFloat("体积光柱强度", ref gri, 0f, 1.5f, "%.2f")) { config.GodRayIntensity = gri; changed = true; }
                 var grc = config.GodRayColor;
