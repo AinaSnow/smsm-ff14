@@ -1,19 +1,59 @@
-// SMSM r12 Phase 3 — Depth & Normal Aware Bilateral Blur for Half-Res SSGI + SSAO (cs_5_0)
+// SMSM r13 — Depth & Normal Aware Bilateral Blur + Temporal Reprojection Denoiser for Half-Res SSGI + SSAO (cs_5_0)
 
 cbuffer BlurParams : register(b0)
 {
     float2 InvHalfRes;
-    float2 Padding;
+    float  TemporalBlend;   // 0 = spatial only, 0.78 = smooth temporal accumulation
+    float  HasHistory;      // >0.5 when PrevSsgiTex & PrevCamera are valid
 }
 
-Texture2D<float4> RawSsgiTex : register(t0);
-Texture2D<float4> DepthTex   : register(t1);
-Texture2D<float4> NormalTex  : register(t2);
-SamplerState LinearClamp     : register(s0);
+cbuffer CurCamera : register(b1)
+{
+    float4 curCam[22]; // 3..5 = InvView, 14..17 = InvProj
+}
 
-RWTexture2D<float4> OutBlur  : register(u0);
+cbuffer PrevCamera : register(b2)
+{
+    float4 prevCam[22]; // 0..2 = View, 18..21 = Proj
+}
+
+Texture2D<float4> RawSsgiTex  : register(t0);
+Texture2D<float4> DepthTex    : register(t1);
+Texture2D<float4> NormalTex   : register(t2);
+Texture2D<float4> PrevSsgiTex : register(t3);
+SamplerState LinearClamp      : register(s0);
+
+RWTexture2D<float4> OutBlur   : register(u0);
 
 static const float KernelWeights[5] = { 0.0625, 0.25, 0.375, 0.25, 0.0625 };
+
+float3 ReconstructCurWorldPos(float2 uv, float rawDepth)
+{
+    float d = max(rawDepth, 1e-6);
+    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    float w = dot(curCam[17], clip);
+    float3 vp = float3(dot(curCam[14], clip), dot(curCam[15], clip), dot(curCam[16], clip)) / (abs(w) > 1e-6 ? w : 1e-6);
+    float4 v4 = float4(vp, 1.0);
+    return float3(dot(curCam[3], v4), dot(curCam[4], v4), dot(curCam[5], v4));
+}
+
+bool ProjectToPrevUV(float3 worldPos, out float2 prevUV)
+{
+    float4 w4 = float4(worldPos, 1.0);
+    float3 pvp = float3(dot(prevCam[0], w4), dot(prevCam[1], w4), dot(prevCam[2], w4));
+    float4 p4 = float4(pvp, 1.0);
+    float x = dot(prevCam[18], p4);
+    float y = dot(prevCam[19], p4);
+    float w = dot(prevCam[21], p4);
+    if (w <= 1e-4)
+    {
+        prevUV = 0.0;
+        return false;
+    }
+    float2 ndc = float2(x, y) / w;
+    prevUV = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    return all(prevUV > 0.002) && all(prevUV < 0.998);
+}
 
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
@@ -36,8 +76,10 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float4 accum = 0.0;
     float weightSum = 0.0;
+    float4 minNbr = float4(1e6, 1e6, 1e6, 1e6);
+    float4 maxNbr = float4(-1e6, -1e6, -1e6, -1e6);
 
-    // 5x5 À-Trous / bilateral filter (step = 2 half-res texels) for wide, silky-smooth GI without edge bleed.
+    // 5x5 A-Trous / bilateral filter (step = 2 half-res texels) + neighborhood AABB for anti-ghosting clamp.
     [unroll] for (int dy = -2; dy <= 2; ++dy)
     {
         float wy = KernelWeights[dy + 2];
@@ -54,10 +96,39 @@ void main(uint3 tid : SV_DispatchThreadID)
             float normalW = pow(saturate(dot(centerNormal, sampleNormal)), 6.0);
 
             float w = wy * KernelWeights[dx + 2] * depthW * normalW;
-            accum += RawSsgiTex.SampleLevel(LinearClamp, sampleUV, 0.0) * w;
+            float4 s = RawSsgiTex.SampleLevel(LinearClamp, sampleUV, 0.0);
+            accum += s * w;
             weightSum += w;
+
+            if (depthW > 0.35 && abs(dx) <= 1 && abs(dy) <= 1)
+            {
+                minNbr = min(minNbr, s);
+                maxNbr = max(maxNbr, s);
+            }
         }
     }
 
-    OutBlur[tid.xy] = weightSum > 1e-5 ? (accum / weightSum) : RawSsgiTex.SampleLevel(LinearClamp, uv, 0.0);
+    float4 curVal = weightSum > 1e-5 ? (accum / weightSum) : RawSsgiTex.SampleLevel(LinearClamp, uv, 0.0);
+
+    // Temporal Reprojection with soft neighborhood clamping (silky smooth static GI, zero character trails).
+    if (HasHistory > 0.5 && TemporalBlend > 0.01)
+    {
+        float3 worldPos = ReconstructCurWorldPos(uv, centerDepth);
+        float2 prevUV;
+        if (ProjectToPrevUV(worldPos, prevUV))
+        {
+            float4 prevVal = PrevSsgiTex.SampleLevel(LinearClamp, prevUV, 0.0);
+            if (!any(isnan(prevVal)) && !any(isinf(prevVal)))
+            {
+                float4 pad = max((maxNbr - minNbr) * 0.25, float4(0.03, 0.03, 0.03, 0.06));
+                float4 clampedPrev = clamp(prevVal, minNbr - pad, maxNbr + pad);
+                // Reduce temporal weight slightly if history diverged strongly (moving object disocclusion).
+                float diff = length(prevVal.rgb - clampedPrev.rgb) + abs(prevVal.a - clampedPrev.a);
+                float alpha = saturate(TemporalBlend) * saturate(1.0 - diff * 2.0);
+                curVal = lerp(curVal, clampedPrev, alpha);
+            }
+        }
+    }
+
+    OutBlur[tid.xy] = curVal;
 }

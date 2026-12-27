@@ -74,14 +74,20 @@ public sealed class Configuration : IPluginConfiguration
     public float BokehRimBubble { get; set; } = 0.30f;
     public float BokehChromaticAberration { get; set; } = 0.20f;
 
-    // Phase 3: Compute SSGI + Contact SSAO
+    // Phase 3: Compute SSGI + Contact SSAO + Temporal Reprojection
     public bool SsgiEnabled { get; set; } = true;
     public float SsgiBounceIntensity { get; set; } = 0.85f;
     public float SsgiAoIntensity { get; set; } = 0.65f;
     public float SsgiRadiusPx { get; set; } = 72f;
     public float SsgiMaxDistance { get; set; } = 4.0f;
     public float SsgiThickness { get; set; } = 1.15f;
+    public bool SsgiTemporalEnabled { get; set; } = true;
+    public float SsgiTemporalBlend { get; set; } = 0.78f;
     public int SsgiDebugMode { get; set; } = 0;
+
+    // r13: Screen-Space Contact Shadows (along Eorzea Sun/Moon 3D direction)
+    public bool ContactShadowEnabled { get; set; } = true;
+    public float ContactShadowIntensity { get; set; } = 0.45f;
 
     // Feature 1: 3D Virtual Studio Lighting (Soft Fill + Rim Light)
     public bool StudioOnlyInGPose { get; set; } = false;
@@ -115,6 +121,7 @@ public sealed class Configuration : IPluginConfiguration
     public float BloomRadius { get; set; } = 1.8f;
     public float AnamorphicStrength { get; set; } = 0.0f;
     public Vector3 AnamorphicTint { get; set; } = new(0.60f, 0.82f, 1.0f);
+    public float HalationStrength { get; set; } = 0.0f;
 
     // Feature 2: Film Color Grading + 3D .cube LUT + A/B Split Compare
     public float ColorTemp { get; set; } = 0.0f;
@@ -150,6 +157,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool AutoDisableShadowsInDuty { get; set; } = true;
     public bool AutoDisableSsgiInDuty { get; set; } = true;
     public bool AutoBoostInGPose { get; set; } = true;
+    public float PresetTransitionSeconds { get; set; } = 2.5f;
 
     public bool EnableEnvAutoPresets { get; set; } = false;
     public string PresetForDay { get; set; } = string.Empty;
@@ -261,7 +269,7 @@ public sealed class Configuration : IPluginConfiguration
         dusk.FogEnabled = true; dusk.FogDensity = 0.12f; dusk.FogStartDist = 24f; dusk.FogMaxOpacity = 0.24f;
         dusk.FogColor = new Vector3(0.92f, 0.66f, 0.42f); dusk.FogHeightFalloff = 0.70f;
         dusk.BloomEnabled = true; dusk.BloomIntensity = 0.36f; dusk.BloomThreshold = 1.25f; dusk.BloomRadius = 1.9f;
-        dusk.AnamorphicStrength = 0.16f; dusk.AnamorphicTint = new Vector3(1.0f, 0.80f, 0.55f);
+        dusk.AnamorphicStrength = 0.16f; dusk.AnamorphicTint = new Vector3(1.0f, 0.80f, 0.55f); dusk.HalationStrength = 0.18f;
         dusk.ColorTemp = 0.20f; dusk.ColorTint = 0.03f; dusk.Saturation = 1.06f; dusk.Contrast = 1.05f; dusk.Vignette = 0.18f;
         dusk.SplitStrength = 0.30f; dusk.ShadowTint = new Vector3(0.76f, 0.80f, 0.96f); dusk.HighlightTint = new Vector3(1.0f, 0.88f, 0.72f);
         dusk.SsrEnabled = true; dusk.SsrAutoRainWetness = true; dusk.SsrManualWetness = 0f; dusk.SsrStrength = 0.72f;
@@ -274,7 +282,7 @@ public sealed class Configuration : IPluginConfiguration
         night.FogEnabled = true; night.FogDensity = 0.12f; night.FogStartDist = 22f; night.FogMaxOpacity = 0.22f;
         night.FogColor = new Vector3(0.18f, 0.28f, 0.48f); night.FogHeightFalloff = 0.72f;
         night.BloomEnabled = true; night.BloomIntensity = 0.42f; night.BloomThreshold = 1.15f; night.BloomRadius = 2.0f;
-        night.AnamorphicStrength = 0.32f; night.AnamorphicTint = new Vector3(0.58f, 0.82f, 1.0f);
+        night.AnamorphicStrength = 0.32f; night.AnamorphicTint = new Vector3(0.58f, 0.82f, 1.0f); night.HalationStrength = 0.24f;
         night.ColorTemp = -0.10f; night.ColorTint = 0.02f; night.Saturation = 1.04f; night.Contrast = 1.07f; night.Vignette = 0.22f;
         night.SplitStrength = 0.26f; night.ShadowTint = new Vector3(0.72f, 0.82f, 1.0f); night.HighlightTint = new Vector3(1.0f, 0.94f, 0.84f);
         night.SsrEnabled = true; night.SsrAutoRainWetness = true; night.SsrManualWetness = 0f; night.SsrStrength = 0.75f;
@@ -360,6 +368,7 @@ public sealed class Configuration : IPluginConfiguration
         nameof(AutoDisableSsgiInDuty),
         nameof(AutoBoostInGPose),
         nameof(EnableEnvAutoPresets),
+        nameof(PresetTransitionSeconds),
         nameof(PresetForDay),
         nameof(PresetForDusk),
         nameof(PresetForNight),
@@ -377,6 +386,38 @@ public sealed class Configuration : IPluginConfiguration
         nameof(StudioRimDirMode),
         nameof(LutFilePath),
     };
+
+    public Configuration CloneVisualSnapshot()
+    {
+        var copy = new Configuration();
+        foreach (var prop in typeof(Configuration).GetProperties())
+        {
+            if (!prop.CanRead || !prop.CanWrite || prop.Name == nameof(SavedPresets))
+                continue;
+            prop.SetValue(copy, prop.GetValue(this));
+        }
+        return copy;
+    }
+
+    public bool TryDeserializeShareCode(string code, out Configuration? parsed)
+    {
+        parsed = null;
+        try
+        {
+            var trimmed = code.Trim();
+            if (!trimmed.StartsWith("SMSM1:", StringComparison.Ordinal))
+                return false;
+            var raw = Convert.FromBase64String(trimmed[6..]);
+            using var ms = new MemoryStream(raw);
+            using var gz = new GZipStream(ms, CompressionMode.Decompress);
+            parsed = JsonSerializer.Deserialize<Configuration>(gz, ShareJsonOptions);
+            return parsed != null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static readonly JsonSerializerOptions ShareJsonOptions = new()
     {

@@ -47,6 +47,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public Vector3? StudioAnchorWorldPos { get; private set; }
     public string StudioAnchorName { get; private set; } = "摄像机";
     public Vector3 StudioWorldRimDir { get; private set; } = new(0.7f, 0.45f, 0.55f);
+    public Vector3 EorzeaSunWorldDir { get; private set; } = new(0.6f, 0.65f, 0.45f);
+    public bool IsCrossfadingPreset => _crossfadeActive;
+    public float CrossfadeProgress => _crossfadeActive && _crossfadeDuration > 0.001f ? Math.Clamp(_crossfadeElapsed / _crossfadeDuration, 0f, 1f) : 1f;
+
+    private Configuration? _crossfadeFrom;
+    private Configuration? _crossfadeTo;
+    private string _crossfadeTargetCode = string.Empty;
+    private float _crossfadeElapsed;
+    private float _crossfadeDuration;
+    private bool _crossfadeActive;
 
     private SceneMode _lastAppliedSceneMode = (SceneMode)(-1);
     private bool _lastHoldCompare;
@@ -152,19 +162,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var sceneMode = DetectSceneMode();
         CurrentSceneMode = sceneMode;
 
-        UpdateEnvironmentState((float)framework.UpdateDelta.TotalSeconds);
+        var dt = (float)framework.UpdateDelta.TotalSeconds;
+        UpdateEnvironmentState(dt);
         UpdateTrackedTargetDistance();
         UpdateStudioLightTracking();
         TryApplyEnvAutoPreset();
+        var crossfadeStepped = UpdatePresetCrossfade(dt);
 
         var anchorMoved = Config.StudioAnchorMode != 0 &&
                           StudioAnchorWorldPos.HasValue &&
                           (float.IsNaN(_lastSyncedAnchorPos.X) || Vector3.DistanceSquared(StudioAnchorWorldPos.Value, _lastSyncedAnchorPos) > 0.0025f);
-        var rimDirMoved = Config.StudioRimEnabled &&
-                          Config.StudioRimDirMode != 0 &&
+        var rimDirMoved = (Config.StudioRimEnabled && Config.StudioRimDirMode != 0 || Config.ContactShadowEnabled) &&
                           (float.IsNaN(_lastSyncedRimDir.X) || Vector3.DistanceSquared(StudioWorldRimDir, _lastSyncedRimDir) > 0.0004f);
 
-        var needSync = sceneMode != _lastAppliedSceneMode ||
+        var needSync = crossfadeStepped ||
+                       sceneMode != _lastAppliedSceneMode ||
                        HoldToCompareVanilla != _lastHoldCompare ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
                        (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f) ||
@@ -300,7 +312,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
         }
 
-        // 2. World-Space Rim Light Direction (Mode 1 = World-Locked Azimuth, Mode 2 = Auto-Track Eorzea Sun/Moon)
+        // 2. Always compute Eorzea Sun/Moon world direction (used by Contact Shadows & optional Sun-Track Rim Light).
+        var isDay = CurrentEorzeaHour >= 6f && CurrentEorzeaHour < 18f;
+        var arc = isDay
+            ? (CurrentEorzeaHour - 6f) / 12f
+            : ((CurrentEorzeaHour >= 18f ? CurrentEorzeaHour - 18f : CurrentEorzeaHour + 6f) / 12f);
+        var sunAngle = arc * MathF.PI; // 0 = East horizon, PI/2 = zenith, PI = West horizon
+        var horiz = MathF.Cos(sunAngle);
+        var elev = MathF.Max(0.25f, MathF.Sin(sunAngle) * 0.80f);
+        EorzeaSunWorldDir = Vector3.Normalize(new Vector3(horiz, elev, 0.35f));
+
+        // 3. World-Space Rim Light Direction (Mode 1 = World-Locked Azimuth, Mode 2 = Auto-Track Eorzea Sun/Moon)
         if (Config.StudioRimDirMode == 1)
         {
             var rad = Config.StudioRimAzimuthDeg * (MathF.PI / 180f);
@@ -308,19 +330,101 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         else if (Config.StudioRimDirMode == 2)
         {
-            // Eorzea sun rises East (+X) at 06:00, peaks overhead at 12:00, sets West (-X) at 18:00; moon follows night arc.
-            var isDay = CurrentEorzeaHour >= 6f && CurrentEorzeaHour < 18f;
-            var arc = isDay
-                ? (CurrentEorzeaHour - 6f) / 12f
-                : ((CurrentEorzeaHour >= 18f ? CurrentEorzeaHour - 18f : CurrentEorzeaHour + 6f) / 12f);
-            var sunAngle = arc * MathF.PI; // 0 = East horizon, PI/2 = zenith, PI = West horizon
             var offsetRad = Config.StudioRimAzimuthDeg * (MathF.PI / 180f);
-            var horiz = MathF.Cos(sunAngle);
-            var elev = MathF.Max(0.22f, MathF.Sin(sunAngle) * 0.78f);
             var x = horiz * MathF.Cos(offsetRad) - 0.35f * MathF.Sin(offsetRad);
             var z = horiz * MathF.Sin(offsetRad) + 0.35f * MathF.Cos(offsetRad);
             StudioWorldRimDir = Vector3.Normalize(new Vector3(x, elev, z));
         }
+        else
+        {
+            StudioWorldRimDir = EorzeaSunWorldDir;
+        }
+    }
+
+    public bool ApplyPresetShareCodeSmooth(string code, out string message)
+    {
+        var dur = Math.Clamp(Config.PresetTransitionSeconds, 0f, 10f);
+        if (dur < 0.08f)
+        {
+            _crossfadeActive = false;
+            var ok = Config.TryImportShareCode(code, out message);
+            if (ok) SaveConfigAndSync();
+            return ok;
+        }
+
+        if (!Config.TryDeserializeShareCode(code, out var target) || target == null)
+        {
+            message = "预设解析失败";
+            return false;
+        }
+
+        _crossfadeFrom = Config.CloneVisualSnapshot();
+        _crossfadeTo = target;
+        _crossfadeTargetCode = code;
+        _crossfadeElapsed = 0f;
+        _crossfadeDuration = dur;
+        _crossfadeActive = true;
+
+        // Enable target passes immediately at 0 intensity if they are fading in so there is no pop.
+        if (target.FogEnabled && !Config.FogEnabled) { Config.FogEnabled = true; _crossfadeFrom.FogDensity = 0f; _crossfadeFrom.FogMaxOpacity = 0f; }
+        if (target.BloomEnabled && !Config.BloomEnabled) { Config.BloomEnabled = true; _crossfadeFrom.BloomIntensity = 0f; _crossfadeFrom.AnamorphicStrength = 0f; _crossfadeFrom.HalationStrength = 0f; }
+        if (target.SsrEnabled && !Config.SsrEnabled) { Config.SsrEnabled = true; _crossfadeFrom.SsrStrength = 0f; }
+        if (target.SsgiEnabled && !Config.SsgiEnabled) { Config.SsgiEnabled = true; _crossfadeFrom.SsgiBounceIntensity = 0f; _crossfadeFrom.SsgiAoIntensity = 0f; }
+
+        message = $"平滑过渡中 ({dur:F1}s)...";
+        return true;
+    }
+
+    private bool UpdatePresetCrossfade(float dt)
+    {
+        if (!_crossfadeActive || _crossfadeFrom == null || _crossfadeTo == null)
+            return false;
+
+        _crossfadeElapsed += Math.Clamp(dt, 0.001f, 0.1f);
+        var u = Math.Clamp(_crossfadeElapsed / Math.Max(_crossfadeDuration, 0.05f), 0f, 1f);
+        var t = u * u * (3f - 2f * u); // Smoothstep
+
+        var a = _crossfadeFrom;
+        var b = _crossfadeTo;
+
+        static float Lerp(float x, float y, float k) => x + (y - x) * k;
+
+        Config.SsgiBounceIntensity = Lerp(a.SsgiBounceIntensity, b.SsgiEnabled ? b.SsgiBounceIntensity : 0f, t);
+        Config.SsgiAoIntensity = Lerp(a.SsgiAoIntensity, b.SsgiEnabled ? b.SsgiAoIntensity : 0f, t);
+        Config.ContactShadowIntensity = Lerp(a.ContactShadowIntensity, b.ContactShadowEnabled ? b.ContactShadowIntensity : 0f, t);
+
+        Config.FogDensity = Lerp(a.FogDensity, b.FogEnabled ? b.FogDensity : 0f, t);
+        Config.FogStartDist = Lerp(a.FogStartDist, b.FogStartDist, t);
+        Config.FogMaxOpacity = Lerp(a.FogMaxOpacity, b.FogEnabled ? b.FogMaxOpacity : 0f, t);
+        Config.FogHeightFalloff = Lerp(a.FogHeightFalloff, b.FogHeightFalloff, t);
+        Config.FogColor = Vector3.Lerp(a.FogColor, b.FogColor, t);
+
+        Config.BloomThreshold = Lerp(a.BloomThreshold, b.BloomThreshold, t);
+        Config.BloomIntensity = Lerp(a.BloomIntensity, b.BloomEnabled ? b.BloomIntensity : 0f, t);
+        Config.BloomRadius = Lerp(a.BloomRadius, b.BloomRadius, t);
+        Config.AnamorphicStrength = Lerp(a.AnamorphicStrength, b.BloomEnabled ? b.AnamorphicStrength : 0f, t);
+        Config.AnamorphicTint = Vector3.Lerp(a.AnamorphicTint, b.AnamorphicTint, t);
+        Config.HalationStrength = Lerp(a.HalationStrength, b.BloomEnabled ? b.HalationStrength : 0f, t);
+
+        Config.ColorTemp = Lerp(a.ColorTemp, b.ColorTemp, t);
+        Config.ColorTint = Lerp(a.ColorTint, b.ColorTint, t);
+        Config.Saturation = Lerp(a.Saturation, b.Saturation, t);
+        Config.Contrast = Lerp(a.Contrast, b.Contrast, t);
+        Config.Vignette = Lerp(a.Vignette, b.Vignette, t);
+        Config.FilmGrain = Lerp(a.FilmGrain, b.FilmGrain, t);
+        Config.SplitStrength = Lerp(a.SplitStrength, b.SplitStrength, t);
+        Config.ShadowTint = Vector3.Lerp(a.ShadowTint, b.ShadowTint, t);
+        Config.HighlightTint = Vector3.Lerp(a.HighlightTint, b.HighlightTint, t);
+        Config.SsrStrength = Lerp(a.SsrStrength, b.SsrEnabled ? b.SsrStrength : 0f, t);
+
+        if (u >= 1f)
+        {
+            _crossfadeActive = false;
+            Config.TryImportShareCode(_crossfadeTargetCode, out _);
+            _pluginInterface.SavePluginConfig(Config);
+        }
+
+        return true;
     }
 
     private void TryApplyEnvAutoPreset()
@@ -357,10 +461,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         _lastAppliedEnvBucket = bucket;
         if (Config.SavedPresets.TryGetValue(targetPreset, out var code))
         {
-            if (Config.TryImportShareCode(code, out _))
-            {
-                SyncParametersToGpu();
-            }
+            ApplyPresetShareCodeSmooth(code, out _);
         }
     }
 
@@ -397,6 +498,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;
         studioCompute.UseWorldRimDir = Config.StudioRimDirMode != 0;
         studioCompute.WorldRimDir = StudioWorldRimDir;
+        studioCompute.SunWorldDir = EorzeaSunWorldDir;
 
         if (HoldToCompareVanilla)
         {

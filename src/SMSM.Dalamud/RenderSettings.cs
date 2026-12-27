@@ -12,6 +12,7 @@ public struct SsgiComputeSettings : IEquatable<SsgiComputeSettings>
     public float BounceIntensity;
     public float AoIntensity;
     public float Thickness;
+    public float TemporalBlend;
 
     public bool Equals(SsgiComputeSettings other) =>
         Enabled == other.Enabled &&
@@ -19,10 +20,11 @@ public struct SsgiComputeSettings : IEquatable<SsgiComputeSettings>
         MaxDistance == other.MaxDistance &&
         BounceIntensity == other.BounceIntensity &&
         AoIntensity == other.AoIntensity &&
-        Thickness == other.Thickness;
+        Thickness == other.Thickness &&
+        TemporalBlend == other.TemporalBlend;
 
     public override bool Equals(object? obj) => obj is SsgiComputeSettings other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Enabled, RadiusPx, MaxDistance, BounceIntensity, AoIntensity, Thickness);
+    public override int GetHashCode() => HashCode.Combine(Enabled, RadiusPx, MaxDistance, BounceIntensity, AoIntensity, Thickness, TemporalBlend);
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -69,11 +71,15 @@ public struct StudioAtmoSettings
     public Vector3 AnchorWorldPos;
     public bool UseWorldRimDir;
     public Vector3 WorldRimDir;
+    public bool ContactShadowEnabled;
+    public float ContactShadowIntensity;
+    public Vector3 SunWorldDir;
 
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
-        (FogEnabled && FogDensity > 0.001f);
+        (FogEnabled && FogDensity > 0.001f) ||
+        (ContactShadowEnabled && ContactShadowIntensity > 0.001f);
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -86,8 +92,9 @@ public struct BloomSettings
     public float Radius;
     public float AnamorphicStrength;
     public Vector3 AnamorphicTint;
+    public float HalationStrength;
 
-    public readonly bool AnyActive => Enabled && (Intensity > 0.001f || AnamorphicStrength > 0.001f);
+    public readonly bool AnyActive => Enabled && (Intensity > 0.001f || AnamorphicStrength > 0.001f || HalationStrength > 0.001f);
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -38,7 +38,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct BlurParamsCb
     {
-        public float InvW, InvH, Pad0, Pad1;
+        public float InvW, InvH, TemporalBlend, HasHistory;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -66,6 +66,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float UseWorldAnchor;
         public Vector3 WorldRimDir;
         public float UseWorldRimDir;
+        public Vector3 SunWorldDir;
+        public float ContactShadowInt;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -73,7 +75,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         public float InvQuarterW, InvQuarterH, Threshold, SoftKnee;
         public float BloomIntensity, BloomRadius, AnamorphicStrength, AnamorphicTintR;
-        public float AnamorphicTintG, AnamorphicTintB, Pad0, Pad1;
+        public float AnamorphicTintG, AnamorphicTintB, HalationStrength, Pad1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -132,11 +134,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Texture2D* _fallbackTex;
     private ID3D11ShaderResourceView* _fallbackSrv;
 
-    // Half-res ping-pong targets for SSGI.
+    // Half-res ping-pong + temporal history targets for SSGI.
     private uint _halfWidth, _halfHeight;
-    private ID3D11Texture2D* _rawTex, _blurTex;
+    private ID3D11Texture2D* _rawTex, _blurTex, _historyTex;
     private ID3D11UnorderedAccessView* _rawUav, _blurUav;
-    private ID3D11ShaderResourceView* _rawSrv, _blurSrv;
+    private ID3D11ShaderResourceView* _rawSrv, _blurSrv, _historySrv;
+    private bool _hasValidHistory;
 
     // Full-res ping-pong targets for Compute Cinema DoF + Tent.
     private uint _dofWidth, _dofHeight;
@@ -173,7 +176,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11ShaderResourceView* _capturedDepthSrv;
     private ID3D11ShaderResourceView* _capturedNormalSrv;
     private ID3D11Buffer* _cameraSnapshotCb;
+    private ID3D11Buffer* _prevCameraSnapshotCb;
     private uint _cameraSnapshotSize;
+    private bool _hasPrevCamera;
     private volatile bool _capturedThisFrame;
     private volatile bool _capturedPriorityThisFrame;
     private int _gbufferMissedFrames;
@@ -603,19 +608,27 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
                     context->CSSetShaderResources(0, 3, nullSrvs);
 
-                    var blurCb = _blurParamsCb;
-                    var srvs2 = stackalloc ID3D11ShaderResourceView*[3] { _rawSrv, _capturedDepthSrv, _capturedNormalSrv };
+                    var nullSrvs4 = stackalloc ID3D11ShaderResourceView*[4] { null, null, null, null };
+                    var nullCbs3 = stackalloc ID3D11Buffer*[3] { null, null, null };
+                    var blurCbs = stackalloc ID3D11Buffer*[3] { _blurParamsCb, _cameraSnapshotCb, _prevCameraSnapshotCb };
+                    var srvs2 = stackalloc ID3D11ShaderResourceView*[4] { _rawSrv, _capturedDepthSrv, _capturedNormalSrv, _historySrv };
                     var uav2 = _blurUav;
 
                     context->CSSetShader(_blurCs, null, 0);
-                    context->CSSetConstantBuffers(0, 1, &blurCb);
-                    context->CSSetShaderResources(0, 3, srvs2);
+                    context->CSSetConstantBuffers(0, 3, blurCbs);
+                    context->CSSetShaderResources(0, 4, srvs2);
                     context->CSSetUnorderedAccessViews(0, 1, &uav2, null);
                     context->Dispatch(groupsX, groupsY, 1);
 
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                    context->CSSetShaderResources(0, 3, nullSrvs);
-                    context->CSSetConstantBuffers(0, 2, nullCbs);
+                    context->CSSetShaderResources(0, 4, nullSrvs4);
+                    context->CSSetConstantBuffers(0, 3, nullCbs3);
+
+                    if (_historyTex != null && _blurTex != null)
+                    {
+                        context->CopyResource((ID3D11Resource*)_historyTex, (ID3D11Resource*)_blurTex);
+                        _hasValidHistory = true;
+                    }
 
                     var finalSrv = _blurSrv;
                     context->PSSetShaderResources(SsgiSrvSlot, 1, &finalSrv);
@@ -708,6 +721,18 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 context->End((ID3D11Asynchronous*)q.Disjoint);
                 q.Issued = true;
                 _timerIndex = (_timerIndex + 1) % QueryRingSize;
+            }
+
+            // Snapshot current camera buffer into previous-frame camera buffer for next frame's Temporal Reprojection.
+            if (canUse3D && _cameraSnapshotCb != null && _prevCameraSnapshotCb != null)
+            {
+                context->CopyResource((ID3D11Resource*)_prevCameraSnapshotCb, (ID3D11Resource*)_cameraSnapshotCb);
+                _hasPrevCamera = true;
+            }
+            else
+            {
+                _hasPrevCamera = false;
+                _hasValidHistory = false;
             }
 
             context->CSSetShader(null, null, 0);
@@ -824,6 +849,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
             UseWorldAnchor = cfg.UseWorldAnchor ? 1f : 0f,
             WorldRimDir = cfg.WorldRimDir,
             UseWorldRimDir = cfg.UseWorldRimDir ? 1f : 0f,
+            SunWorldDir = cfg.SunWorldDir,
+            ContactShadowInt = cfg.ContactShadowEnabled ? Math.Clamp(cfg.ContactShadowIntensity, 0f, 1f) : 0f,
         };
         WriteCb(context, _studioParamsCb, cb);
     }
@@ -842,6 +869,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             AnamorphicTintR = cfg.AnamorphicTint.X,
             AnamorphicTintG = cfg.AnamorphicTint.Y,
             AnamorphicTintB = cfg.AnamorphicTint.Z,
+            HalationStrength = Math.Clamp(cfg.HalationStrength, 0f, 1.5f),
         };
         WriteCb(context, _bloomParamsCb, cb);
     }
@@ -881,10 +909,16 @@ public sealed unsafe class SsgiPipeline : IDisposable
             MaxDistance = Math.Clamp(cfg.MaxDistance, 0.5f, 16f),
             BounceIntensity = Math.Clamp(cfg.BounceIntensity, 0f, 4f),
             AoIntensity = Math.Clamp(cfg.AoIntensity, 0f, 2f),
-            FrameIndex = _frameIndex,
+            FrameIndex = cfg.TemporalBlend > 0.01f ? _frameIndex : 0u,
             Thickness = Math.Clamp(cfg.Thickness, 0.25f, 4f),
         });
-        WriteCb(context, _blurParamsCb, new BlurParamsCb { InvW = 1f / halfW, InvH = 1f / halfH });
+        WriteCb(context, _blurParamsCb, new BlurParamsCb
+        {
+            InvW = 1f / halfW,
+            InvH = 1f / halfH,
+            TemporalBlend = Math.Clamp(cfg.TemporalBlend, 0f, 0.92f),
+            HasHistory = (_hasValidHistory && _hasPrevCamera && _historySrv != null) ? 1f : 0f,
+        });
     }
 
     private static void WriteCb<T>(ID3D11DeviceContext* context, ID3D11Buffer* cb, T value) where T : unmanaged
@@ -1068,10 +1102,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     private bool EnsureCameraSnapshotBuffer(uint byteWidth)
     {
-        if (_cameraSnapshotCb != null && _cameraSnapshotSize == byteWidth)
+        if (_cameraSnapshotCb != null && _prevCameraSnapshotCb != null && _cameraSnapshotSize == byteWidth)
             return true;
 
-        if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; _cameraSnapshotSize = 0; }
+        if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; }
+        if (_prevCameraSnapshotCb != null) { _prevCameraSnapshotCb->Release(); _prevCameraSnapshotCb = null; }
+        _cameraSnapshotSize = 0;
+        _hasPrevCamera = false;
 
         var desc = new D3D11_BUFFER_DESC
         {
@@ -1080,10 +1117,17 @@ public sealed unsafe class SsgiPipeline : IDisposable
             BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
         };
         ID3D11Buffer* buf = null;
+        ID3D11Buffer* prevBuf = null;
         if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
             return false;
+        if (_device->CreateBuffer(&desc, null, &prevBuf).FAILED || prevBuf == null)
+        {
+            buf->Release();
+            return false;
+        }
 
         _cameraSnapshotCb = buf;
+        _prevCameraSnapshotCb = prevBuf;
         _cameraSnapshotSize = byteWidth;
         return true;
     }
@@ -1129,7 +1173,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     private bool EnsureHalfResTargets(uint width, uint height)
     {
-        if (_rawTex != null && _blurTex != null && _halfWidth == width && _halfHeight == height)
+        if (_rawTex != null && _blurTex != null && _historyTex != null && _halfWidth == width && _halfHeight == height)
             return true;
 
         ReleaseHalfResTargets();
@@ -1141,12 +1185,24 @@ public sealed unsafe class SsgiPipeline : IDisposable
             Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
             BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
         };
+        var histDesc = desc;
+        histDesc.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE;
+
+        ID3D11Texture2D* hTex = null;
+        ID3D11ShaderResourceView* hSrv = null;
         if (!CreatePingPongTarget(&desc, out _rawTex, out _rawUav, out _rawSrv) ||
-            !CreatePingPongTarget(&desc, out _blurTex, out _blurUav, out _blurSrv))
+            !CreatePingPongTarget(&desc, out _blurTex, out _blurUav, out _blurSrv) ||
+            _device->CreateTexture2D(&histDesc, null, &hTex).FAILED || hTex == null ||
+            _device->CreateShaderResourceView((ID3D11Resource*)hTex, null, &hSrv).FAILED || hSrv == null)
         {
+            if (hSrv != null) hSrv->Release();
+            if (hTex != null) hTex->Release();
             ReleaseHalfResTargets();
             return false;
         }
+        _historyTex = hTex;
+        _historySrv = hSrv;
+        _hasValidHistory = false;
         _halfWidth = width;
         _halfHeight = height;
         return true;
@@ -1243,6 +1299,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
     private void ReleaseHalfResTargets()
     {
+        if (_historySrv != null) { _historySrv->Release(); _historySrv = null; }
+        if (_historyTex != null) { _historyTex->Release(); _historyTex = null; }
+        _hasValidHistory = false;
         if (_rawSrv != null) { _rawSrv->Release(); _rawSrv = null; }
         if (_rawUav != null) { _rawUav->Release(); _rawUav = null; }
         if (_rawTex != null) { _rawTex->Release(); _rawTex = null; }
@@ -1295,7 +1354,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
 
         ReleaseCapturedGBuffer();
-        if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; _cameraSnapshotSize = 0; }
+        if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; }
+        if (_prevCameraSnapshotCb != null) { _prevCameraSnapshotCb->Release(); _prevCameraSnapshotCb = null; }
+        _cameraSnapshotSize = 0;
+        _hasPrevCamera = false;
         ReleaseHalfResTargets();
         ReleaseDofTarget();
         ReleaseTarget(ref _studioWidth, ref _studioHeight, ref _studioTex, ref _studioUav, ref _studioSrv);

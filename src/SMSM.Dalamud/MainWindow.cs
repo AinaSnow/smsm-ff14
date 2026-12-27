@@ -24,7 +24,7 @@ public sealed class MainWindow : Window
     private string _lutFeedback = string.Empty;
 
     public MainWindow(Plugin plugin)
-        : base("SMSM Native Shader Studio (r12.7)##SMSMMainWindow")
+        : base("SMSM Native Shader Studio (r13-dev)##SMSMMainWindow")
     {
         _plugin = plugin;
         SizeConstraints = new WindowSizeConstraints
@@ -226,6 +226,15 @@ public sealed class MainWindow : Window
             changed |= DrawPresetBindingCombo("雨天优先", arr, config.PresetForRain, v => config.PresetForRain = v);
         }
 
+        var transSec = config.PresetTransitionSeconds;
+        if (ImGui.SliderFloat("预设切换平滑渐变时长 (秒)", ref transSec, 0f, 6f, transSec < 0.08f ? "瞬间切换" : "%.1f 秒"))
+        {
+            config.PresetTransitionSeconds = transSec;
+            changed = true;
+        }
+        if (_plugin.IsCrossfadingPreset)
+            ImGui.TextColored(new Vector4(0.45f, 0.90f, 0.65f, 1.0f), $"正在平滑过渡预设... {_plugin.CrossfadeProgress * 100f:F0}%");
+
         ImGui.Separator();
         ImGui.TextUnformatted("自定义预设与分享码");
 
@@ -269,10 +278,9 @@ public sealed class MainWindow : Window
             {
                 if (ImGui.SmallButton($"应用##{name}"))
                 {
-                    if (config.TryImportShareCode(code, out var msg))
+                    if (_plugin.ApplyPresetShareCodeSmooth(code, out var msg))
                     {
-                        _presetFeedback = $"已应用：{name}";
-                        changed = true;
+                        _presetFeedback = $"正在应用 {name}（{msg}）";
                     }
                     else
                     {
@@ -325,7 +333,23 @@ public sealed class MainWindow : Window
             if (ImGui.SliderFloat("最大作用距离 (m)", ref maxD, 1.0f, 12.0f, "%.1f m")) { config.SsgiMaxDistance = maxD; changed = true; }
             var thick = config.SsgiThickness;
             if (ImGui.SliderFloat("深度厚度阈值 (m)", ref thick, 0.25f, 4.0f, "%.2f m")) { config.SsgiThickness = thick; changed = true; }
+            var tempOn = config.SsgiTemporalEnabled;
+            if (ImGui.Checkbox("启用时域重投影降噪（Temporal SSGI，更丝滑零噪点）", ref tempOn)) { config.SsgiTemporalEnabled = tempOn; changed = true; }
+            if (config.SsgiTemporalEnabled)
+            {
+                var tb = config.SsgiTemporalBlend;
+                if (ImGui.SliderFloat("时域混合强度", ref tb, 0.2f, 0.90f, "%.2f")) { config.SsgiTemporalBlend = tb; changed = true; }
+            }
             ImGui.EndDisabled();
+
+            ImGui.Spacing();
+            var csOn = config.ContactShadowEnabled;
+            if (ImGui.Checkbox("启用屏幕空间接触阴影（脚底/衣褶微阴影，防漂浮）", ref csOn)) { config.ContactShadowEnabled = csOn; changed = true; }
+            if (config.ContactShadowEnabled)
+            {
+                var csi = config.ContactShadowIntensity;
+                if (ImGui.SliderFloat("接触阴影强度", ref csi, 0f, 1.0f, "%.2f")) { config.ContactShadowIntensity = csi; changed = true; }
+            }
         }
 
         // 3D Virtual Studio Lighting (Soft Fill + Rim Light)
@@ -617,6 +641,8 @@ public sealed class MainWindow : Window
             if (ImGui.SliderFloat("宽银幕横向拉丝光晕", ref ana, 0f, 2.0f, "%.2f")) { config.AnamorphicStrength = ana; changed = true; }
             var at = config.AnamorphicTint;
             if (ImGui.ColorEdit3("拉丝光晕色泽", ref at)) { config.AnamorphicTint = at; changed = true; }
+            var hal = config.HalationStrength;
+            if (ImGui.SliderFloat("35mm 胶片红晕 (Film Halation)", ref hal, 0f, 1.5f, "%.2f")) { config.HalationStrength = hal; changed = true; }
             ImGui.EndDisabled();
         }
 

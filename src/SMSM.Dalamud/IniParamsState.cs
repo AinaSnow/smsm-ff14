@@ -81,6 +81,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             BounceIntensity = Math.Clamp(config.SsgiBounceIntensity, 0f, 4f),
             AoIntensity = Math.Clamp(config.SsgiAoIntensity, 0f, 2f),
             Thickness = Math.Clamp(config.SsgiThickness, 0.25f, 4f),
+            TemporalBlend = config.SsgiTemporalEnabled ? Math.Clamp(config.SsgiTemporalBlend, 0f, 0.92f) : 0f,
         };
 
         var useTargetLock = config.ComputeDofTrackTarget && trackedTargetDistance.HasValue;
@@ -119,6 +120,8 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             FogMaxOpacity = Math.Clamp(config.FogMaxOpacity, 0f, 0.85f),
             FogColor = config.FogColor,
             FogHeightFalloff = Math.Clamp(config.FogHeightFalloff, 0f, 1f),
+            ContactShadowEnabled = active && config.ContactShadowEnabled && sceneMode != SceneMode.Duty,
+            ContactShadowIntensity = Math.Clamp(config.ContactShadowIntensity, 0f, 1f),
         };
 
         bloomCompute = new BloomSettings
@@ -130,6 +133,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             Radius = Math.Clamp(config.BloomRadius, 0.5f, 4f),
             AnamorphicStrength = Math.Clamp(config.AnamorphicStrength, 0f, 2.5f),
             AnamorphicTint = config.AnamorphicTint,
+            HalationStrength = Math.Clamp(config.HalationStrength, 0f, 1.5f),
         };
 
         var effectiveWetness = config.SsrAutoRainWetness

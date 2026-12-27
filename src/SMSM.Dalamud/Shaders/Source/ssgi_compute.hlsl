@@ -68,8 +68,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 viewPos = ReconstructViewPos(uv, centerDepth);
     float3 viewNormal = ReconstructViewNormal(uv);
 
-    // Subtle per-pixel angle rotation using interleaved gradient noise (smoothed by bilateral blur).
-    float ign = InterleavedGradientNoise(float2(tid.xy));
+    // Per-pixel + temporal interleaved gradient noise (when FrameIndex rotates, Temporal Reprojection
+    // accumulates 4x-8x effective samples across frames for path-traced smoothness).
+    float2 jitterPos = float2(tid.xy) + float2((FrameIndex & 15u) * 5.588238, ((FrameIndex >> 4) & 15u) * 5.588238);
+    float ign = InterleavedGradientNoise(jitterPos);
     float baseAngle = ign * (2.0 * PI);
     float jitterStep = frac(ign * 7.31 + 0.37);
 

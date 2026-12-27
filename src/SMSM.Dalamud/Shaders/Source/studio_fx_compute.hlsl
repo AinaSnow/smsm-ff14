@@ -3,7 +3,7 @@
 
 cbuffer Camera : register(b0)
 {
-    float4 camera[18]; // camera[0..2] = m_ViewMatrix, camera[14..17] = m_InverseProjectionMatrix
+    float4 camera[22]; // 0..2 = View, 3..5 = InvView, 14..17 = InvProj, 18..21 = Proj
 }
 
 cbuffer StudioAtmoParams : register(b1)
@@ -29,6 +29,8 @@ cbuffer StudioAtmoParams : register(b1)
     float  UseWorldAnchor;    // >0.5 = measure light distance from AnchorWorldPos instead of camera
     float3 WorldRimDir;       // World-space normalized rim light direction (sun/moon or locked world azimuth)
     float  UseWorldRimDir;    // >0.5 = transform WorldRimDir into view space
+    float3 SunWorldDir;       // World-space Eorzea Sun/Moon direction for Screen-Space Contact Shadows
+    float  ContactShadowInt;  // 0..1.0 Screen-Space Contact Shadow intensity
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
@@ -57,6 +59,27 @@ float3 ViewToWorldPos(float3 vp)
 {
     float4 v4 = float4(vp, 1.0);
     return float3(dot(camera[3], v4), dot(camera[4], v4), dot(camera[5], v4));
+}
+
+bool ProjectViewToUV(float3 vp, out float2 uv)
+{
+    float4 p = float4(vp, 1.0);
+    float x = dot(camera[18], p);
+    float y = dot(camera[19], p);
+    float w = dot(camera[21], p);
+    if (w <= 1e-4)
+    {
+        uv = 0.0;
+        return false;
+    }
+    float2 ndc = float2(x, y) / w;
+    uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    return all(uv > 0.002) && all(uv < 0.998);
+}
+
+float Ign(float2 p)
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
 
 [numthreads(8, 8, 1)]
@@ -138,6 +161,43 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
         float sideMask = saturate(dot(viewNormal, rimLightDir) * 0.65 + 0.45);
         lin += RimColor * (RimIntensity * 0.65 * fresnel * sideMask * distMask) * lerp(reflectance, 1.0, 0.35);
+    }
+
+    // 2.5 Screen-Space Contact Shadows (10-step short-range raymarch toward Eorzea Sun/Moon to ground feet & crevices).
+    if (ContactShadowInt > 0.001 && dist < 35.0)
+    {
+        float3 sunV = float3(dot(camera[0].xyz, SunWorldDir), dot(camera[1].xyz, SunWorldDir), dot(camera[2].xyz, SunWorldDir));
+        sunV *= rsqrt(max(dot(sunV, sunV), 1e-8));
+        float ndotl = dot(viewNormal, sunV);
+        if (ndotl > 0.05)
+        {
+            float jitter = Ign(float2(tid.xy));
+            float rayLen = lerp(0.28, 0.65, saturate(dist / 20.0));
+            float occ = 0.0;
+            [unroll] for (int s = 0; s < 10; ++s)
+            {
+                float t = ((float)s + 0.35 + 0.5 * jitter) / 10.0;
+                float3 sampleVP = viewPos + sunV * (t * t * rayLen);
+                float2 suv;
+                if (!ProjectViewToUV(sampleVP, suv))
+                    break;
+                float sDepth = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
+                if (sDepth <= 1e-5)
+                    continue;
+                float3 hitVP = ReconstructViewPos(suv, sDepth);
+                float dz = sampleVP.z - hitVP.z; // View-space Z is negative forward; closer surface has larger (less negative) Z
+                // In FF14 right-handed view space, closer = less negative Z, so hitVP.z > sampleVP.z means hit is closer to camera.
+                float blocker = hitVP.z - sampleVP.z;
+                if (blocker > 0.018 && blocker < 0.22)
+                {
+                    float fade = saturate(1.0 - t * 0.75) * saturate(1.0 - (blocker - 0.018) / 0.20);
+                    occ = max(occ, fade);
+                }
+            }
+            float distFade = saturate(1.0 - smoothstep(22.0, 35.0, dist));
+            float shadowFactor = 1.0 - occ * saturate(ContactShadowInt) * distFade * 0.52;
+            lin *= shadowFactor;
+        }
     }
 
     // 3. 3D Depth & Height Atmosphere Fog (exponential distance fog with vertical fade).

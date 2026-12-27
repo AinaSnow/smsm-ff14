@@ -12,7 +12,8 @@ cbuffer BloomParams : register(b0)
     float  AnamorphicTintR;    // Anamorphic streak RGB tint (classic cinema blue/cyan or warm gold)
     float  AnamorphicTintG;
     float  AnamorphicTintB;
-    float2 Padding;
+    float  HalationStrength;   // 0..1.5 35mm cinema film warm red-amber halation around intense lights
+    float  Padding;
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
@@ -106,6 +107,30 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
         float3 tint = float3(AnamorphicTintR, AnamorphicTintG, AnamorphicTintB);
         bloomAccum += (streak / max(swSum, 1e-5)) * tint * (AnamorphicStrength * 0.45);
+    }
+
+    // 3. 35mm Cinema Film Halation (warm red-amber emulsion bleed around intense bright lights/fire/lanterns).
+    if (HalationStrength > 0.001)
+    {
+        float3 halAccum = 0.0;
+        float hSum = 0.0;
+        float halThresh = max(Threshold * 1.65, 2.0);
+        float2 halStep = InvQuarterRes * (2.6 * clamp(BloomRadius, 0.9, 2.2));
+        static const float2 HalRing[8] = {
+            float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
+            float2(0.7071, 0.7071), float2(-0.7071, 0.7071),
+            float2(0.7071, -0.7071), float2(-0.7071, -0.7071)
+        };
+        [unroll] for (int h = 0; h < 8; ++h)
+        {
+            float3 hs = ExtractBrightWithThreshold(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + HalRing[h] * halStep), 0.0).rgb, halThresh);
+            halAccum += hs;
+            hSum += 1.0;
+        }
+        // Classic Kodak Vision3 red-orange backing-layer scatter tint
+        float3 halColor = float3(1.0, 0.24, 0.06);
+        float halLuma = dot(halAccum / hSum, float3(0.2126, 0.7152, 0.0722));
+        bloomAccum += halColor * (halLuma * HalationStrength * 0.55);
     }
 
     OutBloom[tid.xy] = float4(max(bloomAccum, 0.0), 1.0);
