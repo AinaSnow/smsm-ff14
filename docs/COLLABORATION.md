@@ -1,5 +1,7 @@
 # SMSM Native Shader Studio — 双搭档精简协作指南
 
+> **发布规则**　项目负责人明确批准发版前，线上仅允许推送 Git 分支。不得创建或发布 Release、推送发布标签、触发自动发版或更新线上插件分发。可以在本地构建 Release 配置、打包和验收。下文各阶段的发版计划均须遵守这条规则。
+
 > 适用于当前实际协作阵容：**项目负责人（你） + 两位 AI 搭档**。
 > 完整产品愿景见 [ROADMAP-NATIVE.md](ROADMAP-NATIVE.md)；若未来扩展到多并发 Agent，可按需查阅细粒度参考表 [docs/parallel/README.md](parallel/README.md)。
 

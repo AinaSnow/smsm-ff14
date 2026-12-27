@@ -190,6 +190,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private volatile bool _capturedThisFrame;
     private volatile bool _capturedPriorityThisFrame;
     private int _gbufferMissedFrames;
+    private uint _captureSeq;
+    private bool _hasFrameworkCameraPose;
+    private CameraPoseSample _lastFrameworkCameraPose;
 
     // Non-stalling 3-frame ring GPU timestamp queries.
     private readonly GpuTimerFrame[] _timerRing = new GpuTimerFrame[QueryRingSize];
@@ -225,6 +228,11 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public long SsrDispatchCount => Volatile.Read(ref _ssrDispatchCount);
     public string CaptureInfo { get; private set; } = "尚未捕获";
     public GpuTimingSnapshot LastTiming => _lastTiming;
+    public uint CaptureSequence => _captureSeq;
+    public long HistoryResetCount => _historyTracker.ResetCount;
+    public long CameraCutCount => _historyTracker.CameraCutCount;
+    public long StaleCaptureRejectCount => _historyTracker.StaleCaptureRejectCount;
+    public long CbWriteFailureCount => _historyTracker.CbWriteFailureCount;
 
     public SsgiPipeline(IPluginLog log)
     {
@@ -364,6 +372,38 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
+    public void NotifyCameraPose(in CameraPoseSample sample)
+    {
+        if (!_hasFrameworkCameraPose)
+        {
+            _lastFrameworkCameraPose = sample;
+            _hasFrameworkCameraPose = true;
+            return;
+        }
+
+        var isCut = TemporalHistoryTracker.IsCameraCut(in _lastFrameworkCameraPose, in sample);
+        _lastFrameworkCameraPose = sample;
+        if (isCut)
+        {
+            lock (_gpuLock)
+            {
+                _historyTracker.NotifyCameraCut();
+            }
+        }
+    }
+
+    public void ClearCameraPose()
+    {
+        if (!_hasFrameworkCameraPose)
+            return;
+        _hasFrameworkCameraPose = false;
+        _lastFrameworkCameraPose = default;
+        lock (_gpuLock)
+        {
+            _historyTracker.InvalidateAll();
+        }
+    }
+
     public void UpdateSettings(
         SsgiComputeSettings ssgi,
         CinemaDofComputeSettings dof,
@@ -438,6 +478,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _capturedDepthSrv = depth;
                 _capturedNormalSrv = normal;
                 _capturedThisFrame = true;
+                _captureSeq = unchecked(_captureSeq + 1u);
+                if (_captureSeq == 0) _captureSeq = 1u;
                 if (isPriorityLighting)
                     _capturedPriorityThisFrame = true;
                 CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(isPriorityLighting ? "[DL]" : "[Auto]")}";
@@ -462,6 +504,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private void ExecuteAndBindLocked(ID3D11DeviceContext* context, bool isImmediateContext)
     {
         var freshGBuffer = _capturedThisFrame;
+        var captureSeq = _captureSeq;
         _capturedThisFrame = false;
         _capturedPriorityThisFrame = false;
         if (freshGBuffer)
@@ -624,9 +667,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
             {
                 var targetHalfW = Math.Max(fullW / 2, 1u);
                 var targetHalfH = Math.Max(fullH / 2, 1u);
-                if (EnsureHalfResTargets(targetHalfW, targetHalfH))
+                if (EnsureHalfResTargets(targetHalfW, targetHalfH) &&
+                    UpdateSsgiConstantBuffers(context, ssgiCfg, targetHalfW, targetHalfH, freshGBuffer, captureSeq))
                 {
-                    UpdateSsgiConstantBuffers(context, ssgiCfg, targetHalfW, targetHalfH);
                     var groupsX = (targetHalfW + 7u) / 8u;
                     var groupsY = (targetHalfH + 7u) / 8u;
 
@@ -660,10 +703,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     context->CSSetShaderResources(0, 4, nullSrvs4);
                     context->CSSetConstantBuffers(0, 3, nullCbs3);
 
-                    if (_historyTex != null && _blurTex != null)
+                    if (freshGBuffer && _historyTex != null && _blurTex != null)
                     {
                         context->CopyResource((ID3D11Resource*)_historyTex, (ID3D11Resource*)_blurTex);
-                        _historyTracker.RecordHistoryWritten(_frameIndex, targetHalfW, targetHalfH);
+                        _historyTracker.RecordHistoryWritten(_frameIndex, captureSeq, targetHalfW, targetHalfH);
+                    }
+                    else if (!freshGBuffer)
+                    {
+                        _historyTracker.RecordStaleCapture();
                     }
                     else
                     {
@@ -766,11 +813,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _timerIndex = (_timerIndex + 1) % QueryRingSize;
             }
 
-            // Snapshot current camera buffer into previous-frame camera buffer for next frame's Temporal Reprojection.
-            if (canUse3D && _cameraSnapshotCb != null && _prevCameraSnapshotCb != null)
+            // Snapshot current camera buffer into previous-frame camera buffer ONLY when this frame had a fresh G-Buffer capture (S01).
+            if (freshGBuffer && HasCapturedGBuffer && _cameraSnapshotCb != null && _prevCameraSnapshotCb != null)
             {
                 context->CopyResource((ID3D11Resource*)_prevCameraSnapshotCb, (ID3D11Resource*)_cameraSnapshotCb);
-                _historyTracker.RecordPrevCameraWritten(_frameIndex);
+                _historyTracker.RecordPrevCameraWritten(_frameIndex, captureSeq);
+            }
+            else if (!freshGBuffer && canUse3D)
+            {
+                _historyTracker.RecordStaleCapture();
             }
             else
             {
@@ -954,9 +1005,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
             WriteCb(context, _dofTentCb, new BlurParamsCb { InvW = 1f / fullW, InvH = 1f / fullH });
     }
 
-    private void UpdateSsgiConstantBuffers(ID3D11DeviceContext* context, SsgiComputeSettings cfg, uint halfW, uint halfH)
+    private bool UpdateSsgiConstantBuffers(
+        ID3D11DeviceContext* context,
+        SsgiComputeSettings cfg,
+        uint halfW,
+        uint halfH,
+        bool freshCapture,
+        uint captureSeq)
     {
-        WriteCb(context, _ssgiParamsCb, new SsgiParamsCb
+        if (!WriteCb(context, _ssgiParamsCb, new SsgiParamsCb
         {
             InvHalfW = 1f / halfW,
             InvHalfH = 1f / halfH,
@@ -966,25 +1023,42 @@ public sealed unsafe class SsgiPipeline : IDisposable
             AoIntensity = Math.Clamp(cfg.AoIntensity, 0f, 2f),
             FrameIndex = cfg.TemporalBlend > 0.01f ? _frameIndex : 0u,
             Thickness = Math.Clamp(cfg.Thickness, 0.25f, 4f),
-        });
-        var useHistory = _historySrv != null && _historyTracker.CanUseHistory(_frameIndex, halfW, halfH);
-        WriteCb(context, _blurParamsCb, new BlurParamsCb
+        }))
+        {
+            _historyTracker.RecordCbWriteFailure();
+            return false;
+        }
+
+        var useHistory = _historySrv != null &&
+                         _historyTracker.CanUseHistory(_frameIndex, captureSeq, halfW, halfH, freshCapture);
+        if (!WriteCb(context, _blurParamsCb, new BlurParamsCb
         {
             InvW = 1f / halfW,
             InvH = 1f / halfH,
             TemporalBlend = Math.Clamp(cfg.TemporalBlend, 0f, 0.92f),
             HasHistory = useHistory ? 1f : 0f,
-        });
+        }))
+        {
+            _historyTracker.RecordCbWriteFailure();
+            return false;
+        }
+
+        return true;
     }
 
-    private static void WriteCb<T>(ID3D11DeviceContext* context, ID3D11Buffer* cb, T value) where T : unmanaged
+    private static bool WriteCb<T>(ID3D11DeviceContext* context, ID3D11Buffer* cb, T value) where T : unmanaged
     {
+        if (cb == null)
+            return false;
+
         D3D11_MAPPED_SUBRESOURCE mapped;
         if (context->Map((ID3D11Resource*)cb, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped).SUCCEEDED && mapped.pData != null)
         {
             Unsafe.WriteUnaligned(mapped.pData, value);
             context->Unmap((ID3D11Resource*)cb, 0);
+            return true;
         }
+        return false;
     }
 
     private void CreateGpuTimerQueries()

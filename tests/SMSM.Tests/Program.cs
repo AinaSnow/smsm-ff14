@@ -18,6 +18,7 @@ void Assert(bool condition, string name)
 }
 
 Console.WriteLine("=== S01: TemporalHistoryTracker Continuity Tests ===");
+R13Regression.History(Assert);
 {
     var h = new TemporalHistoryTracker();
     Assert(!h.CanUseHistory(1, 960, 540), "Initial frame rejects history");
@@ -48,6 +49,7 @@ Console.WriteLine("=== S01: TemporalHistoryTracker Continuity Tests ===");
 }
 
 Console.WriteLine("\n=== S02: PresetRuleEvaluator Priority & Restore Tests ===");
+R13Regression.Presets(Assert);
 {
     var presets = new Dictionary<string, string>
     {
@@ -118,9 +120,11 @@ Console.WriteLine("\n=== S02: PresetRuleEvaluator Priority & Restore Tests ===")
     Assert(m3.Kind == PresetRuleActionKind.ApplyPreset && m3.PresetName == "Night", "Night (22:00) applies Night preset");
 }
 
+var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+Console.WriteLine("\n=== Production method probes ===");
+ProductionPaths.Run(repoRoot, Assert);
 Console.WriteLine("\n=== S03: DxbcInspector Layout Signature Verification Tests ===");
 {
-    var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
     var shaderDir = Path.Combine(repoRoot, "src", "SMSM.Dalamud", "Shaders");
 
     var tonePath = Path.Combine(shaderDir, "72a656dfd52149ad-ps_replace.bin");
@@ -142,6 +146,7 @@ Console.WriteLine("\n=== S03: DxbcInspector Layout Signature Verification Tests 
         Outputs: toneLayout.Outputs);
     Assert(DxbcInspector.IsLayoutCompatibleForFallback(vanillaCandidate, toneLayout, out _),
         "Vanilla candidate with matching game slots (without SMSM custom slots) passes fallback verification");
+    R13Regression.Outputs(Assert, toneBytes, vanillaCandidate, toneLayout);
 
     // Synthetic incompatible candidate: missing b1
     var missingCb1 = vanillaCandidate with

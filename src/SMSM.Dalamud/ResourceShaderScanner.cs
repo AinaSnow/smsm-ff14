@@ -5,7 +5,21 @@ using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
 
 namespace SMSM.Dalamud;
 
-public readonly record struct ScanSummary(int ResourcesVisited, int ShcdVisited, int ShpkVisited, int MatchedShaders, int FallbackVerified = 0, int FallbackRejected = 0);
+/// <summary>
+/// Summary of a ResourceGraph shader scan (S03).
+/// Note: LightingCaptureTriggers counts unique deferred-lighting pixel shader candidate pointers recorded
+/// during scanning (inventory only; runtime G-Buffer capture uses replaced "shadows" shaders and universal Draw fallback).
+/// </summary>
+public readonly record struct ScanSummary(
+    int ResourcesVisited,
+    int ShcdVisited,
+    int ShpkVisited,
+    int MatchedShaders,
+    int FallbackVerified = 0,
+    int FallbackRejected = 0,
+    int ExactMatched = 0,
+    int FallbackRegistered = 0,
+    int LightingCaptureTriggers = 0);
 
 /// <summary>
 /// Scans FF14's live ResourceGraph (ResourceCategory.Shader) so that shaders created BEFORE
@@ -56,9 +70,7 @@ public sealed unsafe class ResourceShaderScanner
         var visited = 0;
         var shcdCount = 0;
         var shpkCount = 0;
-        var matched = 0;
-        var fallbackVerified = 0;
-        var fallbackRejected = 0;
+        var accounting = new DxbcInspector.ShaderScanAccounting();
         LastFallbackNote = string.Empty;
 
         try
@@ -98,12 +110,12 @@ public sealed unsafe class ResourceShaderScanner
                         if (fileName.EndsWith(".shcd", StringComparison.OrdinalIgnoreCase))
                         {
                             shcdCount++;
-                            matched += TryMatchShcd((ShaderCodeResourceHandle*)handle, fileName, hook, allowPathFallback, ref fallbackVerified, ref fallbackRejected);
+                            TryMatchShcd((ShaderCodeResourceHandle*)handle, fileName, hook, allowPathFallback, accounting);
                         }
                         else if (fileName.EndsWith(".shpk", StringComparison.OrdinalIgnoreCase))
                         {
                             shpkCount++;
-                            matched += TryMatchShpk((ShaderPackageResourceHandle*)handle, fileName, hook);
+                            TryMatchShpk((ShaderPackageResourceHandle*)handle, fileName, hook, accounting);
                         }
                     }
                 }
@@ -114,12 +126,26 @@ public sealed unsafe class ResourceShaderScanner
             _log.Error(ex, "[SMSM] Error while scanning ResourceGraph for loaded shaders");
         }
 
-        LastSummary = new ScanSummary(visited, shcdCount, shpkCount, matched, fallbackVerified, fallbackRejected);
-        _log.Information($"[SMSM] ResourceGraph scan complete: visited={visited} (shcd={shcdCount}, shpk={shpkCount}), matched={matched} (fallbackOk={fallbackVerified}, fallbackRejected={fallbackRejected})");
+        LastFallbackNote = accounting.LastFallbackNote;
+        LastSummary = new ScanSummary(
+            ResourcesVisited: visited,
+            ShcdVisited: shcdCount,
+            ShpkVisited: shpkCount,
+            MatchedShaders: accounting.MatchedShaders,
+            FallbackVerified: accounting.FallbackVerified,
+            FallbackRejected: accounting.FallbackRejected,
+            ExactMatched: accounting.ExactMatched,
+            FallbackRegistered: accounting.FallbackRegistered,
+            LightingCaptureTriggers: accounting.LightingCaptureTriggers);
+        _log.Information(
+            $"[SMSM] ResourceGraph scan complete: visited={visited} (shcd={shcdCount}, shpk={shpkCount}), " +
+            $"matched={accounting.MatchedShaders} (exact={accounting.ExactMatched}, fallbackVerified={accounting.FallbackVerified}, " +
+            $"fallbackRegistered={accounting.FallbackRegistered}, fallbackRejected={accounting.FallbackRejected}, duplicateSkipped={accounting.DuplicateSkipped}), " +
+            $"lightingCandidates={accounting.LightingCaptureTriggers}");
         return LastSummary;
     }
 
-    private static readonly Dictionary<string, ulong> ShcdPathFallbackMap = new(StringComparer.OrdinalIgnoreCase)
+    public static readonly IReadOnlyDictionary<string, ulong> ShcdPathFallbackMap = new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase)
     {
         ["shader/sm5/posteffect/ToneMapping.shcd"] = 0x72a656dfd52149adUL,
         ["shader/sm5/posteffect/Vignetting.shcd"] = 0x782e995758bf001dUL,
@@ -127,88 +153,69 @@ public sealed unsafe class ResourceShaderScanner
         ["shader/sm5/posteffect/DepthOfFieldDiscBlur_Update.shcd"] = 0x00f2b6068017c6c6UL,
     };
 
-    private int TryMatchShcd(
+    private void TryMatchShcd(
         ShaderCodeResourceHandle* handle,
         string fileName,
         Dx11ShaderHook hook,
         bool allowPathFallback,
-        ref int fallbackVerified,
-        ref int fallbackRejected)
+        DxbcInspector.ShaderScanAccounting accounting)
     {
         if (handle->Shader == null)
-            return 0;
+            return;
 
         var ps = (PixelShader*)handle->Shader;
         if (ps->DirectXObject == null)
-            return 0;
+            return;
 
         var file = _dataManager.GetFile(fileName);
-        List<DxbcPixelShaderEntry>? entries = null;
-        if (file != null && file.Data.Length >= 32)
-        {
-            entries = DxbcInspector.ExtractPixelShaders(file.Data);
-            if (entries.Count > 0 && _targetHashes.Contains(entries[0].Hash))
-            {
-                return hook.TryRegisterOriginalShader(entries[0].Hash, (nint)ps->DirectXObject, $"ResourceGraph:{fileName}") ? 1 : 0;
-            }
-        }
+        var fileData = file != null ? file.Data.AsSpan() : ReadOnlySpan<byte>.Empty;
 
         // S03 Strict Patch-Resilience Fallback: NEVER blind-replace by path alone.
-        // Require verified DXBC RDEF/ISGN/OSGN layout compatibility against our replacement shader.
-        if (allowPathFallback && ShcdPathFallbackMap.TryGetValue(fileName, out var fallbackHash))
+        // Require verified DXBC RDEF/ISGN/OSGN layout + output semantic compatibility against our replacement shader.
+        var decision = DxbcInspector.EvaluateShcdCandidate(
+            fileData,
+            fileName,
+            allowPathFallback,
+            _targetHashes,
+            ShcdPathFallbackMap,
+            _expectedLayouts);
+
+        var ptr = (nint)ps->DirectXObject;
+        var registered = accounting.RecordShcdOutcome(
+            in decision,
+            ptr,
+            (hash, source) => hook.TryRegisterOriginalShader(hash, ptr, source),
+            fileName);
+
+        if (decision.Kind == DxbcInspector.ShcdMatchKind.RejectedFallback)
         {
-            if (file == null || entries == null || entries.Count == 0)
-            {
-                fallbackRejected++;
-                LastFallbackNote = $"拒绝 {fileName}：无法读取 DXBC 字节码";
-                _log.Warning($"[SMSM] Path fallback REJECTED for {fileName}: unable to read DXBC bytecode.");
-                return 0;
-            }
-
-            if (!_expectedLayouts.TryGetValue(fallbackHash, out var expectedLayout))
-            {
-                fallbackRejected++;
-                LastFallbackNote = $"拒绝 {fileName}：缺少替换着色器布局基线";
-                _log.Warning($"[SMSM] Path fallback REJECTED for {fileName}: missing expected replacement layout baseline.");
-                return 0;
-            }
-
-            var candidateBlob = file.Data.AsSpan(entries[0].Offset, entries[0].Length);
-            if (!DxbcInspector.TryInspectLayout(candidateBlob, out var candidateLayout))
-            {
-                fallbackRejected++;
-                LastFallbackNote = $"拒绝 {fileName}：缺少 DXBC RDEF/ISGN/OSGN 反射信息";
-                _log.Warning($"[SMSM] Path fallback REJECTED for {fileName}: missing DXBC reflection chunks.");
-                return 0;
-            }
-
-            if (!DxbcInspector.IsLayoutCompatibleForFallback(candidateLayout, expectedLayout, out var reason))
-            {
-                fallbackRejected++;
-                LastFallbackNote = $"拒绝 {fileName}：{reason}";
-                _log.Warning($"[SMSM] Path fallback REJECTED for {fileName}: {reason}");
-                return 0;
-            }
-
-            fallbackVerified++;
-            _log.Warning($"[SMSM] Hash mismatch on {fileName}; DXBC layout verified ({reason}), registering via VerifiedPathFallback.");
-            return hook.TryRegisterOriginalShader(fallbackHash, (nint)ps->DirectXObject, $"VerifiedPathFallback:{fileName}") ? 1 : 0;
+            _log.Warning($"[SMSM] Path fallback REJECTED for {fileName}: {decision.Reason}");
         }
-
-        return 0;
+        else if (decision.Kind == DxbcInspector.ShcdMatchKind.VerifiedFallback)
+        {
+            if (registered)
+                _log.Warning($"[SMSM] Hash mismatch on {fileName}; DXBC layout verified ({decision.Reason}), registered via VerifiedPathFallback.");
+            else
+                _log.Warning($"[SMSM] Hash mismatch on {fileName}; DXBC layout verified ({decision.Reason}), but registration was skipped/rejected ({accounting.LastFallbackNote}).");
+        }
     }
 
-    private int TryMatchShpk(ShaderPackageResourceHandle* handle, string fileName, Dx11ShaderHook hook)
+    private void TryMatchShpk(
+        ShaderPackageResourceHandle* handle,
+        string fileName,
+        Dx11ShaderHook hook,
+        DxbcInspector.ShaderScanAccounting accounting)
     {
         var pkg = handle->ShaderPackage;
         if (pkg == null)
-            return 0;
+            return;
 
         var psCount = (int)pkg->PixelShaders.Vector.LongCount;
         if (psCount <= 0)
-            return 0;
+            return;
 
-        // Register deferred lighting packages (including indoor point/spot/ambient lights) as capture-only G-Buffer triggers.
+        // Record unique deferred-lighting pixel shader candidate pointers (inventory only; counted separately from replacement matches).
+        // Runtime G-Buffer capture is triggered by replaced "shadows" shaders and the universal OnBeforeDraw fallback.
         if (fileName.Contains("lighting", StringComparison.OrdinalIgnoreCase) ||
             fileName.Contains("pointlight", StringComparison.OrdinalIgnoreCase) ||
             fileName.Contains("spotlight", StringComparison.OrdinalIgnoreCase))
@@ -217,19 +224,18 @@ public sealed unsafe class ResourceShaderScanner
             {
                 var lps = pkg->PixelShaders.Vector[i].Value;
                 if (lps != null && lps->DirectXObject != null)
-                    hook.RegisterGBufferTriggerPointer((nint)lps->DirectXObject);
+                    accounting.RecordLightingCaptureTrigger(hook.RegisterGBufferTriggerPointer((nint)lps->DirectXObject));
             }
         }
 
         var file = _dataManager.GetFile(fileName);
         if (file == null || file.Data.Length < 32)
-            return 0;
+            return;
 
         var entries = DxbcInspector.ExtractPixelShaders(file.Data);
         if (entries.Count == 0)
-            return 0;
+            return;
 
-        var matched = 0;
         foreach (var entry in entries)
         {
             if (!_targetHashes.Contains(entry.Hash))
@@ -242,10 +248,12 @@ public sealed unsafe class ResourceShaderScanner
             if (ps == null || ps->DirectXObject == null)
                 continue;
 
-            if (hook.TryRegisterOriginalShader(entry.Hash, (nint)ps->DirectXObject, $"ResourceGraph:{fileName}[{entry.PixelShaderIndex}]"))
-                matched++;
+            var ptr = (nint)ps->DirectXObject;
+            accounting.RecordExactShpkMatch(
+                entry.Hash,
+                ptr,
+                $"ResourceGraph:{fileName}[{entry.PixelShaderIndex}]",
+                (hash, source) => hook.TryRegisterOriginalShader(hash, ptr, source));
         }
-
-        return matched;
     }
 }

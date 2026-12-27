@@ -64,14 +64,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private Configuration? _crossfadeFrom;
     private Configuration? _crossfadeTo;
     private string _crossfadeTargetCode = string.Empty;
-    private bool _crossfadeIsAutoRule;
     private float _crossfadeElapsed;
     private float _crossfadeDuration;
     private bool _crossfadeActive;
 
-    private readonly PresetRuleEvaluator _presetRules = new();
-    private string _manualBaselineCode = string.Empty;
-    public string ActiveAutoRuleLabel => _presetRules.IsAutoRuleActive ? _presetRules.ActivePresetName : "手动基线";
+    private readonly PresetBaselineCoordinator _baseline = new();
+    public string ActiveAutoRuleLabel => _baseline.ActiveAutoRuleLabel;
 
     private SceneMode _lastAppliedSceneMode = (SceneMode)(-1);
     private bool _lastHoldCompare;
@@ -84,6 +82,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private float _lowFpsTimer;
     private float _recoverFpsTimer;
     private int _draggingLightIdx = -1;
+    private bool _draggingLightMoved;
     private Vector3 _lastSyncedAnchorPos = new(float.NaN);
     private Vector3 _lastSyncedRimDir = new(float.NaN);
     private long _focusIndicatorUntilTick;
@@ -117,7 +116,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Config = _pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         if (Config.Saturation < 0.2f) Config.Saturation = 1.0f;
         if (Config.Contrast < 0.2f) Config.Contrast = 1.0f;
-        _manualBaselineCode = Config.ExportShareCode();
+        _baseline.Initialize(Config.ExportShareCode());
         var shaderDir = Path.Combine(_pluginInterface.AssemblyLocation.DirectoryName ?? string.Empty, "Shaders");
         ShaderHook = new Dx11ShaderHook(_log, interop);
         Scanner = new ResourceShaderScanner(dataManager, _log, shaderDir);
@@ -151,13 +150,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
         _framework.Update += OnFrameworkUpdate;
     }
 
-    public void SaveConfigAndSync()
+    public void SaveConfigAndSync(bool visualChanged = true, bool visualParametersActuallyChanged = true)
     {
-        // Any explicit user UI change updates the manual visual baseline and cancels in-flight auto crossfade.
-        if (_crossfadeActive && _crossfadeIsAutoRule)
+        var effectiveVisualChanged = visualChanged && visualParametersActuallyChanged;
+        var plan = _baseline.PlanUserSave(visualChanged, Config.ExportShareCode(), visualParametersActuallyChanged);
+        if (plan.CancelAutoCrossfade)
             _crossfadeActive = false;
-        _manualBaselineCode = Config.ExportShareCode();
-        _pluginInterface.SavePluginConfig(Config);
+
+        var toPersist = plan.UseBaselineVisualForDisk
+            ? Config.CreatePersistenceCopyWithVisualShareCode(plan.VisualCodeToPersist)
+            : Config;
+        _pluginInterface.SavePluginConfig(toPersist);
+
+        if (!effectiveVisualChanged)
+            TryApplyEnvAutoPreset();
+
         SyncParametersToGpu();
     }
 
@@ -180,7 +187,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             case "toggle":
                 Config.Enabled = !Config.Enabled;
-                SaveConfigAndSync();
+                SaveConfigAndSync(visualChanged: false);
                 break;
             case "rescan":
                 RescanShaders();
@@ -202,6 +209,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         UpdateStudioLightTracking();
         UpdateSunScreenProjection();
         UpdateCutsceneAndZoneState(dt);
+        UpdateCameraCutDetection();
         UpdateDynamicPerfGuard(dt);
         TryApplyEnvAutoPreset();
         var crossfadeStepped = UpdatePresetCrossfade(dt);
@@ -396,20 +404,29 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    public bool ApplyPresetShareCodeSmooth(string code, out string message, bool isAutoRule = false)
+    public bool ApplyPresetShareCodeSmooth(
+        string code,
+        out string message,
+        bool isAutoRule = false,
+        bool isRestoreManualBaseline = false)
     {
         var dur = Math.Clamp(Config.PresetTransitionSeconds, 0f, 10f);
         if (dur < 0.08f)
         {
-            _crossfadeActive = false;
             var ok = Config.TryImportShareCode(code, out message);
             if (ok)
             {
+                _crossfadeActive = false;
                 if (!isAutoRule)
                 {
-                    _presetRules.MarkManualOverride();
-                    _manualBaselineCode = Config.ExportShareCode();
+                    _baseline.OnManualPresetAppliedImmediately(Config.ExportShareCode());
                     _pluginInterface.SavePluginConfig(Config);
+                }
+                else
+                {
+                    _baseline.OnAutoPresetAppliedImmediately();
+                    if (isRestoreManualBaseline)
+                        _pluginInterface.SavePluginConfig(Config);
                 }
                 SyncParametersToGpu();
             }
@@ -422,16 +439,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return false;
         }
 
-        if (!isAutoRule)
-        {
-            _presetRules.MarkManualOverride();
-            _manualBaselineCode = code;
-        }
+        _baseline.OnCrossfadeStarted(code, isAutoRule, isRestoreManualBaseline);
 
         _crossfadeFrom = Config.CloneVisualSnapshot();
         _crossfadeTo = target;
         _crossfadeTargetCode = code;
-        _crossfadeIsAutoRule = isAutoRule;
         _crossfadeElapsed = 0f;
         _crossfadeDuration = dur;
         _crossfadeActive = true;
@@ -492,11 +504,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             _crossfadeActive = false;
             Config.TryImportShareCode(_crossfadeTargetCode, out _);
-            if (!_crossfadeIsAutoRule)
-            {
-                _manualBaselineCode = Config.ExportShareCode();
+            if (_baseline.OnCrossfadeCompleted(Config.ExportShareCode()))
                 _pluginInterface.SavePluginConfig(Config);
-            }
         }
 
         return true;
@@ -566,6 +575,31 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
+    private void UpdateCameraCutDetection()
+    {
+        var camMgr = CameraManager.Instance();
+        var cam = camMgr != null ? camMgr->GetActiveCamera() : null;
+        if (cam == null)
+        {
+            ShaderHook.Ssgi.ClearCameraPose();
+            return;
+        }
+
+        var pos = new Vector3(
+            cam->CameraBase.SceneCamera.Object.Position.X,
+            cam->CameraBase.SceneCamera.Object.Position.Y,
+            cam->CameraBase.SceneCamera.Object.Position.Z);
+        var lookAt = new Vector3(
+            cam->CameraBase.SceneCamera.LookAtVector.X,
+            cam->CameraBase.SceneCamera.LookAtVector.Y,
+            cam->CameraBase.SceneCamera.LookAtVector.Z);
+        var fwd = lookAt - pos;
+        if (fwd.LengthSquared() > 1e-8f)
+            fwd = Vector3.Normalize(fwd);
+
+        ShaderHook.Ssgi.NotifyCameraPose(new CameraPoseSample(pos, fwd, CurrentTerritoryId, IsInCutscene));
+    }
+
     private string LookupZoneName(uint territoryId)
     {
         if (territoryId == 0) return "未进入地图";
@@ -633,16 +667,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
             PresetForRain: Config.PresetForRain,
             SavedPresets: Config.SavedPresets);
 
-        var decision = _presetRules.Evaluate(in inputs);
-        if (decision.Kind == PresetRuleActionKind.ApplyPreset &&
-            Config.SavedPresets.TryGetValue(decision.PresetName, out var code))
+        var decision = _baseline.EvaluateAutoRules(in inputs, code => Config.TryDeserializeShareCode(code, out _));
+        if (decision.Kind == PresetRuleActionKind.ApplyPreset)
         {
-            ApplyPresetShareCodeSmooth(code, out _, isAutoRule: true);
+            if (!Config.SavedPresets.TryGetValue(decision.PresetName, out var code) ||
+                !ApplyPresetShareCodeSmooth(code, out _, isAutoRule: true))
+            {
+                _baseline.RevertLastAutoDecision();
+            }
         }
         else if (decision.Kind == PresetRuleActionKind.RestoreManualBaseline &&
-                 !string.IsNullOrWhiteSpace(_manualBaselineCode))
+                 !string.IsNullOrWhiteSpace(_baseline.ManualBaselineCode))
         {
-            ApplyPresetShareCodeSmooth(_manualBaselineCode, out _, isAutoRule: true);
+            if (!ApplyPresetShareCodeSmooth(_baseline.ManualBaselineCode, out _, isAutoRule: true, isRestoreManualBaseline: true))
+                _baseline.RevertLastAutoDecision();
         }
     }
 
@@ -750,12 +788,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (ImGui.IsKeyPressed(ImGuiKey.S, false))
             {
                 Config.Enabled = !Config.Enabled;
-                SaveConfigAndSync();
+                SaveConfigAndSync(visualChanged: false);
             }
             else if (ImGui.IsKeyPressed(ImGuiKey.C, false))
             {
                 Config.SplitCompareEnabled = !Config.SplitCompareEnabled;
-                SaveConfigAndSync();
+                SaveConfigAndSync(visualChanged: false);
             }
             else if (ImGui.IsKeyPressed(ImGuiKey.F, false))
             {
@@ -789,7 +827,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             var isDragging = _draggingLightIdx == i;
 
             if (isHovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
                 _draggingLightIdx = i;
+                _draggingLightMoved = false;
+            }
 
             dl.AddCircleFilled(sp, isDragging ? 11f : 9f, colU32, 20);
             dl.AddCircle(sp, isDragging ? 15f : 12f, isHovered || isDragging ? 0xFFFFFFFF : 0xCC000000, 20, 2f);
@@ -823,13 +864,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     if (_draggingLightIdx == 0) Config.RigLight0Offset += worldDelta;
                     else if (_draggingLightIdx == 1) Config.RigLight1Offset += worldDelta;
                     else if (_draggingLightIdx == 2) Config.RigLight2Offset += worldDelta;
+                    _draggingLightMoved = true;
                     SyncParametersToGpu();
                 }
             }
             else
             {
+                var moved = _draggingLightMoved;
                 _draggingLightIdx = -1;
-                SaveConfigAndSync();
+                _draggingLightMoved = false;
+                if (moved)
+                    SaveConfigAndSync(visualChanged: true);
             }
         }
     }
@@ -853,13 +898,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
             if (!ImGui.GetIO().WantCaptureMouse && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             {
+                var before = Config.CloneVisualSnapshot();
                 Config.ComputeDofTrackTarget = false;
                 Config.ComputeDofAutoFocus = true;
                 Config.ComputeDofFocusX = Math.Clamp((mouse.X - vpPos.X) / vpSize.X, 0.02f, 0.98f);
                 Config.ComputeDofFocusY = Math.Clamp((mouse.Y - vpPos.Y) / vpSize.Y, 0.02f, 0.98f);
                 IsPickingFocusPoint = false;
                 _focusIndicatorUntilTick = Environment.TickCount64 + 1800;
-                SaveConfigAndSync();
+                SaveConfigAndSync(visualChanged: !Configuration.AreVisualParametersEqual(before, Config));
             }
             else if (ImGui.IsMouseClicked(ImGuiMouseButton.Right) || ImGui.IsKeyPressed(ImGuiKey.Escape))
             {

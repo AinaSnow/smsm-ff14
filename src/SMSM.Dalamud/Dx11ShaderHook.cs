@@ -97,6 +97,9 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private readonly Dictionary<ulong, ShaderRuntimeSlot> _slotsByHash = new();
     private readonly ConcurrentDictionary<nint, ShaderRuntimeSlot> _pointerMap = new();
     private readonly ConcurrentDictionary<nint, ShaderRuntimeSlot> _replacementMap = new();
+    // Candidate deferred-lighting pixel shader pointers discovered during ResourceGraph scanning.
+    // Audit note (S03): currently recorded as unique candidate inventory only (not consumed in HandlePSSetShader/OnBeforeDraw;
+    // live G-Buffer capture is driven by replaced "shadows" shaders via _contextPending=1 and the universal OnBeforeDraw fallback).
     private readonly ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
 
     private ID3D11Device* _device;
@@ -143,6 +146,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     public string StatusMessage { get; private set; } = "未初始化";
     public IReadOnlyCollection<ShaderRuntimeSlot> Slots => _slotsByHash.Values;
     public int MatchedPointerCount => _pointerMap.Count;
+    public int RegisteredLightingCandidateCount => _gbufferTriggerPointers.Count;
 
     public Dx11ShaderHook(IPluginLog log, IGameInteropProvider interop)
     {
@@ -216,6 +220,12 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         }
     }
 
+    /// <summary>
+    /// Registers an original DX11 pixel shader pointer to a replacement slot (S03).
+    /// - Rejects null pointer, unknown target hash, missing replacement shader, or self-pointer (returns false).
+    /// - Same pointer -> DIFFERENT target slot conflict: never overwrites existing binding or slot metadata; returns false.
+    /// - Same pointer -> SAME target slot (idempotent re-registration): preserves existing binding &amp; DiscoverySource; returns true.
+    /// </summary>
     public bool TryRegisterOriginalShader(ulong hash, nint originalDx11Pointer, string source)
     {
         if (originalDx11Pointer == 0)
@@ -227,20 +237,37 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         if (originalDx11Pointer == (nint)slot.ReplacementShader)
             return false;
 
-        var added = _pointerMap.TryAdd(originalDx11Pointer, slot);
-        slot.LastOriginalPointer = originalDx11Pointer;
-        slot.DiscoverySource = source;
-        if (added)
+        if (_pointerMap.TryAdd(originalDx11Pointer, slot))
         {
+            slot.LastOriginalPointer = originalDx11Pointer;
+            slot.DiscoverySource = source;
             _log.Information($"[SMSM] Matched shader {slot.Spec.HashHex} ({slot.Spec.DisplayName}) -> 0x{originalDx11Pointer:X} via {source}");
+            return true;
         }
-        return true;
+
+        if (_pointerMap.TryGetValue(originalDx11Pointer, out var existing) &&
+            ReferenceEquals(existing, slot))
+        {
+            // Idempotent same-pointer + same-slot re-registration: keep existing binding and original DiscoverySource.
+            return true;
+        }
+
+        _log.Warning(
+            $"[SMSM] Pointer registration conflict: 0x{originalDx11Pointer:X} already bound to {existing?.Spec.HashHex ?? "unknown"}, rejecting {slot.Spec.HashHex} via {source}");
+        return false;
     }
 
-    public void RegisterGBufferTriggerPointer(nint originalDx11Pointer)
+    /// <summary>
+    /// Records a unique deferred-lighting pixel shader pointer candidate discovered during scanning (S03).
+    /// Returns true only when a new unique non-zero pointer is recorded (false on zero or duplicate).
+    /// Note: this set is candidate inventory only and is not consumed as an execution hook in HandlePSSetShader/OnBeforeDraw.
+    /// </summary>
+    public bool RegisterGBufferTriggerPointer(nint originalDx11Pointer)
     {
-        if (originalDx11Pointer != 0)
-            _gbufferTriggerPointers.TryAdd(originalDx11Pointer, 1);
+        if (originalDx11Pointer == 0)
+            return false;
+
+        return _gbufferTriggerPointers.TryAdd(originalDx11Pointer, 1);
     }
 
     public void ResetHitCounters()

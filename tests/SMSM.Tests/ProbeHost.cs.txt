@@ -1,0 +1,297 @@
+using System;
+using System.Numerics;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Text.Json;
+using SMSM.Dalamud;
+
+// Compiled in memory together with selected production methods. No native calls or game pointers.
+public unsafe class ProbeHost
+{
+    private ProbeHost _plugin => this;
+    private ProbeHost _pluginInterface => this;
+    private static class ImGui
+    {
+        public static bool Checkbox(string label, ref bool value) { value = !value; return true; }
+        public static bool Combo(string label, ref int value, string[] labels, int count)
+        {
+            value = (value + 1) % count;
+            return true;
+        }
+        public static bool Button(string label) => true;
+        public static bool SmallButton(string label) => true;
+    }
+    private string _lutPathInput = " fixture.cube ", _lutFeedback;
+    private bool LoadCubeLutFromFile(string path, out string message) { message = ""; return path == "fixture.cube"; }
+    private void ClearCubeLut() {}
+    private Configuration Config = new() { BloomEnabled = true, BloomIntensity = .2f, PresetTransitionSeconds = .2f,
+        StudioRigEnabled = true, ComputeDofEnabled = true, EnableZoneAutoPresets = true, EnableEnvAutoPresets = false };
+    private Configuration saved;
+    private void SavePluginConfig(Configuration c) =>
+        saved = JsonSerializer.Deserialize<Configuration>(JsonSerializer.Serialize(c));
+    private void SyncParametersToGpu() {}
+    private PresetBaselineCoordinator _baseline = new();
+    private Configuration _crossfadeFrom, _crossfadeTo;
+    private float _crossfadeDuration, _crossfadeElapsed, CurrentEorzeaHour = 12;
+    private string _crossfadeTargetCode;
+    private bool _crossfadeActive, IsInCutscene, IsRaining;
+    private uint CurrentTerritoryId = 129;
+
+    private ProbeHost()
+    {
+        Config.ZonePresets[129] = "B";
+        Config.SavedPresets["B"] = new Configuration { BloomEnabled = true, BloomIntensity = .8f,
+            StudioRigEnabled = true, ComputeDofEnabled = true }.ExportShareCode();
+        _baseline.Initialize(Config.ExportShareCode());
+    }
+
+    private readonly object _gpuLock = new();
+    private bool _hasFrameworkCameraPose;
+    private CameraPoseSample _lastFrameworkCameraPose;
+    private TemporalHistoryTracker _historyTracker = new();
+    private struct ID3D11DeviceContext { public void PSSetShaderResources(int slot, int count, int** srv) {} }
+    private struct ID3D11PixelShader {}
+    private struct ID3D11ClassInstance {}
+    private delegate void PSSetShaderDelegate(ID3D11DeviceContext* c, ID3D11PixelShader* shader, ID3D11ClassInstance** instances, uint count);
+    private ConcurrentDictionary<nint, byte> _contextPending = new();
+    private ConcurrentDictionary<nint, Slot> _replacementMap = new();
+    private bool _shuttingDown, _bypassAll, _paramsDirty;
+    private int _activeCallbacks, _toneExecImmCount, _toneExecDefCount, IniParamsSlot;
+    private int* _iniParamsSrv;
+    private ID3D11DeviceContext* _immediateContext;
+    private void EnsureDrawHooksForContext(ID3D11DeviceContext* c) {}
+    private void FlushIniParamsOnRenderThread(ID3D11DeviceContext* c) {}
+    private ProbeHost Ssgi => this;
+    private bool CapturedThisFrame;
+    private int priority, ordinary, tone;
+    private void CaptureGBufferOnRenderThread(ID3D11DeviceContext* c, bool isPriorityLighting)
+    {
+        if (isPriorityLighting) priority++; else ordinary++;
+    }
+    private void ExecuteAndBindOnRenderThread(ID3D11DeviceContext* c, bool immediate) => tone++;
+    private object _historySrv = new();
+    private uint _frameIndex = 2;
+    private int _ssgiParamsCb = 1, _blurParamsCb = 2, failAt, writes;
+    private float historyFlag = -1;
+    private bool WriteCb<T>(ID3D11DeviceContext* context, int cb, T value)
+    {
+        writes++;
+        if (cb == failAt) return false;
+        if (value is BlurParamsCb blur) historyFlag = blur.HasHistory;
+        return true;
+    }
+
+    private class Slot
+    {
+        public ID3D11PixelShader* ReplacementShader;
+        public void RecordHit() {}
+        public nint LastOriginalPointer;
+        public string DiscoverySource;
+        public (string HashHex, string DisplayName, string EffectGroup) Spec = ("test", "fixture", "shadows");
+    }
+    private ConcurrentDictionary<ulong, Slot> _slotsByHash = new();
+    private ConcurrentDictionary<nint, Slot> _pointerMap = new();
+    private ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
+    private ProbeHost _log => this;
+    private void Information(string text) {}
+    private void Warning(string text) {}
+    private string CurrentZoneName => "fixture";
+
+    // PRODUCTION_MEMBERS
+
+    public static void Run(Action<bool,string> check)
+    {
+        foreach (int failure in new[] { 0, 1, 2 })
+        {
+            var p = new ProbeHost { failAt = failure };
+            p._historyTracker.RecordHistoryWritten(1, 10, 960, 540);
+            p._historyTracker.RecordPrevCameraWritten(1, 10);
+            var ok = p.UpdateSsgiConstantBuffers(null, default, 960, 540, true, 11);
+            check(failure == 0 ? ok && p.historyFlag == 1 :
+                !ok && p.writes == failure && p.historyFlag == -1 && !p._historyTracker.HasValidHistory &&
+                p._historyTracker.CbWriteFailureCount == 1, $"S01 production CB path, injected failing slot {failure}");
+            if (failure == 0)
+                check(p.UpdateSsgiConstantBuffers(null, default, 960, 540, false, 11) && p.historyFlag == 0,
+                    "S01 stale capture writes HasHistory=0");
+        }
+        foreach (var angle in new[] { 44, 46 })
+        {
+            var p = new ProbeHost();
+            var pose = new CameraPoseSample(Vector3.Zero, Vector3.UnitZ, 129, false);
+            p.NotifyCameraPose(pose);
+            p._historyTracker.RecordHistoryWritten(1, 10, 960, 540);
+            float rad = angle * MathF.PI / 180;
+            p.NotifyCameraPose(pose with { Forward = new Vector3(MathF.Sin(rad), 0, MathF.Cos(rad)) });
+            check(p._historyTracker.HasValidHistory == (angle < 45), $"S01 pipeline turn {angle} degrees");
+            p.ClearCameraPose();
+            check(!p._historyTracker.HasValidHistory, "S01 missing camera resets history");
+        }
+
+        var rules = new ProbeHost();
+        rules.Config.PresetTransitionSeconds = 0;
+        rules.Config.CutsceneCinemaEnabled = rules.IsInCutscene = true;
+        rules.Config.PresetForCutscene = "Cinema";
+        rules.Config.SavedPresets["Cinema"] = "invalid";
+        rules.TryApplyEnvAutoPreset();
+        check(rules.Config.BloomIntensity == .8f, "S02 invalid cinema falls through to zone B");
+        rules.Config.SavedPresets["Cinema"] = new Configuration { BloomIntensity = .65f }.ExportShareCode();
+        rules.TryApplyEnvAutoPreset();
+        check(rules.Config.BloomIntensity == .65f, "S02 repaired same-name code applies");
+        rules.Config.SavedPresets["Cinema"] = new Configuration { BloomIntensity = .35f }.ExportShareCode();
+        rules.TryApplyEnvAutoPreset();
+        check(rules.Config.BloomIntensity == .35f, "S02 changed same-name code refreshes");
+
+        foreach (var property in new[] { "control", "ShowLightGizmo", "StudioOnlyInGPose", "ComputeDofOnlyInGPose",
+            "StudioAnchorMode", "StudioRimDirMode", "ComputeDofTrackTarget", "LoadPath", "ClearPath" })
+        foreach (var mid in new[] { true, false })
+        {
+            var p = new ProbeHost();
+            if (property is "LoadPath" or "ClearPath")
+            {
+                p.Config.LutFilePath = "old.cube";
+                p.Config.LutEnabled = property == "LoadPath";
+                p._baseline.Initialize(p.Config.ExportShareCode());
+                p.Config.SavedPresets["B"] = new Configuration { BloomEnabled = true, BloomIntensity = .8f,
+                    LutEnabled = p.Config.LutEnabled }.ExportShareCode();
+            }
+            var a = p._baseline.ManualBaselineCode;
+            var label = $"S02 {property} {(mid ? "mid" : "complete")}";
+            p.TryApplyEnvAutoPreset();
+            p.UpdatePresetCrossfade(.1f);
+            if (!mid) p.UpdatePresetCrossfade(.1f);
+            check(p.Config.BloomIntensity == (mid ? .5f : .8f), label + " production interpolation");
+            bool Read(Configuration c) => property switch {
+                "StudioAnchorMode" => c.StudioAnchorMode == 1, "StudioRimDirMode" => c.StudioRimDirMode == 1,
+                "ComputeDofTrackTarget" => c.ComputeDofTrackTarget,
+                "LoadPath" => c.LutFilePath == "fixture.cube" && c.LutEnabled,
+                "ClearPath" => c.LutFilePath == "" && !c.LutEnabled,
+                "ShowLightGizmo" => c.ShowLightGizmo, "StudioOnlyInGPose" => c.StudioOnlyInGPose,
+                "ComputeDofOnlyInGPose" => c.ComputeDofOnlyInGPose, _ => c.EnableHotkeys };
+            bool before = Read(p.Config);
+            switch (property)
+            {
+                case "ShowLightGizmo": p.ToggleShowLightGizmo(); break;
+                case "StudioOnlyInGPose": p.ToggleStudioOnlyInGPose(); break;
+                case "ComputeDofOnlyInGPose": p.ToggleComputeDofOnlyInGPose(); break;
+                case "StudioAnchorMode": p.ToggleStudioAnchorMode(); break;
+                case "StudioRimDirMode": p.ToggleStudioRimDirMode(); break;
+                case "ComputeDofTrackTarget": p.ToggleComputeDofTrackTarget(); break;
+                case "LoadPath": p.ToggleLoadPath(); break;
+                case "ClearPath": p.ToggleClearPath(); break;
+                default: p.Config.EnableHotkeys = !before; p.SaveConfigAndSync(false); break;
+            }
+            check(Read(p.Config) != before && Read(p.saved) != before, label + " preference persisted");
+            check(p._baseline.ManualBaselineCode == a && p.saved.BloomIntensity == .2f,
+                label + $" protect baseline (saved {p.saved.BloomIntensity})");
+            if (mid) check(p._crossfadeActive, label + " keeps transition running");
+            p.ToggleEnableZoneAutoPresets();
+            p.UpdatePresetCrossfade(.1f);
+            p.UpdatePresetCrossfade(.1f);
+            p.TryApplyEnvAutoPreset();
+            check(!p._crossfadeActive && p.Config.BloomIntensity == .2f && p.saved.BloomIntensity == .2f &&
+                !p.saved.EnableZoneAutoPresets && Read(p.saved) != before && Read(p.Config) != before,
+                label + $" restore A with preference (actual {p.Config.BloomIntensity})");
+        }
+
+        var fog = new ProbeHost();
+        fog.Config.FogEnabled = true;
+        fog.ToggleFogPreset();
+        var fogBaseline = fog._baseline.ManualBaselineCode;
+        fog.Config.SavedPresets["B"] = new Configuration { FogEnabled = true,
+            FogColor = fog.Config.FogColor, FogDensity = fog.Config.FogDensity,
+            FogStartDist = fog.Config.FogStartDist, FogMaxOpacity = fog.Config.FogMaxOpacity,
+            BloomEnabled = true, BloomIntensity = .8f }.ExportShareCode();
+        fog.TryApplyEnvAutoPreset();
+        fog.UpdatePresetCrossfade(.1f);
+        fog.saved = null;
+        fog.ToggleFogPreset();
+        check(fog.saved == null && fog._crossfadeActive && fog._baseline.ManualBaselineCode == fogBaseline &&
+            fog.Config.BloomIntensity == .5f, "S02 unchanged fog preset during transition does not save");
+        var hook = new ProbeHost();
+        hook._slotsByHash[1] = new Slot { ReplacementShader = (ID3D11PixelShader*)1 };
+        hook._slotsByHash[2] = new Slot { ReplacementShader = (ID3D11PixelShader*)2 };
+        check(!hook.TryRegisterOriginalShader(1, 0, "test") && !hook.TryRegisterOriginalShader(3, 10, "test")
+            && !hook.TryRegisterOriginalShader(1, 1, "test"), "S03 null, missing and self references rejected");
+        check(hook.TryRegisterOriginalShader(1, 10, "test") && hook._pointerMap.Count == 1,
+            "S03 initial registration accepted");
+        var accounting = new DxbcInspector.ShaderScanAccounting();
+        var exact = new DxbcInspector.ShcdCandidateDecision(DxbcInspector.ShcdMatchKind.ExactHash, 1, "");
+        bool matched = accounting.RecordShcdOutcome(exact, 10, (h, s) => hook.TryRegisterOriginalShader(h, 10, s), "repeat");
+        bool duplicate = accounting.RecordShcdOutcome(exact, 10, (h, s) => hook.TryRegisterOriginalShader(h, 10, s), "repeat");
+        check(matched && !duplicate && accounting.ExactMatched == 1 && accounting.DuplicateSkipped == 1,
+            "S03 same scan counts a pointer-slot pair once");
+        check(hook._pointerMap.Count == 1 && hook._pointerMap[10] == hook._slotsByHash[1],
+            "S03 same-slot rescans retain one mapping");
+        check(hook._slotsByHash[1].DiscoverySource == "test", "S03 repeat retains first discovery source");
+        check(!accounting.RecordExactShpkMatch(1, 10, "shpk", (_, _) => throw new InvalidOperationException()) &&
+              accounting.DuplicateSkipped == 2 && accounting.MatchedShaders == 1,
+            "S03 SHPK shares SHCD deduplication without calling the hook twice");
+        var rescan = new DxbcInspector.ShaderScanAccounting();
+        check(rescan.RecordExactShpkMatch(1, 10, "another scan", (h, s) => hook.TryRegisterOriginalShader(h, 10, s)) &&
+              rescan.ExactMatched == 1 && rescan.DuplicateSkipped == 0 && hook._pointerMap.Count == 1 &&
+              hook._slotsByHash[1].DiscoverySource == "test", "S03 fresh scan counts existing binding once");
+        var prior = hook._slotsByHash[1].DiscoverySource;
+        var conflicting = new DxbcInspector.ShcdCandidateDecision(DxbcInspector.ShcdMatchKind.VerifiedFallback, 2, "");
+        bool conflict = accounting.RecordShcdOutcome(conflicting, 10, (h, s) => hook.TryRegisterOriginalShader(h, 10, s), "conflict");
+        check(!conflict && accounting.FallbackVerified == 1 && accounting.FallbackRegistered == 0 &&
+              accounting.DuplicateSkipped == 2 && accounting.MatchedShaders == 1 && accounting.LastFallbackNote.Length > 0,
+            "S03 conflicting slot cannot report false success");
+        check(hook._pointerMap[10] == hook._slotsByHash[1] && hook._slotsByHash[1].LastOriginalPointer == 10 &&
+              hook._slotsByHash[1].DiscoverySource == prior, "S03 original mapping and metadata preserved");
+        check(hook._slotsByHash[2].LastOriginalPointer == 0 && string.IsNullOrEmpty(hook._slotsByHash[2].DiscoverySource),
+            "S03 conflicting slot metadata uncontaminated");
+        bool Register11(ulong hash, string source) => hook.TryRegisterOriginalShader(hash, 11, source);
+        check(accounting.RecordShcdOutcome(conflicting, 11, Register11, "other") &&
+              !accounting.RecordShcdOutcome(conflicting, 11, Register11, "duplicate") &&
+              accounting.FallbackVerified == 3 && accounting.FallbackRegistered == 1 &&
+              accounting.DuplicateSkipped == 3 && accounting.MatchedShaders == 2,
+            "S03 fallback verifies per candidate and registers per unique pair");
+        check(!hook.TryRegisterOriginalShader(2, 10, "conflict again") &&
+              hook._pointerMap.Count == 2 && hook._pointerMap[10] == hook._slotsByHash[1] &&
+              hook._pointerMap[11] == hook._slotsByHash[2] && hook._slotsByHash[1].LastOriginalPointer == 10 &&
+              hook._slotsByHash[1].DiscoverySource == prior && hook._slotsByHash[2].LastOriginalPointer == 11 &&
+              hook._slotsByHash[2].DiscoverySource == "VerifiedPathFallback:other",
+            "S03 conflict preserves both populated slots and their mappings");
+        bool first = hook.RegisterGBufferTriggerPointer(20);
+        bool second = hook.RegisterGBufferTriggerPointer(20);
+        check(first && !second && !hook.RegisterGBufferTriggerPointer(0) && hook._gbufferTriggerPointers.Count == 1,
+            "S03 lighting inventory rejects duplicates and null pointers");
+        accounting.RecordLightingCaptureTrigger(first);
+        accounting.RecordLightingCaptureTrigger(second);
+        rescan.RecordLightingCaptureTrigger(hook.RegisterGBufferTriggerPointer(20));
+        check(accounting.LightingCaptureTriggers == 1 && rescan.LightingCaptureTriggers == 0 &&
+              accounting.MatchedShaders == 2 && !hook._pointerMap.ContainsKey(20),
+            "S03 only new lighting candidates count and never inflate replacements");
+        void Draw(int shader)
+        {
+            ID3D11DeviceContext context = default;
+            hook.HandlePSSetShader(&context, (ID3D11PixelShader*)shader, null, 0, (_, _, _, _) => {});
+            hook.OnBeforeDraw(&context);
+        }
+        check(hook.priority == 0 && hook.ordinary == 0, "S03 registration alone never executes capture");
+        Draw(10);
+        check(hook.priority == 1 && hook.ordinary == 0, "S03 shadows -> pending 1 -> priority");
+        Draw(30);
+        check(hook.ordinary == 1, "S03 ordinary draw attempts fallback before capture");
+        hook.CapturedThisFrame = true;
+        Draw(30);
+        check(hook.ordinary == 1, "S03 ordinary draw skips after capture");
+        Draw(20);
+        // f3560f2 replaced pointer-triggered capture with the universal draw fallback.
+        check(hook.priority == 1 && hook.ordinary == 1, "S03 lighting inventory does not force another capture");
+        Draw(10);
+        check(hook.priority == 2 && hook.ordinary == 1, "S03 shadow draw retains priority after ordinary capture");
+        hook.CapturedThisFrame = false;
+        Draw(20);
+        check(hook.priority == 2 && hook.ordinary == 2, "S03 lighting candidate uses ordinary fallback before capture");
+        hook._replacementMap[1] = hook._slotsByHash[1];
+        Draw(1);
+        check(hook.priority == 3 && hook.ordinary == 2 && hook._contextPending.IsEmpty,
+            "S03 restored shadows replacement also requests priority");
+        hook._slotsByHash[2].Spec = ("tone", "fixture", "tone");
+        Draw(11);
+        check(hook.tone == 1 && hook.priority == 3 && hook.ordinary == 2,
+            "S03 tone executes pipeline without requesting another capture");
+    }
+}

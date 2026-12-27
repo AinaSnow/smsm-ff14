@@ -32,23 +32,38 @@ float3 ExtractBrightWithThreshold(float3 sqrtColor, float thresh)
     float3 lin = max(sqrtColor, 0.0);
     lin *= lin;
     float br = max(max(lin.r, lin.g), lin.b);
-    // FF14's night auto-exposure pushes normal white clothes/mounts up to ~1.5-1.8 linear;
-    // keep the bright-pass floor above that so only true emissive lights bloom.
-    float effThresh = max(thresh * 1.45, 1.85);
-    float knee = max(effThresh * min(SoftKnee, 0.20), 0.05);
+    // Respect the user's Threshold slider directly (no hidden 1.85 floor that kills daylight/campfire bloom).
+    float effThresh = max(thresh, 0.20);
+    float knee = max(effThresh * clamp(SoftKnee, 0.10, 0.50), 0.05);
     float soft = clamp(br - effThresh + knee, 0.0, 2.0 * knee);
     soft = (soft * soft) / (4.0 * knee + 1e-5);
     float contrib = max(soft, br - effThresh) / max(br, 1e-5);
     float3 extracted = lin * max(contrib, 0.0);
     // Smooth Reinhard compression on extreme emissive sources (e.g. Il Mheg neon vines).
     float luma = dot(extracted, float3(0.2126, 0.7152, 0.0722));
-    extracted *= 1.0 / (1.0 + luma * 0.75);
+    extracted *= 1.0 / (1.0 + luma * 0.45);
     return extracted;
 }
 
 float3 ExtractBright(float3 sqrtColor)
 {
     return ExtractBrightWithThreshold(sqrtColor, Threshold);
+}
+
+float ExtractHalationEnergy(float3 sqrtColor, float thresh)
+{
+    float3 lin = max(sqrtColor, 0.0);
+    lin *= lin;
+    // 35mm film backing-layer scatter responds only to true high-energy light sources (above white clothes/hair ~0.9-1.2).
+    float peak = max(max(lin.r, lin.g), lin.b);
+    float luma = dot(lin, float3(0.32, 0.56, 0.12));
+    float br = lerp(luma, peak, 0.65);
+    float effThresh = max(thresh * 1.18, 1.38);
+    float knee = max(effThresh * 0.22, 0.10);
+    float soft = clamp(br - effThresh + knee, 0.0, 2.0 * knee);
+    soft = (soft * soft) / (4.0 * knee + 1e-5);
+    float excess = max(soft, br - effThresh);
+    return excess / (1.0 + excess * 0.32);
 }
 
 [numthreads(8, 8, 1)]
@@ -92,16 +107,16 @@ void main(uint3 tid : SV_DispatchThreadID)
             wSum += 0.095;
         }
 
-        bloomAccum = (bloomAccum / max(wSum, 1e-5)) * (BloomIntensity * 0.55);
+        bloomAccum = (bloomAccum / max(wSum, 1e-5)) * (BloomIntensity * 0.80);
     }
 
     // 2. Anamorphic horizontal lens flare streak (dense 25-tap continuous Gaussian streak, zero ghost clones).
-    // Uses a high threshold so only true emissive light sources streak, never white outfits.
+    // Uses a higher threshold than soft bloom so only true emissive light sources streak, never white outfits.
     if (AnamorphicStrength > 0.001)
     {
         float3 streak = 0.0;
         float swSum = 0.0;
-        float anamThresh = max(Threshold * 1.9, 2.4);
+        float anamThresh = max(Threshold * 1.45, 1.40);
         float hStep = InvQuarterRes.x * (0.85 * clamp(BloomRadius, 0.8, 2.0));
         [unroll] for (int k = -12; k <= 12; ++k)
         {
@@ -115,28 +130,43 @@ void main(uint3 tid : SV_DispatchThreadID)
         bloomAccum += (streak / max(swSum, 1e-5)) * tint * (AnamorphicStrength * 0.45);
     }
 
-    // 3. 35mm Cinema Film Halation (warm red-amber emulsion bleed around intense bright lights/fire/lanterns).
+    // 3. 35mm Cinema Film Halation (Kodak Vision3 / CineStill 800T 16-angle staggered dual-ring red-orange scatter).
     if (HalationStrength > 0.001)
     {
-        float3 halAccum = 0.0;
-        float hSum = 0.0;
-        float halThresh = max(Threshold * 1.65, 2.0);
-        float2 halStep = InvQuarterRes * (2.6 * clamp(BloomRadius, 0.9, 2.2));
-        static const float2 HalRing[8] = {
+        float halCenter = ExtractHalationEnergy(HdrSceneTex.SampleLevel(LinearClamp, uv, 0.0).rgb, Threshold);
+        float halInner = 0.0;
+        float halOuter = 0.0;
+        float rad = clamp(BloomRadius, 0.85, 2.1);
+        float2 stepInner = InvQuarterRes * (0.78 * rad);
+        float2 stepOuter = InvQuarterRes * (1.55 * rad);
+        static const float2 HalInnerRing[8] = {
             float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
             float2(0.7071, 0.7071), float2(-0.7071, 0.7071),
             float2(0.7071, -0.7071), float2(-0.7071, -0.7071)
         };
+        // Staggered by 22.5 deg for smooth 16-direction isotropic halo without discrete flame-like lobes.
+        static const float2 HalOuterRing[8] = {
+            float2( 0.9239,  0.3827), float2( 0.3827,  0.9239),
+            float2(-0.3827,  0.9239), float2(-0.9239,  0.3827),
+            float2(-0.9239, -0.3827), float2(-0.3827, -0.9239),
+            float2( 0.3827, -0.9239), float2( 0.9239, -0.3827)
+        };
         [unroll] for (int h = 0; h < 8; ++h)
         {
-            float3 hs = ExtractBrightWithThreshold(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + HalRing[h] * halStep), 0.0).rgb, halThresh);
-            halAccum += hs;
-            hSum += 1.0;
+            halInner += ExtractHalationEnergy(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + HalInnerRing[h] * stepInner), 0.0).rgb, Threshold);
+            halOuter += ExtractHalationEnergy(HdrSceneTex.SampleLevel(LinearClamp, saturate(uv + HalOuterRing[h] * stepOuter), 0.0).rgb, Threshold);
         }
-        // Classic Kodak Vision3 red-orange backing-layer scatter tint
-        float3 halColor = float3(1.0, 0.24, 0.06);
-        float halLuma = dot(halAccum / hSum, float3(0.2126, 0.7152, 0.0722));
-        bloomAccum += halColor * (halLuma * HalationStrength * 0.55);
+        halInner *= 0.125;
+        halOuter *= 0.125;
+        // Real 35mm halation blooms smoothly around high-contrast light edges while keeping bright cores clean white/gold.
+        float halScatter = halCenter * 0.12 + halInner * 0.56 + halOuter * 0.32;
+        float edgeEmphasis = lerp(1.0, 0.35, saturate(halCenter * 0.65));
+        float halEnergy = halScatter * edgeEmphasis * HalationStrength;
+        // Two-layer emulsion scatter: tight crimson-red inner edge bleed + softer warm amber outer halo.
+        float3 innerCrimson = float3(1.00, 0.14, 0.02);
+        float3 outerAmber   = float3(1.00, 0.32, 0.05);
+        float3 halTint = lerp(outerAmber, innerCrimson, saturate(halInner / max(halScatter + 1e-4, 1e-4)));
+        bloomAccum += halTint * (halEnergy * 0.95);
     }
 
     // 4. 3D Depth-Occluded Volumetric God Rays (12-step radial march toward projected Eorzea Sun/Moon).

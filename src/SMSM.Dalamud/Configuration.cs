@@ -436,6 +436,33 @@ public sealed class Configuration : IPluginConfiguration
         nameof(AllowPathSignatureFallback),
     };
 
+    public static IReadOnlySet<string> PreservedPreferencePropertyNames => PreservedPreferenceProps;
+
+    public static bool IsPreservedPreferenceProperty(string propertyName) =>
+        !string.IsNullOrEmpty(propertyName) && PreservedPreferenceProps.Contains(propertyName);
+
+    public static bool AreVisualParametersEqual(Configuration a, Configuration b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+
+        foreach (var prop in typeof(Configuration).GetProperties())
+        {
+            if (!prop.CanRead || !prop.CanWrite || PreservedPreferenceProps.Contains(prop.Name))
+                continue;
+            if (!Equals(prop.GetValue(a), prop.GetValue(b)))
+                return false;
+        }
+        return true;
+    }
+
+    public bool HasVisualDifferenceFromShareCode(string shareCode)
+    {
+        if (string.IsNullOrWhiteSpace(shareCode) || !TryDeserializeShareCode(shareCode, out var parsed) || parsed == null)
+            return true;
+        return !AreVisualParametersEqual(this, parsed);
+    }
+
     public Configuration CloneVisualSnapshot()
     {
         var copy = new Configuration();
@@ -445,6 +472,20 @@ public sealed class Configuration : IPluginConfiguration
                 continue;
             prop.SetValue(copy, prop.GetValue(this));
         }
+        return copy;
+    }
+
+    /// <summary>
+    /// Creates a persistence copy that keeps all current non-visual preferences, preset dictionaries,
+    /// and automation switches while replacing visual parameters with the specified manual baseline share code (S02).
+    /// </summary>
+    public Configuration CreatePersistenceCopyWithVisualShareCode(string visualShareCode)
+    {
+        var copy = CloneVisualSnapshot();
+        copy.SavedPresets = new Dictionary<string, string>(SavedPresets, StringComparer.Ordinal);
+        copy.ZonePresets = new Dictionary<uint, string>(ZonePresets);
+        if (!string.IsNullOrWhiteSpace(visualShareCode))
+            copy.TryImportShareCode(visualShareCode, out _);
         return copy;
     }
 

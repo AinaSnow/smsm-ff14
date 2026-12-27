@@ -212,7 +212,7 @@ public static class DxbcInspector
             return false;
         }
 
-        // 1. Check all game-owned Constant Buffers required by replacement exist at the same slot with >= byte size.
+        // 1. Check all game-owned Constant Buffers required by replacement exist at the same slot with >= byte size & bind count.
         foreach (var expCb in expectedReplacement.ConstantBuffers)
         {
             if (expCb.BindPoint >= GameMaxCbSlot)
@@ -226,6 +226,11 @@ public static class DxbcInspector
                     if (candCb.ByteSize < expCb.ByteSize)
                     {
                         reason = $"CB b{expCb.BindPoint} 大小不兼容（目标 {candCb.ByteSize}B < 期望 {expCb.ByteSize}B）";
+                        return false;
+                    }
+                    if (candCb.BindCount < expCb.BindCount)
+                    {
+                        reason = $"CB b{expCb.BindPoint} 绑定数量不兼容（目标 {candCb.BindCount} < 期望 {expCb.BindCount}）";
                         return false;
                     }
                     found = true;
@@ -251,6 +256,11 @@ public static class DxbcInspector
             {
                 if (candSrv.BindPoint == expSrv.BindPoint)
                 {
+                    if (candSrv.BindCount < expSrv.BindCount)
+                    {
+                        reason = $"纹理槽位 t{expSrv.BindPoint} 绑定数量不兼容（目标 {candSrv.BindCount} < 期望 {expSrv.BindCount}）";
+                        return false;
+                    }
                     found = true;
                     break;
                 }
@@ -273,6 +283,11 @@ public static class DxbcInspector
             {
                 if (candSamp.BindPoint == expSamp.BindPoint)
                 {
+                    if (candSamp.BindCount < expSamp.BindCount)
+                    {
+                        reason = $"采样器槽位 s{expSamp.BindPoint} 绑定数量不兼容（目标 {candSamp.BindCount} < 期望 {expSamp.BindCount}）";
+                        return false;
+                    }
                     found = true;
                     break;
                 }
@@ -284,15 +299,75 @@ public static class DxbcInspector
             }
         }
 
-        // 4. Verify output target count and input semantic registers match.
+        // 4. Verify output target count, semantics, registers, and channel write masks strictly match (S03).
+        if (expectedReplacement.Outputs.Count == 0 || candidate.Outputs.Count == 0)
+        {
+            reason = "输出签名缺失，拒绝路径回退";
+            return false;
+        }
+
         if (candidate.Outputs.Count != expectedReplacement.Outputs.Count)
         {
             reason = $"输出目标数量不匹配（目标 {candidate.Outputs.Count} vs 期望 {expectedReplacement.Outputs.Count}）";
             return false;
         }
 
+        foreach (var candOut in candidate.Outputs)
+        {
+            if (string.IsNullOrWhiteSpace(candOut.SemanticName))
+            {
+                reason = $"输出目标 o{candOut.Register} 语义未知，拒绝路径回退";
+                return false;
+            }
+        }
+
+        var matchedCandidateOutputs = new bool[candidate.Outputs.Count];
+        foreach (var expOut in expectedReplacement.Outputs)
+        {
+            if (string.IsNullOrWhiteSpace(expOut.SemanticName))
+            {
+                reason = $"期望输出目标 o{expOut.Register} 语义未知，拒绝路径回退";
+                return false;
+            }
+
+            var matchedIdx = -1;
+            for (var i = 0; i < candidate.Outputs.Count; i++)
+            {
+                if (matchedCandidateOutputs[i])
+                    continue;
+
+                var candOut = candidate.Outputs[i];
+                if (candOut.Register == expOut.Register &&
+                    candOut.SemanticIndex == expOut.SemanticIndex &&
+                    string.Equals(candOut.SemanticName, expOut.SemanticName, StringComparison.OrdinalIgnoreCase))
+                {
+                    if ((candOut.Mask & expOut.Mask) != expOut.Mask)
+                    {
+                        reason = $"输出签名掩码不兼容（{expOut.SemanticName}{expOut.SemanticIndex} @ o{expOut.Register}：目标 0x{candOut.Mask:X} 未覆盖期望 0x{expOut.Mask:X}）";
+                        return false;
+                    }
+                    matchedIdx = i;
+                    break;
+                }
+            }
+
+            if (matchedIdx < 0)
+            {
+                reason = $"输出签名语义不匹配（期望 {expOut.SemanticName}{expOut.SemanticIndex} @ o{expOut.Register}）";
+                return false;
+            }
+            matchedCandidateOutputs[matchedIdx] = true;
+        }
+
+        // 5. Verify input semantic registers, names, and component masks match.
         foreach (var expIn in expectedReplacement.Inputs)
         {
+            if (string.IsNullOrWhiteSpace(expIn.SemanticName))
+            {
+                reason = $"期望输入 v{expIn.Register} 语义未知，拒绝路径回退";
+                return false;
+            }
+
             var matchedIn = false;
             foreach (var candIn in candidate.Inputs)
             {
@@ -300,6 +375,11 @@ public static class DxbcInspector
                     candIn.SemanticIndex == expIn.SemanticIndex &&
                     string.Equals(candIn.SemanticName, expIn.SemanticName, StringComparison.OrdinalIgnoreCase))
                 {
+                    if ((candIn.Mask & expIn.Mask) != expIn.Mask)
+                    {
+                        reason = $"输入签名掩码不兼容（{expIn.SemanticName}{expIn.SemanticIndex} @ v{expIn.Register}：目标 0x{candIn.Mask:X} 未覆盖期望 0x{expIn.Mask:X}）";
+                        return false;
+                    }
                     matchedIn = true;
                     break;
                 }
@@ -313,6 +393,228 @@ public static class DxbcInspector
 
         reason = "DXBC 布局与签名校验通过";
         return true;
+    }
+
+    public enum ShcdMatchKind
+    {
+        NoMatch = 0,
+        ExactHash = 1,
+        VerifiedFallback = 2,
+        RejectedFallback = 3,
+    }
+
+    public readonly record struct ShcdCandidateDecision(
+        ShcdMatchKind Kind,
+        ulong TargetHash,
+        string Reason);
+
+    /// <summary>
+    /// Pure-logic S03 candidate evaluator shared by ResourceShaderScanner and offline tests.
+    /// Separates exact hash match, verified fallback candidate, and rejected fallback with reason.
+    /// </summary>
+    public static ShcdCandidateDecision EvaluateShcdCandidate(
+        ReadOnlySpan<byte> fileData,
+        string fileName,
+        bool allowPathFallback,
+        IReadOnlySet<ulong> targetHashes,
+        IReadOnlyDictionary<string, ulong> pathFallbackMap,
+        IReadOnlyDictionary<ulong, DxbcLayoutSignature> expectedLayouts)
+    {
+        List<DxbcPixelShaderEntry>? entries = null;
+        if (fileData.Length >= 32)
+        {
+            entries = ExtractPixelShaders(fileData);
+            if (entries.Count > 0 && targetHashes.Contains(entries[0].Hash))
+                return new ShcdCandidateDecision(ShcdMatchKind.ExactHash, entries[0].Hash, "精确哈希命中");
+        }
+
+        if (!allowPathFallback || !pathFallbackMap.TryGetValue(fileName, out var fallbackHash))
+            return new ShcdCandidateDecision(ShcdMatchKind.NoMatch, 0, string.Empty);
+
+        if (fileData.Length < 32 || entries == null || entries.Count == 0)
+            return new ShcdCandidateDecision(ShcdMatchKind.RejectedFallback, fallbackHash, $"拒绝 {fileName}：无法读取 DXBC 字节码");
+
+        if (!expectedLayouts.TryGetValue(fallbackHash, out var expectedLayout))
+            return new ShcdCandidateDecision(ShcdMatchKind.RejectedFallback, fallbackHash, $"拒绝 {fileName}：缺少替换着色器布局基线");
+
+        var candidateBlob = fileData.Slice(entries[0].Offset, entries[0].Length);
+        if (!TryInspectLayout(candidateBlob, out var candidateLayout))
+            return new ShcdCandidateDecision(ShcdMatchKind.RejectedFallback, fallbackHash, $"拒绝 {fileName}：缺少 DXBC RDEF/ISGN/OSGN 反射信息");
+
+        if (!IsLayoutCompatibleForFallback(candidateLayout, expectedLayout, out var reason))
+            return new ShcdCandidateDecision(ShcdMatchKind.RejectedFallback, fallbackHash, $"拒绝 {fileName}：{reason}");
+
+        return new ShcdCandidateDecision(ShcdMatchKind.VerifiedFallback, fallbackHash, reason);
+    }
+
+    public enum PointerRegistrationOutcome
+    {
+        RejectedInvalid = 0,
+        RegisteredNew = 1,
+        AlreadyRegisteredSameSlot = 2,
+        RejectedConflict = 3,
+    }
+
+    /// <summary>
+    /// Pure-logic pointer-to-slot registry mirroring Dx11ShaderHook.TryRegisterOriginalShader semantics (S03):
+    /// rejects null/unknown/self pointers, rejects same-pointer different-slot conflicts without overwriting,
+    /// and treats same-pointer same-slot repeat registrations as idempotent without overwriting original metadata.
+    /// </summary>
+    public sealed class PointerSlotRegistry
+    {
+        private readonly Dictionary<ulong, nint> _replacementByHash;
+        private readonly Dictionary<nint, (ulong Hash, string Source)> _pointerMap = new();
+
+        public int RegisteredPointerCount => _pointerMap.Count;
+
+        public PointerSlotRegistry(IReadOnlyDictionary<ulong, nint> replacementPointersByHash)
+        {
+            _replacementByHash = new Dictionary<ulong, nint>(replacementPointersByHash);
+        }
+
+        public PointerRegistrationOutcome Register(ulong targetHash, nint originalPointer, string source, out ulong conflictingHash)
+        {
+            conflictingHash = 0;
+            if (originalPointer == 0)
+                return PointerRegistrationOutcome.RejectedInvalid;
+            if (!_replacementByHash.TryGetValue(targetHash, out var replacementPtr) || replacementPtr == 0)
+                return PointerRegistrationOutcome.RejectedInvalid;
+            if (originalPointer == replacementPtr)
+                return PointerRegistrationOutcome.RejectedInvalid;
+
+            if (_pointerMap.TryGetValue(originalPointer, out var existing))
+            {
+                if (existing.Hash == targetHash)
+                    return PointerRegistrationOutcome.AlreadyRegisteredSameSlot;
+
+                conflictingHash = existing.Hash;
+                return PointerRegistrationOutcome.RejectedConflict;
+            }
+
+            _pointerMap[originalPointer] = (targetHash, source);
+            return PointerRegistrationOutcome.RegisteredNew;
+        }
+
+        public bool TryRegister(ulong targetHash, nint originalPointer, string source)
+        {
+            var outcome = Register(targetHash, originalPointer, source, out _);
+            return outcome is PointerRegistrationOutcome.RegisteredNew or PointerRegistrationOutcome.AlreadyRegisteredSameSlot;
+        }
+
+        public bool TryGetBinding(nint originalPointer, out ulong targetHash, out string source)
+        {
+            if (_pointerMap.TryGetValue(originalPointer, out var entry))
+            {
+                targetHash = entry.Hash;
+                source = entry.Source;
+                return true;
+            }
+            targetHash = 0;
+            source = string.Empty;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Pure-logic S03 scan accounting helper ensuring exact matches, fallback layout verifications,
+    /// actual fallback registrations, fallback rejections, duplicate scan skips, and unique lighting
+    /// candidate registrations are counted separately.
+    /// </summary>
+    public sealed class ShaderScanAccounting
+    {
+        private readonly HashSet<(ulong Hash, nint Pointer)> _seenReplacementBindings = new();
+
+        public int ExactMatched { get; private set; }
+        public int FallbackVerified { get; private set; }
+        public int FallbackRegistered { get; private set; }
+        public int FallbackRejected { get; private set; }
+        public int DuplicateSkipped { get; private set; }
+        public int LightingCaptureTriggers { get; private set; }
+        public int MatchedShaders => ExactMatched + FallbackRegistered;
+        public string LastFallbackNote { get; private set; } = string.Empty;
+
+        public bool RecordShcdOutcome(in ShcdCandidateDecision decision, Func<ulong, string, bool> tryRegister, string fileName) =>
+            RecordShcdOutcome(in decision, shaderPointer: 0, tryRegister, fileName);
+
+        public bool RecordShcdOutcome(
+            in ShcdCandidateDecision decision,
+            nint shaderPointer,
+            Func<ulong, string, bool> tryRegister,
+            string fileName)
+        {
+            switch (decision.Kind)
+            {
+                case ShcdMatchKind.ExactHash:
+                    if (shaderPointer != 0 && _seenReplacementBindings.Contains((decision.TargetHash, shaderPointer)))
+                    {
+                        DuplicateSkipped++;
+                        return false;
+                    }
+                    if (tryRegister(decision.TargetHash, $"ResourceGraph:{fileName}"))
+                    {
+                        if (shaderPointer != 0)
+                            _seenReplacementBindings.Add((decision.TargetHash, shaderPointer));
+                        ExactMatched++;
+                        return true;
+                    }
+                    return false;
+
+                case ShcdMatchKind.VerifiedFallback:
+                    FallbackVerified++;
+                    if (shaderPointer != 0 && _seenReplacementBindings.Contains((decision.TargetHash, shaderPointer)))
+                    {
+                        DuplicateSkipped++;
+                        return false;
+                    }
+                    if (tryRegister(decision.TargetHash, $"VerifiedPathFallback:{fileName}"))
+                    {
+                        if (shaderPointer != 0)
+                            _seenReplacementBindings.Add((decision.TargetHash, shaderPointer));
+                        FallbackRegistered++;
+                        return true;
+                    }
+                    LastFallbackNote = $"已验证 {fileName} 但注册被拒绝（可能存在同指针不同槽位冲突或目标无效）";
+                    return false;
+
+                case ShcdMatchKind.RejectedFallback:
+                    FallbackRejected++;
+                    LastFallbackNote = decision.Reason;
+                    return false;
+
+                default:
+                    return false;
+            }
+        }
+
+        public bool RecordExactShpkMatch(ulong targetHash, string source, Func<ulong, string, bool> tryRegister) =>
+            RecordExactShpkMatch(targetHash, shaderPointer: 0, source, tryRegister);
+
+        public bool RecordExactShpkMatch(
+            ulong targetHash,
+            nint shaderPointer,
+            string source,
+            Func<ulong, string, bool> tryRegister)
+        {
+            if (shaderPointer != 0 && _seenReplacementBindings.Contains((targetHash, shaderPointer)))
+            {
+                DuplicateSkipped++;
+                return false;
+            }
+            if (tryRegister(targetHash, source))
+            {
+                if (shaderPointer != 0)
+                    _seenReplacementBindings.Add((targetHash, shaderPointer));
+                ExactMatched++;
+                return true;
+            }
+            return false;
+        }
+
+        public void RecordLightingCaptureTrigger(bool registered)
+        {
+            if (registered)
+                LightingCaptureTriggers++;
+        }
     }
 
     private static bool ParseRdef(
