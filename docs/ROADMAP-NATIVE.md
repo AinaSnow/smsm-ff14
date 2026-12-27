@@ -6,9 +6,10 @@ SMSM 同时面向日常玩家、摄影玩家、视频作者和 Shader 创作者�
 
 本文记录产品范围和建议实施顺序。版本号表示里程碑，允许穿插交付。**方向已纳入，具体版本、性能和依赖游戏内部数据的效果仍需验证。** [早期技术方案](PLAN-R14-NEXTGEN.md) 保留算法细节，排期以本文为准。
 
-## 并行开发与架构图
+## 协作方式与架构图
 
-[派工手册与交接模板](parallel/README.md) · [稳定性与 8.0](parallel/01-r13.md) · [引擎拆分](parallel/02-engine.md) · [专项任务池](parallel/03-features.md)
+- **日常双搭档精简协作（推荐）**：[双搭档精简协作指南 & 80/20 轻量拆分方案](COLLABORATION.md)
+- **细粒度 56 任务参考归档**：[派工手册](parallel/README.md) · [稳定性与 8.0](parallel/01-r13.md) · [引擎拆分](parallel/02-engine.md) · [专项任务池](parallel/03-features.md)
 
 | [开发线路图 · 查看原图](parallel/delivery.svg) | [运行时架构图 · 查看原图](parallel/architecture.svg) |
 |---|---|

@@ -71,8 +71,8 @@
 
 ## 开发者与路线文档
 
-- [原生版产品需求与开发路线（r13～r20）](docs/ROADMAP-NATIVE.md) · [早期技术方案](docs/PLAN-R14-NEXTGEN.md)
-- [并行开发派工手册](docs/parallel/README.md) · [开发线路图](docs/parallel/delivery.svg) · [运行时架构图](docs/parallel/architecture.svg)
+- [原生版产品需求与开发路线（r13～r20）](docs/ROADMAP-NATIVE.md) · [双搭档精简协作与轻量拆分指南](docs/COLLABORATION.md) · [早期技术方案](docs/PLAN-R14-NEXTGEN.md)
+- [细粒度并行任务归档](docs/parallel/README.md) · [开发线路图](docs/parallel/delivery.svg) · [运行时架构图](docs/parallel/architecture.svg)
 
 ---
 
