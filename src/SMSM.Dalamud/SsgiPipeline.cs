@@ -148,7 +148,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Texture2D* _rawTex, _blurTex, _historyTex;
     private ID3D11UnorderedAccessView* _rawUav, _blurUav;
     private ID3D11ShaderResourceView* _rawSrv, _blurSrv, _historySrv;
-    private bool _hasValidHistory;
+    private readonly TemporalHistoryTracker _historyTracker = new();
 
     // Full-res ping-pong targets for Compute Cinema DoF + Tent.
     private uint _dofWidth, _dofHeight;
@@ -187,7 +187,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _cameraSnapshotCb;
     private ID3D11Buffer* _prevCameraSnapshotCb;
     private uint _cameraSnapshotSize;
-    private bool _hasPrevCamera;
     private volatile bool _capturedThisFrame;
     private volatile bool _capturedPriorityThisFrame;
     private int _gbufferMissedFrames;
@@ -357,6 +356,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
+    public void InvalidateTemporalHistory()
+    {
+        lock (_gpuLock)
+        {
+            _historyTracker.InvalidateAll();
+        }
+    }
+
     public void UpdateSettings(
         SsgiComputeSettings ssgi,
         CinemaDofComputeSettings dof,
@@ -464,6 +471,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         if (!IsReady)
         {
+            _historyTracker.InvalidateAll();
             BindFallback(context);
             return;
         }
@@ -490,6 +498,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         context->PSGetShaderResources(0, 1, &hdrSrv);
         if (hdrSrv == null)
         {
+            _historyTracker.InvalidateAll();
             BindFallback(context);
             UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false, ssrActive: false, ssrStrength: 0f);
             return;
@@ -499,6 +508,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         {
             if (!TryGetSrvDimensions(hdrSrv, out var fullW, out var fullH) || fullW < 16 || fullH < 16)
             {
+                _historyTracker.InvalidateAll();
                 BindFallback(context);
                 UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false, ssrActive: false, ssrStrength: 0f);
                 return;
@@ -653,7 +663,11 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     if (_historyTex != null && _blurTex != null)
                     {
                         context->CopyResource((ID3D11Resource*)_historyTex, (ID3D11Resource*)_blurTex);
-                        _hasValidHistory = true;
+                        _historyTracker.RecordHistoryWritten(_frameIndex, targetHalfW, targetHalfH);
+                    }
+                    else
+                    {
+                        _historyTracker.InvalidateHistory();
                     }
 
                     var finalSrv = _blurSrv;
@@ -662,11 +676,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 }
                 else
                 {
+                    _historyTracker.InvalidateHistory();
                     BindFallback(context);
                 }
             }
             else
             {
+                _historyTracker.InvalidateHistory();
                 BindFallback(context);
             }
             if (timerActive) context->End((ID3D11Asynchronous*)q.TsAfterSsgi);
@@ -754,12 +770,11 @@ public sealed unsafe class SsgiPipeline : IDisposable
             if (canUse3D && _cameraSnapshotCb != null && _prevCameraSnapshotCb != null)
             {
                 context->CopyResource((ID3D11Resource*)_prevCameraSnapshotCb, (ID3D11Resource*)_cameraSnapshotCb);
-                _hasPrevCamera = true;
+                _historyTracker.RecordPrevCameraWritten(_frameIndex);
             }
             else
             {
-                _hasPrevCamera = false;
-                _hasValidHistory = false;
+                _historyTracker.InvalidateAll();
             }
 
             context->CSSetShader(null, null, 0);
@@ -952,12 +967,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
             FrameIndex = cfg.TemporalBlend > 0.01f ? _frameIndex : 0u,
             Thickness = Math.Clamp(cfg.Thickness, 0.25f, 4f),
         });
+        var useHistory = _historySrv != null && _historyTracker.CanUseHistory(_frameIndex, halfW, halfH);
         WriteCb(context, _blurParamsCb, new BlurParamsCb
         {
             InvW = 1f / halfW,
             InvH = 1f / halfH,
             TemporalBlend = Math.Clamp(cfg.TemporalBlend, 0f, 0.92f),
-            HasHistory = (_hasValidHistory && _hasPrevCamera && _historySrv != null) ? 1f : 0f,
+            HasHistory = useHistory ? 1f : 0f,
         });
     }
 
@@ -1148,7 +1164,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; }
         if (_prevCameraSnapshotCb != null) { _prevCameraSnapshotCb->Release(); _prevCameraSnapshotCb = null; }
         _cameraSnapshotSize = 0;
-        _hasPrevCamera = false;
+        _historyTracker.InvalidateAll();
 
         var desc = new D3D11_BUFFER_DESC
         {
@@ -1242,7 +1258,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
         _historyTex = hTex;
         _historySrv = hSrv;
-        _hasValidHistory = false;
+        _historyTracker.InvalidateHistory();
         _halfWidth = width;
         _halfHeight = height;
         return true;
@@ -1341,7 +1357,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         if (_historySrv != null) { _historySrv->Release(); _historySrv = null; }
         if (_historyTex != null) { _historyTex->Release(); _historyTex = null; }
-        _hasValidHistory = false;
+        _historyTracker.InvalidateHistory();
         if (_rawSrv != null) { _rawSrv->Release(); _rawSrv = null; }
         if (_rawUav != null) { _rawUav->Release(); _rawUav = null; }
         if (_rawTex != null) { _rawTex->Release(); _rawTex = null; }
@@ -1397,7 +1413,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (_cameraSnapshotCb != null) { _cameraSnapshotCb->Release(); _cameraSnapshotCb = null; }
         if (_prevCameraSnapshotCb != null) { _prevCameraSnapshotCb->Release(); _prevCameraSnapshotCb = null; }
         _cameraSnapshotSize = 0;
-        _hasPrevCamera = false;
+        _historyTracker.InvalidateAll();
         ReleaseHalfResTargets();
         ReleaseDofTarget();
         ReleaseTarget(ref _studioWidth, ref _studioHeight, ref _studioTex, ref _studioUav, ref _studioSrv);

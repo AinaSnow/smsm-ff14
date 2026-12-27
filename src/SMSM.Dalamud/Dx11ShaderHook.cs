@@ -201,7 +201,11 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 
     public void UpdateParameters(IniParamsBuffer parameters, bool bypassAll)
     {
-        _bypassAll = bypassAll;
+        if (bypassAll != _bypassAll)
+        {
+            _bypassAll = bypassAll;
+            Ssgi.InvalidateTemporalHistory();
+        }
         lock (_paramsLock)
         {
             if (_pendingParams != parameters)

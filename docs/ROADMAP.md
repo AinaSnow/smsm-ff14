@@ -1,4 +1,4 @@
-> **已归档（2026-10-10）**：以下为历史记录，不继续执行其中的下一步。当前以 [回归 3DMigoto 计划](PLAN-3DMIGOTO-RETURN-2026-10-10.md) 为准。完整灯光支线见 `archive/reshade-native-lighting-2026-10-10`。
+> **已归档（2026-10-10）**。纯 Dalamud 原生版请看 [产品需求与开发路线](ROADMAP-NATIVE.md)。历史路线见 [回归 3DMigoto 计划](PLAN-3DMIGOTO-RETURN-2026-10-10.md)，完整灯光支线见 `archive/reshade-native-lighting-2026-10-10`。
 
 # 新版 FF14 可选画质改进路线
 

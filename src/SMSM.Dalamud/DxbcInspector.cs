@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 
 namespace SMSM.Dalamud;
 
@@ -11,9 +12,26 @@ public sealed record ShaderSpec(
 
 public readonly record struct DxbcPixelShaderEntry(int PixelShaderIndex, ulong Hash, int Offset, int Length);
 
+public readonly record struct DxbcResourceBinding(int Type, uint BindPoint, uint BindCount, uint ByteSize);
+
+public readonly record struct DxbcSignatureElement(string SemanticName, uint SemanticIndex, uint Register, byte Mask);
+
+public sealed record DxbcLayoutSignature(
+    bool HasReflection,
+    IReadOnlyList<DxbcResourceBinding> ConstantBuffers,
+    IReadOnlyList<DxbcResourceBinding> Textures,
+    IReadOnlyList<DxbcResourceBinding> Samplers,
+    IReadOnlyList<DxbcSignatureElement> Inputs,
+    IReadOnlyList<DxbcSignatureElement> Outputs);
+
 public static class DxbcInspector
 {
     public const ulong Fnv1Prime64 = 0x100000001b3UL;
+
+    // Game-owned slot cutoffs (SMSM custom slots live at b12+, t120+, s15).
+    public const uint GameMaxCbSlot = 12;
+    public const uint GameMaxSrvSlot = 120;
+    public const uint GameMaxSamplerSlot = 15;
 
     public static readonly IReadOnlyList<ShaderSpec> R11Shaders =
     [
@@ -115,5 +133,276 @@ public static class DxbcInspector
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Extracts DXBC RDEF resource bindings and ISGN/OSGN signatures for layout compatibility checks (S03).
+    /// Returns false if the blob is not valid DXBC or lacks RDEF/ISGN/OSGN chunks.
+    /// </summary>
+    public static bool TryInspectLayout(ReadOnlySpan<byte> dxbc, out DxbcLayoutSignature layout)
+    {
+        layout = new DxbcLayoutSignature(false, [], [], [], [], []);
+        if (dxbc.Length < 32 ||
+            dxbc[0] != (byte)'D' || dxbc[1] != (byte)'X' || dxbc[2] != (byte)'B' || dxbc[3] != (byte)'C')
+        {
+            return false;
+        }
+
+        var totalLen = BinaryPrimitives.ReadUInt32LittleEndian(dxbc.Slice(24, 4));
+        var chunkCount = BinaryPrimitives.ReadUInt32LittleEndian(dxbc.Slice(28, 4));
+        if (totalLen < 32 || totalLen > (uint)dxbc.Length || chunkCount > (totalLen - 32) / 4)
+            return false;
+
+        var cbs = new List<DxbcResourceBinding>();
+        var srvs = new List<DxbcResourceBinding>();
+        var samplers = new List<DxbcResourceBinding>();
+        var inputs = new List<DxbcSignatureElement>();
+        var outputs = new List<DxbcSignatureElement>();
+        var hasRdef = false;
+        var hasIsgn = false;
+        var hasOsgn = false;
+
+        for (var i = 0; i < chunkCount; i++)
+        {
+            var chunkOff = BinaryPrimitives.ReadUInt32LittleEndian(dxbc.Slice(32 + i * 4, 4));
+            if (chunkOff > totalLen - 8)
+                return false;
+
+            var start = (int)chunkOff;
+            var size = BinaryPrimitives.ReadUInt32LittleEndian(dxbc.Slice(start + 4, 4));
+            if (size > totalLen - chunkOff - 8)
+                return false;
+
+            var tag = Encoding.ASCII.GetString(dxbc.Slice(start, 4));
+            var chunk = dxbc.Slice(start + 8, (int)size);
+
+            if (tag == "RDEF" && chunk.Length >= 28)
+            {
+                hasRdef = ParseRdef(chunk, cbs, srvs, samplers);
+            }
+            else if (tag is "ISGN" or "ISG1" && chunk.Length >= 8)
+            {
+                hasIsgn = ParseSignature(chunk, tag == "ISG1", inputs);
+            }
+            else if (tag is "OSGN" or "OSG1" && chunk.Length >= 8)
+            {
+                hasOsgn = ParseSignature(chunk, tag == "OSG1", outputs);
+            }
+        }
+
+        if (!hasRdef || !hasIsgn || !hasOsgn)
+            return false;
+
+        layout = new DxbcLayoutSignature(true, cbs, srvs, samplers, inputs, outputs);
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies whether a candidate game shader's DXBC layout is strictly compatible with an expected
+    /// replacement shader (ignoring SMSM's own custom slots b12+, t120+, s15).
+    /// </summary>
+    public static bool IsLayoutCompatibleForFallback(
+        DxbcLayoutSignature candidate,
+        DxbcLayoutSignature expectedReplacement,
+        out string reason)
+    {
+        if (!candidate.HasReflection || !expectedReplacement.HasReflection)
+        {
+            reason = "缺少 DXBC RDEF/ISGN/OSGN 反射信息，拒绝路径回退";
+            return false;
+        }
+
+        // 1. Check all game-owned Constant Buffers required by replacement exist at the same slot with >= byte size.
+        foreach (var expCb in expectedReplacement.ConstantBuffers)
+        {
+            if (expCb.BindPoint >= GameMaxCbSlot)
+                continue;
+
+            var found = false;
+            foreach (var candCb in candidate.ConstantBuffers)
+            {
+                if (candCb.BindPoint == expCb.BindPoint)
+                {
+                    if (candCb.ByteSize < expCb.ByteSize)
+                    {
+                        reason = $"CB b{expCb.BindPoint} 大小不兼容（目标 {candCb.ByteSize}B < 期望 {expCb.ByteSize}B）";
+                        return false;
+                    }
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found)
+            {
+                reason = $"缺少必需的常量缓冲槽位 b{expCb.BindPoint}";
+                return false;
+            }
+        }
+
+        // 2. Check all game-owned Texture SRVs required by replacement exist at the same bind slot.
+        foreach (var expSrv in expectedReplacement.Textures)
+        {
+            if (expSrv.BindPoint >= GameMaxSrvSlot)
+                continue;
+
+            var found = false;
+            foreach (var candSrv in candidate.Textures)
+            {
+                if (candSrv.BindPoint == expSrv.BindPoint)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                reason = $"缺少必需的纹理槽位 t{expSrv.BindPoint}";
+                return false;
+            }
+        }
+
+        // 3. Check all game-owned Samplers required by replacement exist at the same bind slot.
+        foreach (var expSamp in expectedReplacement.Samplers)
+        {
+            if (expSamp.BindPoint >= GameMaxSamplerSlot)
+                continue;
+
+            var found = false;
+            foreach (var candSamp in candidate.Samplers)
+            {
+                if (candSamp.BindPoint == expSamp.BindPoint)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                reason = $"缺少必需的采样器槽位 s{expSamp.BindPoint}";
+                return false;
+            }
+        }
+
+        // 4. Verify output target count and input semantic registers match.
+        if (candidate.Outputs.Count != expectedReplacement.Outputs.Count)
+        {
+            reason = $"输出目标数量不匹配（目标 {candidate.Outputs.Count} vs 期望 {expectedReplacement.Outputs.Count}）";
+            return false;
+        }
+
+        foreach (var expIn in expectedReplacement.Inputs)
+        {
+            var matchedIn = false;
+            foreach (var candIn in candidate.Inputs)
+            {
+                if (candIn.Register == expIn.Register &&
+                    candIn.SemanticIndex == expIn.SemanticIndex &&
+                    string.Equals(candIn.SemanticName, expIn.SemanticName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedIn = true;
+                    break;
+                }
+            }
+            if (!matchedIn)
+            {
+                reason = $"输入签名不匹配（期望 {expIn.SemanticName}{expIn.SemanticIndex} @ v{expIn.Register}）";
+                return false;
+            }
+        }
+
+        reason = "DXBC 布局与签名校验通过";
+        return true;
+    }
+
+    private static bool ParseRdef(
+        ReadOnlySpan<byte> rdef,
+        List<DxbcResourceBinding> cbs,
+        List<DxbcResourceBinding> srvs,
+        List<DxbcResourceBinding> samplers)
+    {
+        var cbCount = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(0, 4));
+        var cbOffset = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(4, 4));
+        var bindCount = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(8, 4));
+        var bindOffset = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(12, 4));
+
+        var cbSizeByName = new Dictionary<string, uint>(StringComparer.Ordinal);
+        if (cbCount > 0 && cbOffset < (uint)rdef.Length)
+        {
+            for (uint i = 0; i < cbCount; i++)
+            {
+                var off = (int)(cbOffset + i * 24u);
+                if (off + 24 > rdef.Length) return false;
+                var nameOff = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off, 4));
+                var byteSize = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off + 12, 4));
+                var name = ReadNullTermAscii(rdef, nameOff);
+                if (!string.IsNullOrEmpty(name))
+                    cbSizeByName[name] = byteSize;
+            }
+        }
+
+        if (bindCount > 0 && bindOffset < (uint)rdef.Length)
+        {
+            for (uint i = 0; i < bindCount; i++)
+            {
+                var off = (int)(bindOffset + i * 32u);
+                if (off + 32 > rdef.Length) return false;
+                var nameOff = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off, 4));
+                var resType = (int)BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off + 4, 4));
+                var bindPoint = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off + 20, 4));
+                var bindCountVal = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off + 24, 4));
+                var name = ReadNullTermAscii(rdef, nameOff);
+
+                if (resType == 0) // D3D_SIT_CBUFFER
+                {
+                    cbSizeByName.TryGetValue(name, out var sz);
+                    cbs.Add(new DxbcResourceBinding(resType, bindPoint, bindCountVal, sz));
+                }
+                else if (resType == 2) // D3D_SIT_TEXTURE
+                {
+                    srvs.Add(new DxbcResourceBinding(resType, bindPoint, bindCountVal, 0));
+                }
+                else if (resType == 3) // D3D_SIT_SAMPLER
+                {
+                    samplers.Add(new DxbcResourceBinding(resType, bindPoint, bindCountVal, 0));
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ParseSignature(ReadOnlySpan<byte> sgn, bool isV1, List<DxbcSignatureElement> dest)
+    {
+        var count = BinaryPrimitives.ReadUInt32LittleEndian(sgn.Slice(0, 4));
+        var stride = isV1 ? 32 : 24;
+        var baseOff = 8;
+        if (count > 64 || baseOff + (int)count * stride > sgn.Length)
+            return false;
+
+        for (uint i = 0; i < count; i++)
+        {
+            var off = baseOff + (int)i * stride;
+            var nameOffPos = isV1 ? off + 4 : off;
+            var nameOff = BinaryPrimitives.ReadUInt32LittleEndian(sgn.Slice(nameOffPos, 4));
+            var semIdx = BinaryPrimitives.ReadUInt32LittleEndian(sgn.Slice(nameOffPos + 4, 4));
+            var reg = BinaryPrimitives.ReadUInt32LittleEndian(sgn.Slice(nameOffPos + 16, 4));
+            var mask = sgn[nameOffPos + 20];
+            var semName = ReadNullTermAscii(sgn, nameOff);
+            dest.Add(new DxbcSignatureElement(semName, semIdx, reg, mask));
+        }
+
+        return true;
+    }
+
+    private static string ReadNullTermAscii(ReadOnlySpan<byte> buf, uint offset)
+    {
+        if (offset >= (uint)buf.Length)
+            return string.Empty;
+        var start = (int)offset;
+        var end = start;
+        while (end < buf.Length && buf[end] != 0 && end - start < 128)
+            end++;
+        return Encoding.ASCII.GetString(buf.Slice(start, end - start));
     }
 }

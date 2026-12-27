@@ -69,6 +69,13 @@
 
 ---
 
+## 开发者与路线文档
+
+- [原生版产品需求与开发路线（r13～r20）](docs/ROADMAP-NATIVE.md) · [早期技术方案](docs/PLAN-R14-NEXTGEN.md)
+- [并行开发派工手册](docs/parallel/README.md) · [开发线路图](docs/parallel/delivery.svg) · [运行时架构图](docs/parallel/architecture.svg)
+
+---
+
 ## 来源与许可
 
 - 原版 Shader 调优思路源自 [Silent's Messy Shader Mod](https://github.com/s-ilent/smsm-ff14)。

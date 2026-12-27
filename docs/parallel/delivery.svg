@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1674" viewBox="0 0 1600 1674" role="img" aria-labelledby="title desc">
+<title id="title">开发线路与并行分工</title><desc id="desc">纵向为建议交付顺序，同行为工作分组。专项可按任务表提前启动，8.0 适配不阻塞引擎主线。</desc>
+<rect width="1600" height="1674" fill="#0c1727"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<text x="46" y="43" font-size="18" fill="#59dfce" font-weight="700">SMSM    /    NATIVE SHADER STUDIO                                      01     /     DELIVERY</text>
+<text x="44" y="98" font-size="41" fill="#f3f7fc" font-weight="700">开发线路与并行分工</text>
+<text x="46" y="136" font-size="22" fill="#c6d4e3" font-weight="400">纵向为建议交付顺序，同行为工作分组。专项可按任务表提前启动，8.0 适配不阻塞引擎主线。</text>
+<rect x="42" y="164" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 179v89" stroke="#60e3cc" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="207" font-size="20" fill="#60e3cc" font-weight="700">r13</text>
+<text x="75" y="250" font-size="27" fill="#fff" font-weight="700">稳定基线</text>
+<path d="M272 182v83" stroke="#385067"/>
+<text x="290" y="198" font-size="22" fill="#60e3cc" font-weight="700">S01  帧历史</text>
+<text x="290" y="229" font-size="19" fill="#c4d4e5" font-weight="400">跳帧、切镜、降档</text>
+<text x="290" y="260" font-size="19" fill="#c4d4e5" font-weight="400">SsgiPipeline.cs</text>
+<path d="M590.75 182v83" stroke="#385067"/>
+<text x="608.75" y="198" font-size="22" fill="#60e3cc" font-weight="700">S02  预设恢复</text>
+<text x="608.75" y="229" font-size="19" fill="#c4d4e5" font-weight="400">过场、地图、手动值</text>
+<text x="608.75" y="260" font-size="19" fill="#c4d4e5" font-weight="400">Plugin.cs</text>
+<path d="M909.5 182v83" stroke="#385067"/>
+<text x="927.5" y="198" font-size="22" fill="#60e3cc" font-weight="700">S03  匹配保护</text>
+<text x="927.5" y="229" font-size="19" fill="#c4d4e5" font-weight="400">精确匹配与候选隔离</text>
+<text x="927.5" y="260" font-size="19" fill="#c4d4e5" font-weight="400">ResourceShaderScanner.cs</text>
+<path d="M1228.25 182v83" stroke="#385067"/>
+<text x="1246.25" y="198" font-size="22" fill="#60e3cc" font-weight="700">S04 → S05  集成</text>
+<text x="1246.25" y="229" font-size="19" fill="#c4d4e5" font-weight="400">场景矩阵与回归证据</text>
+<text x="1246.25" y="260" font-size="19" fill="#c4d4e5" font-weight="400">离线与实景分别记录</text>
+<path d="M151 284v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="310" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 325v89" stroke="#ffcd82" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="353" font-size="20" fill="#ffcd82" font-weight="700">8.0  /  并行</text>
+<text x="75" y="396" font-size="27" fill="#fff" font-weight="700">版本适配</text>
+<path d="M272 328v83" stroke="#385067"/>
+<text x="290" y="344" font-size="22" fill="#ffcd82" font-weight="700">B01  资源基线</text>
+<text x="290" y="375" font-size="19" fill="#c4d4e5" font-weight="400">补充签名与布局</text>
+<text x="290" y="406" font-size="19" fill="#c4d4e5" font-weight="400">保留旧清单兼容性</text>
+<path d="M590.75 328v83" stroke="#385067"/>
+<text x="608.75" y="344" font-size="22" fill="#ffcd82" font-weight="700">B02  差异报告</text>
+<text x="608.75" y="375" font-size="19" fill="#c4d4e5" font-weight="400">合成样例先行</text>
+<text x="608.75" y="406" font-size="19" fill="#c4d4e5" font-weight="400">单列未知与缺失</text>
+<path d="M909.5 328v83" stroke="#385067"/>
+<text x="927.5" y="344" font-size="22" fill="#ffcd82" font-weight="700">B03  样本对比</text>
+<text x="927.5" y="375" font-size="19" fill="#c4d4e5" font-weight="400">7.x 与 Benchmark</text>
+<text x="927.5" y="406" font-size="19" fill="#c4d4e5" font-weight="400">有样本后再执行</text>
+<path d="M1228.25 328v83" stroke="#385067"/>
+<text x="1246.25" y="344" font-size="22" fill="#ffcd82" font-weight="700">B04  正式版验证</text>
+<text x="1246.25" y="375" font-size="19" fill="#c4d4e5" font-weight="400">入口、相机、UI 与回退</text>
+<text x="1246.25" y="406" font-size="19" fill="#c4d4e5" font-weight="400">不依赖 B03 到位</text>
+<path d="M151 430v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="456" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 471v89" stroke="#8ec6ff" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="499" font-size="20" fill="#8ec6ff" font-weight="700">r13.x  /  01</text>
+<text x="75" y="542" font-size="27" fill="#fff" font-weight="700">接口与资源</text>
+<path d="M272 474v83" stroke="#385067"/>
+<text x="290" y="490" font-size="22" fill="#8ec6ff" font-weight="700">E00  冻结首版契约</text>
+<text x="290" y="521" font-size="19" fill="#c4d4e5" font-weight="400">S05 后启动</text>
+<text x="290" y="552" font-size="19" fill="#c4d4e5" font-weight="400">假帧、宿主、示例 Pass</text>
+<path d="M590.75 474v83" stroke="#385067"/>
+<text x="608.75" y="490" font-size="22" fill="#8ec6ff" font-weight="700">E01  资源池 · E02  计时</text>
+<text x="608.75" y="521" font-size="19" fill="#c4d4e5" font-weight="400">临时纹理与历史分开</text>
+<text x="608.75" y="552" font-size="19" fill="#c4d4e5" font-weight="400">标识有效采样范围</text>
+<path d="M909.5 474v83" stroke="#385067"/>
+<text x="927.5" y="490" font-size="22" fill="#8ec6ff" font-weight="700">E03  场景 · E04  历史</text>
+<text x="927.5" y="521" font-size="19" fill="#c4d4e5" font-weight="400">统一输入与帧连续性</text>
+<text x="927.5" y="552" font-size="19" fill="#c4d4e5" font-weight="400">共享 HLSL 读取函数</text>
+<path d="M1228.25 474v83" stroke="#385067"/>
+<text x="1246.25" y="490" font-size="22" fill="#8ec6ff" font-weight="700">E05  渲染图 · E06  参数</text>
+<text x="1246.25" y="521" font-size="19" fill="#c4d4e5" font-weight="400">拓扑、裁剪、回退</text>
+<text x="1246.25" y="552" font-size="19" fill="#c4d4e5" font-weight="400">稳定 ID 与配置迁移</text>
+<path d="M151 576v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="602" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 617v89" stroke="#8ec6ff" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="645" font-size="20" fill="#8ec6ff" font-weight="700">r13.x  /  02</text>
+<text x="75" y="688" font-size="27" fill="#fff" font-weight="700">迁移与接线</text>
+<path d="M272 620v83" stroke="#385067"/>
+<text x="290" y="636" font-size="22" fill="#8ec6ff" font-weight="700">E07 · E08 · E09  分组迁移</text>
+<text x="290" y="667" font-size="19" fill="#c4d4e5" font-weight="400">灯光与景深 / GI 与 SSR / 泛光与合成</text>
+<text x="290" y="698" font-size="19" fill="#c4d4e5" font-weight="400">各自交付模块，不同时改原入口</text>
+<path d="M697 620v83" stroke="#385067"/>
+<text x="715" y="636" font-size="22" fill="#8ec6ff" font-weight="700">E11 · E12 · D01  控制与诊断</text>
+<text x="715" y="667" font-size="19" fill="#c4d4e5" font-weight="400">规则求值、动态质量、资源视图</text>
+<text x="715" y="698" font-size="19" fill="#c4d4e5" font-weight="400">使用独立目录和模拟输入</text>
+<path d="M1122 620v83" stroke="#385067"/>
+<text x="1140" y="636" font-size="22" fill="#8ec6ff" font-weight="700">E10 → E13  负责人串行接入</text>
+<text x="1140" y="667" font-size="19" fill="#c4d4e5" font-weight="400">保持原始执行顺序，对照输出</text>
+<text x="1140" y="698" font-size="19" fill="#c4d4e5" font-weight="400">再挂接 UI、规则和质量控制</text>
+<path d="M151 722v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="748" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 763v89" stroke="#60e3cc" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="791" font-size="20" fill="#60e3cc" font-weight="700">r14  /  J14</text>
+<text x="75" y="834" font-size="27" fill="#fff" font-weight="700">场景分层</text>
+<path d="M272 766v83" stroke="#385067"/>
+<text x="290" y="782" font-size="22" fill="#60e3cc" font-weight="700">L01 · L02  基础数据</text>
+<text x="290" y="813" font-size="19" fill="#c4d4e5" font-weight="400">材质探测与空间分层</text>
+<text x="290" y="844" font-size="19" fill="#c4d4e5" font-weight="400">未知像素保留原始表现</text>
+<path d="M697 766v83" stroke="#385067"/>
+<text x="715" y="782" font-size="22" fill="#60e3cc" font-weight="700">L03 · L04  主体与蒙版</text>
+<text x="715" y="813" font-size="19" fill="#c4d4e5" font-weight="400">角色识别、局部选择与组合</text>
+<text x="715" y="844" font-size="19" fill="#c4d4e5" font-weight="400">保护 UI 和战斗提示</text>
+<path d="M1122 766v83" stroke="#385067"/>
+<text x="1140" y="782" font-size="22" fill="#60e3cc" font-weight="700">L05 → L06  深度与反射</text>
+<text x="1140" y="813" font-size="19" fill="#c4d4e5" font-weight="400">Hi-Z 与材质 SSR</text>
+<text x="1140" y="844" font-size="19" fill="#c4d4e5" font-weight="400">湿润原型和降级对照</text>
+<path d="M151 868v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="894" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 909v89" stroke="#60e3cc" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="937" font-size="20" fill="#60e3cc" font-weight="700">r15  /  J15</text>
+<text x="75" y="980" font-size="27" fill="#fff" font-weight="700">时域与光照</text>
+<path d="M272 912v83" stroke="#385067"/>
+<text x="290" y="928" font-size="22" fill="#60e3cc" font-weight="700">T01 → T02  运动与历史</text>
+<text x="290" y="959" font-size="19" fill="#c4d4e5" font-weight="400">运动矢量探测、GI 与 SSR 降噪</text>
+<text x="290" y="990" font-size="19" fill="#c4d4e5" font-weight="400">失效时退回相机重投影</text>
+<path d="M697 912v83" stroke="#385067"/>
+<text x="715" y="928" font-size="22" fill="#60e3cc" font-weight="700">T03  角色增强</text>
+<text x="715" y="959" font-size="19" fill="#c4d4e5" font-weight="400">皮肤、头发、眼神光</text>
+<text x="715" y="990" font-size="19" fill="#c4d4e5" font-weight="400">按可用材质启用</text>
+<path d="M1122 912v83" stroke="#385067"/>
+<text x="1140" y="928" font-size="22" fill="#60e3cc" font-weight="700">T04  遮蔽与接触阴影</text>
+<text x="1140" y="959" font-size="19" fill="#c4d4e5" font-weight="400">共享深度与 GTAO 原型</text>
+<text x="1140" y="990" font-size="19" fill="#c4d4e5" font-weight="400">检查光晕与重复叠暗</text>
+<path d="M151 1014v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="1040" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 1055v89" stroke="#60e3cc" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="1083" font-size="20" fill="#60e3cc" font-weight="700">r16  /  J16</text>
+<text x="75" y="1126" font-size="27" fill="#fff" font-weight="700">动态世界</text>
+<path d="M272 1058v83" stroke="#385067"/>
+<text x="290" y="1074" font-size="22" fill="#60e3cc" font-weight="700">W01  体积雾</text>
+<text x="290" y="1105" font-size="19" fill="#c4d4e5" font-weight="400">体素注入、积分和合成</text>
+<text x="290" y="1136" font-size="19" fill="#c4d4e5" font-weight="400">低档回退高度雾</text>
+<path d="M697 1058v83" stroke="#385067"/>
+<text x="715" y="1074" font-size="22" fill="#60e3cc" font-weight="700">W02  天气状态</text>
+<text x="715" y="1105" font-size="19" fill="#c4d4e5" font-weight="400">地区、时间与降水曲线</text>
+<text x="715" y="1136" font-size="19" fill="#c4d4e5" font-weight="400">支持换区与重置</text>
+<path d="M1122 1058v83" stroke="#385067"/>
+<text x="1140" y="1074" font-size="22" fill="#60e3cc" font-weight="700">W03  表面与镜头</text>
+<text x="1140" y="1105" font-size="19" fill="#c4d4e5" font-weight="400">积水、积雪、雨滴</text>
+<text x="1140" y="1136" font-size="19" fill="#c4d4e5" font-weight="400">验证屋檐与画面外限制</text>
+<path d="M151 1160v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="1186" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 1201v89" stroke="#c4afff" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="1229" font-size="20" fill="#c4afff" font-weight="700">r17  /  J17</text>
+<text x="75" y="1272" font-size="27" fill="#fff" font-weight="700">摄影工作室</text>
+<path d="M272 1204v83" stroke="#385067"/>
+<text x="290" y="1220" font-size="22" fill="#c4afff" font-weight="700">P01 → P02  锚点与灯组</text>
+<text x="290" y="1251" font-size="19" fill="#c4d4e5" font-weight="400">骨骼追踪、布光与镜头</text>
+<text x="290" y="1282" font-size="19" fill="#c4d4e5" font-weight="400">可在主线之前独立交付</text>
+<path d="M697 1204v83" stroke="#385067"/>
+<text x="715" y="1220" font-size="22" fill="#c4afff" font-weight="700">P03  静态摄影</text>
+<text x="715" y="1251" font-size="19" fill="#c4d4e5" font-weight="400">采样累积与运动重置</text>
+<text x="715" y="1282" font-size="19" fill="#c4d4e5" font-weight="400">记录精度和色彩空间</text>
+<path d="M1122 1204v83" stroke="#385067"/>
+<text x="1140" y="1220" font-size="22" fill="#c4afff" font-weight="700">P04  工程文件</text>
+<text x="1140" y="1251" font-size="19" fill="#c4d4e5" font-weight="400">参数、灯组与目标引用</text>
+<text x="1140" y="1282" font-size="19" fill="#c4d4e5" font-weight="400">缺失资源重新绑定</text>
+<path d="M151 1306v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="1332" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 1347v89" stroke="#c4afff" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="1375" font-size="20" fill="#c4afff" font-weight="700">r18  /  r19</text>
+<text x="75" y="1418" font-size="27" fill="#fff" font-weight="700">创作工具</text>
+<path d="M272 1350v83" stroke="#385067"/>
+<text x="290" y="1366" font-size="22" fill="#c4afff" font-weight="700">C01 · C02 → J18  电影</text>
+<text x="290" y="1397" font-size="19" fill="#c4d4e5" font-weight="400">时间轴、曲线、局部调色</text>
+<text x="290" y="1428" font-size="19" fill="#c4d4e5" font-weight="400">预览停止后恢复</text>
+<path d="M697 1350v83" stroke="#385067"/>
+<text x="715" y="1366" font-size="22" fill="#c4afff" font-weight="700">K01 → K02  可编程效果</text>
+<text x="715" y="1397" font-size="19" fill="#c4d4e5" font-weight="400">HLSL 热重载与节点图</text>
+<text x="715" y="1428" font-size="19" fill="#c4d4e5" font-weight="400">错误隔离、依赖检查</text>
+<path d="M1122 1350v83" stroke="#385067"/>
+<text x="1140" y="1366" font-size="22" fill="#c4afff" font-weight="700">K03 · J19  资源与集成</text>
+<text x="1140" y="1397" font-size="19" fill="#c4d4e5" font-weight="400">模块预设、版本和示例工程</text>
+<text x="1140" y="1428" font-size="19" fill="#c4d4e5" font-weight="400">本地创作闭环</text>
+<path d="M151 1452v16m-6 -6l6 6 6 -6" stroke="#90a6bd" stroke-width="2.5" fill="none"/>
+<rect x="42" y="1478" width="1516" height="119" rx="14" fill="#17283c"/>
+<path d="M53 1493v89" stroke="#ffcd82" stroke-width="5" stroke-linecap="round"/>
+<text x="75" y="1521" font-size="20" fill="#ffcd82" font-weight="700">r20+</text>
+<text x="75" y="1564" font-size="27" fill="#fff" font-weight="700">独立研究</text>
+<path d="M272 1496v83" stroke="#385067"/>
+<text x="290" y="1512" font-size="22" fill="#ffcd82" font-weight="700">R01  风格化</text>
+<text x="290" y="1543" font-size="19" fill="#c4d4e5" font-weight="400">描边、漫画与水彩</text>
+<text x="290" y="1574" font-size="19" fill="#c4d4e5" font-weight="400">时域稳定性</text>
+<path d="M590.75 1496v83" stroke="#385067"/>
+<text x="608.75" y="1512" font-size="22" fill="#ffcd82" font-weight="700">R02  素材输出</text>
+<text x="608.75" y="1543" font-size="19" fill="#c4d4e5" font-weight="400">分层、EXR 与全景</text>
+<text x="608.75" y="1574" font-size="19" fill="#c4d4e5" font-weight="400">通道有效性</text>
+<path d="M909.5 1496v83" stroke="#385067"/>
+<text x="927.5" y="1512" font-size="22" fill="#ffcd82" font-weight="700">R03  高级光照</text>
+<text x="927.5" y="1543" font-size="19" fill="#c4d4e5" font-weight="400">探针与辐照度缓存</text>
+<text x="927.5" y="1574" font-size="19" fill="#c4d4e5" font-weight="400">误差和性能</text>
+<path d="M1228.25 1496v83" stroke="#385067"/>
+<text x="1246.25" y="1512" font-size="22" fill="#ffcd82" font-weight="700">R04  在线资源库</text>
+<text x="1246.25" y="1543" font-size="19" fill="#c4d4e5" font-weight="400">授权与维护方案</text>
+<text x="1246.25" y="1574" font-size="19" fill="#c4d4e5" font-weight="400">独立评估</text>
+<text x="49" y="1656" font-size="18" fill="#abc0d8" font-weight="400">任务表给出全部直接依赖。J14 → J15 → J16 → J17 → J18 → J19 共用集成入口，原型可以并行。</text>
+</g></svg>

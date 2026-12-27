@@ -64,9 +64,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private Configuration? _crossfadeFrom;
     private Configuration? _crossfadeTo;
     private string _crossfadeTargetCode = string.Empty;
+    private bool _crossfadeIsAutoRule;
     private float _crossfadeElapsed;
     private float _crossfadeDuration;
     private bool _crossfadeActive;
+
+    private readonly PresetRuleEvaluator _presetRules = new();
+    private string _manualBaselineCode = string.Empty;
+    public string ActiveAutoRuleLabel => _presetRules.IsAutoRuleActive ? _presetRules.ActivePresetName : "手动基线";
 
     private SceneMode _lastAppliedSceneMode = (SceneMode)(-1);
     private bool _lastHoldCompare;
@@ -78,12 +83,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private bool _lastPerfThrottled;
     private float _lowFpsTimer;
     private float _recoverFpsTimer;
-    private uint _lastZoneAppliedId;
-    private bool _wasInCutscene;
     private int _draggingLightIdx = -1;
     private Vector3 _lastSyncedAnchorPos = new(float.NaN);
     private Vector3 _lastSyncedRimDir = new(float.NaN);
-    private string _lastAppliedEnvBucket = string.Empty;
     private long _focusIndicatorUntilTick;
     private readonly Dictionary<byte, (string Name, bool Wet)> _weatherCache = new();
     private readonly Dictionary<uint, string> _zoneNameCache = new();
@@ -115,10 +117,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Config = _pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         if (Config.Saturation < 0.2f) Config.Saturation = 1.0f;
         if (Config.Contrast < 0.2f) Config.Contrast = 1.0f;
-        ShaderHook = new Dx11ShaderHook(_log, interop);
-        Scanner = new ResourceShaderScanner(dataManager, _log);
-
+        _manualBaselineCode = Config.ExportShareCode();
         var shaderDir = Path.Combine(_pluginInterface.AssemblyLocation.DirectoryName ?? string.Empty, "Shaders");
+        ShaderHook = new Dx11ShaderHook(_log, interop);
+        Scanner = new ResourceShaderScanner(dataManager, _log, shaderDir);
+
         if (ShaderHook.Initialize(shaderDir))
         {
             Scanner.ScanLoadedShaders(ShaderHook, Config.AllowPathSignatureFallback);
@@ -150,6 +153,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     public void SaveConfigAndSync()
     {
+        // Any explicit user UI change updates the manual visual baseline and cancels in-flight auto crossfade.
+        if (_crossfadeActive && _crossfadeIsAutoRule)
+            _crossfadeActive = false;
+        _manualBaselineCode = Config.ExportShareCode();
         _pluginInterface.SavePluginConfig(Config);
         SyncParametersToGpu();
     }
@@ -162,8 +169,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     public void ResetEnvPresetLatch()
     {
-        _lastAppliedEnvBucket = string.Empty;
-        _lastZoneAppliedId = 0;
+        // Re-evaluate on next tick; if automation was just turned off while an auto-rule was active,
+        // PresetRuleEvaluator will cleanly restore _manualBaselineCode without forgetting ActiveRuleKey first.
     }
 
     private void OnCommand(string command, string args)
@@ -389,14 +396,23 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    public bool ApplyPresetShareCodeSmooth(string code, out string message)
+    public bool ApplyPresetShareCodeSmooth(string code, out string message, bool isAutoRule = false)
     {
         var dur = Math.Clamp(Config.PresetTransitionSeconds, 0f, 10f);
         if (dur < 0.08f)
         {
             _crossfadeActive = false;
             var ok = Config.TryImportShareCode(code, out message);
-            if (ok) SaveConfigAndSync();
+            if (ok)
+            {
+                if (!isAutoRule)
+                {
+                    _presetRules.MarkManualOverride();
+                    _manualBaselineCode = Config.ExportShareCode();
+                    _pluginInterface.SavePluginConfig(Config);
+                }
+                SyncParametersToGpu();
+            }
             return ok;
         }
 
@@ -406,9 +422,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return false;
         }
 
+        if (!isAutoRule)
+        {
+            _presetRules.MarkManualOverride();
+            _manualBaselineCode = code;
+        }
+
         _crossfadeFrom = Config.CloneVisualSnapshot();
         _crossfadeTo = target;
         _crossfadeTargetCode = code;
+        _crossfadeIsAutoRule = isAutoRule;
         _crossfadeElapsed = 0f;
         _crossfadeDuration = dur;
         _crossfadeActive = true;
@@ -469,7 +492,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             _crossfadeActive = false;
             Config.TryImportShareCode(_crossfadeTargetCode, out _);
-            _pluginInterface.SavePluginConfig(Config);
+            if (!_crossfadeIsAutoRule)
+            {
+                _manualBaselineCode = Config.ExportShareCode();
+                _pluginInterface.SavePluginConfig(Config);
+            }
         }
 
         return true;
@@ -530,36 +557,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ? Math.Min(targetBar, LiveLetterbox + barStep)
             : Math.Max(targetBar, LiveLetterbox - barStep);
 
-        if (Config.CutsceneCinemaEnabled && IsInCutscene != _wasInCutscene)
-        {
-            _wasInCutscene = IsInCutscene;
-            if (IsInCutscene && !string.IsNullOrWhiteSpace(Config.PresetForCutscene) &&
-                Config.SavedPresets.TryGetValue(Config.PresetForCutscene, out var csCode))
-            {
-                ApplyPresetShareCodeSmooth(csCode, out _);
-            }
-            else if (!IsInCutscene)
-            {
-                ResetEnvPresetLatch();
-            }
-        }
-
-        // 2. Zone-Aware Auto Presets
+        // 2. Track Current Territory Name for Zone-Aware Presets
         var terrId = _clientState.TerritoryType;
         if (terrId != CurrentTerritoryId)
         {
             CurrentTerritoryId = terrId;
             CurrentZoneName = LookupZoneName(terrId);
-        }
-
-        if (Config.EnableZoneAutoPresets && terrId != 0 && terrId != _lastZoneAppliedId && !IsInCutscene)
-        {
-            _lastZoneAppliedId = terrId;
-            if (Config.ZonePresets.TryGetValue(terrId, out var zPreset) &&
-                Config.SavedPresets.TryGetValue(zPreset, out var zCode))
-            {
-                ApplyPresetShareCodeSmooth(zCode, out _);
-            }
         }
     }
 
@@ -614,43 +617,32 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void TryApplyEnvAutoPreset()
     {
-        if (!Config.EnableEnvAutoPresets || Config.SavedPresets.Count == 0)
-            return;
-        if (Config.CutsceneCinemaEnabled && IsInCutscene && !string.IsNullOrWhiteSpace(Config.PresetForCutscene))
-            return;
-        if (Config.EnableZoneAutoPresets && CurrentTerritoryId != 0 && Config.ZonePresets.ContainsKey(CurrentTerritoryId))
-            return;
+        var inputs = new PresetRuleInputs(
+            CutsceneCinemaEnabled: Config.CutsceneCinemaEnabled,
+            IsInCutscene: IsInCutscene,
+            PresetForCutscene: Config.PresetForCutscene,
+            EnableZoneAutoPresets: Config.EnableZoneAutoPresets,
+            TerritoryId: CurrentTerritoryId,
+            ZonePresets: Config.ZonePresets,
+            EnableEnvAutoPresets: Config.EnableEnvAutoPresets,
+            IsRaining: IsRaining,
+            EorzeaHour: CurrentEorzeaHour,
+            PresetForDay: Config.PresetForDay,
+            PresetForDusk: Config.PresetForDusk,
+            PresetForNight: Config.PresetForNight,
+            PresetForRain: Config.PresetForRain,
+            SavedPresets: Config.SavedPresets);
 
-        string bucket;
-        string targetPreset;
-        if (IsRaining && !string.IsNullOrWhiteSpace(Config.PresetForRain))
+        var decision = _presetRules.Evaluate(in inputs);
+        if (decision.Kind == PresetRuleActionKind.ApplyPreset &&
+            Config.SavedPresets.TryGetValue(decision.PresetName, out var code))
         {
-            bucket = "Rain";
-            targetPreset = Config.PresetForRain;
+            ApplyPresetShareCodeSmooth(code, out _, isAutoRule: true);
         }
-        else if (CurrentEorzeaHour >= 17f && CurrentEorzeaHour < 20f && !string.IsNullOrWhiteSpace(Config.PresetForDusk))
+        else if (decision.Kind == PresetRuleActionKind.RestoreManualBaseline &&
+                 !string.IsNullOrWhiteSpace(_manualBaselineCode))
         {
-            bucket = "Dusk";
-            targetPreset = Config.PresetForDusk;
-        }
-        else if ((CurrentEorzeaHour >= 20f || CurrentEorzeaHour < 6f) && !string.IsNullOrWhiteSpace(Config.PresetForNight))
-        {
-            bucket = "Night";
-            targetPreset = Config.PresetForNight;
-        }
-        else
-        {
-            bucket = "Day";
-            targetPreset = Config.PresetForDay;
-        }
-
-        if (bucket == _lastAppliedEnvBucket || string.IsNullOrWhiteSpace(targetPreset))
-            return;
-
-        _lastAppliedEnvBucket = bucket;
-        if (Config.SavedPresets.TryGetValue(targetPreset, out var code))
-        {
-            ApplyPresetShareCodeSmooth(code, out _);
+            ApplyPresetShareCodeSmooth(_manualBaselineCode, out _, isAutoRule: true);
         }
     }
 
