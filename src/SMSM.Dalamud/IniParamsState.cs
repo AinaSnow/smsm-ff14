@@ -122,6 +122,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             FogHeightFalloff = Math.Clamp(config.FogHeightFalloff, 0f, 1f),
             ContactShadowEnabled = active && config.ContactShadowEnabled && sceneMode != SceneMode.Duty,
             ContactShadowIntensity = Math.Clamp(config.ContactShadowIntensity, 0f, 1f),
+            SsssEnabled = active && config.SsssEnabled && sceneMode != SceneMode.Duty,
+            SsssIntensity = Math.Clamp(config.SsssIntensity, 0f, 1.5f),
+            SsssRadius = Math.Clamp(config.SsssRadius, 0.5f, 2.5f),
         };
 
         bloomCompute = new BloomSettings
@@ -151,6 +154,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             Thickness = Math.Clamp(config.SsrThickness, 0.25f, 2.5f),
             GroundOnly = config.SsrGroundOnly,
             FresnelPower = Math.Clamp(config.SsrFresnelPower, 1.5f, 6f),
+            MaterialAware = config.SsrMaterialAware,
+            DryMaterialStrength = Math.Clamp(config.SsrDryStrength, 0f, 1.5f),
+            AutoRainRoofAware = config.SsrAutoRainWetness && config.SsrManualWetness < 0.01f && liveRainWetness > 0.05f,
         };
 
         filmGrading = new FilmGradingSettings
@@ -185,7 +191,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 ssgiEnabled ? 1f : 0f,
                 1.0f,
                 1.0f,
-                (float)Math.Clamp(config.SsgiDebugMode, 0, 3)),
+                (float)Math.Clamp(config.SsgiDebugMode, 0, 9)),
             Row4 = new Vector4(
                 dofCompute.Enabled ? 1f : 0f,
                 0f,

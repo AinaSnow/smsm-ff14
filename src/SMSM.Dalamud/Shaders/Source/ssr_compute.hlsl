@@ -12,17 +12,50 @@ cbuffer Camera : register(b0)
 cbuffer SsrParams : register(b1)
 {
     float2 InvHalfRes;
-    float  Wetness;       // 0..1 effective wetness (auto from rain or manual override)
-    float  MaxDistance;   // Max raymarch distance in meters (e.g. 12..35)
-    float  Thickness;     // Hit depth thickness in meters (e.g. 0.4..1.5)
-    float  GroundOnly;    // >0.5 = upward-facing wet ground/puddles only; <=0.5 = all surfaces
-    float  FresnelPower;  // 1.5..5.0
-    float  PuddleScale;   // World puddle noise scale
+    float  Wetness;              // 0..1 effective wetness (auto from rain or manual override)
+    float  MaxDistance;          // Max raymarch distance in meters (e.g. 12..35)
+    float  Thickness;            // Hit depth thickness in meters (e.g. 0.4..1.5)
+    float  GroundOnly;           // >0.5 = upward-facing wet ground/puddles only; <=0.5 = all surfaces
+    float  FresnelPower;         // 1.5..5.0
+    float  PuddleScale;          // World puddle noise scale
+    float  MaterialAware;        // >0.5 = r14 FF14 G-Buffer t4/t5 material-aware SSR
+    float  DryMaterialStrength;  // 0..1.5 dry metallic/marble/water reflection intensity
+    float  HasMaterialTex;       // >0.5 when FF14 t4 MaterialTex is bound at t3
+    float  HasAlbedoTex;         // >0.5 when FF14 t5 AlbedoTex is bound at t4
+    float  AutoRainRoofAware;    // >0.5 = modulate automatic rain puddles with FF14 native roof-occluded wetness (t4.a)
+    float  HasShaderTypeTable;   // >0.5 = FF14 t2 g_ShaderTypeParameter + cb3 g_LightDrawParam bound
+    float2 Pad;
 }
+
+cbuffer LightDrawParam : register(b2)
+{
+    float4 LightDrawCtrl; // .x selects t3.a vs t4.r for MaterialShaderTypeID
+}
+
+struct Ff14ShaderTypeParam
+{
+    uint  ShaderModel;   // offset 0  (0=std, 1=aniso/hair, 2=unlit/sky, 3=alt)
+    uint  SssProfileId;  // offset 4
+    float Param2;        // offset 8
+    float HasSss;        // offset 12 (>0 => TRUE SUBSURFACE / SKIN)
+    float Pad4;          // offset 16
+    float Pad5;          // offset 20
+    float Pad6;          // offset 24
+    float DisableMetal;  // offset 28 (>0 => t4.b is NOT metallic)
+    float Param8;        // offset 32
+    float Param9;        // offset 36
+    float Param10;       // offset 40
+    float Param11;       // offset 44
+    float HasHairAniso;  // offset 48 (>0 => HAIR / ANISOTROPIC)
+    uint  Rest[19];      // offset 52..127 (total = 128 bytes)
+};
 
 Texture2D<float4> HdrSceneTex : register(t0);
 Texture2D<float4> DepthTex    : register(t1);
 Texture2D<float4> NormalTex   : register(t2);
+Texture2D<float4> MaterialTex : register(t3); // FF14 g_SamplerGBuffer1 (r=matIdB, g=roughness, b=shared Metal/SSS, a=wetness)
+Texture2D<float4> AlbedoTex   : register(t4); // FF14 g_SamplerGBuffer2 (rgb=unlit albedo)
+StructuredBuffer<Ff14ShaderTypeParam> ShaderTypeTable : register(t5); // FF14 t2 g_ShaderTypeParameter (stride 128B)
 SamplerState LinearClamp      : register(s0);
 
 RWTexture2D<float4> OutSsr    : register(u0); // rgb = reflected linear HDR, a = reflection blend [0..1]
@@ -97,23 +130,98 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float2 uv = (float2(tid.xy) + 0.5) * InvHalfRes;
     float centerDepth = DepthTex.SampleLevel(LinearClamp, uv, 0.0).x;
-    if (centerDepth <= 0.00015 || Wetness <= 0.001)
+    bool useMat = (MaterialAware > 0.5 && HasMaterialTex > 0.5);
+    if (centerDepth <= 0.00015 || (!useMat && Wetness <= 0.001))
     {
         OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
-    float3 worldNormal = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
-    float surfaceMask = 1.0;
-    if (GroundOnly > 0.5)
+    float4 normRaw = NormalTex.SampleLevel(LinearClamp, uv, 0.0);
+    float3 worldNormal = normalize(normRaw.xyz - 0.5 + 1e-6);
+
+    // Decode FF14 7.x G-Buffer Material (t2 ShaderTypeTable + t3.a/t4 + t5 Albedo) when available (r14).
+    float roughness = 0.85;
+    float specMetal = 0.0;
+    float skinOrHairMask = 0.0;
+    float nativeWet = 0.0;
+    float3 albedoLin = float3(1.0, 1.0, 1.0);
+    float grassReject = 0.0;
+
+    if (useMat)
     {
-        // Tight upward-normal threshold keeps rain puddles on flat flagstones/floors and off curved cat/character backs.
-        surfaceMask = smoothstep(0.86, 0.96, worldNormal.y);
-        if (surfaceMask <= 0.005)
+        float4 mat = MaterialTex.SampleLevel(LinearClamp, uv, 0.0);
+        roughness = mat.g;
+        nativeWet = saturate((mat.a - 0.20) * 1.25);
+
+        if (HasShaderTypeTable > 0.5)
         {
-            OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
-            return;
+            float idFloat = lerp(normRaw.a, mat.r, LightDrawCtrl.x);
+            uint matId = min((uint)(idFloat * 255.0 + 0.5), 255u);
+            Ff14ShaderTypeParam st = ShaderTypeTable[matId];
+            bool isUnlit = (st.ShaderModel == 2u);
+            bool isHair = (!isUnlit) && ((st.HasHairAniso > 0.0) || (st.ShaderModel == 1u));
+            bool isSkin = (!isUnlit) && (!isHair) && (st.HasSss > 0.0);
+            if (isUnlit)
+            {
+                OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+                return;
+            }
+            skinOrHairMask = (isSkin || isHair) ? 1.0 : 0.0;
+            // For non-skin/non-hair materials, t4.b is FF14's TRUE physical Metallic channel!
+            specMetal = (!isSkin && !isHair && st.DisableMetal <= 0.0) ? mat.b : 0.0;
         }
+        else
+        {
+            bool isSkinFallback = (mat.b > 0.35 && mat.r > 0.35 && mat.r < 0.78);
+            skinOrHairMask = isSkinFallback ? 1.0 : 0.0;
+            specMetal = isSkinFallback ? 0.0 : mat.b;
+        }
+
+        if (HasAlbedoTex > 0.5)
+        {
+            float3 alb = max(AlbedoTex.SampleLevel(LinearClamp, uv, 0.0).rgb, 0.0);
+            albedoLin = alb * alb;
+            // Suppress fake mirror puddles on lush green grass & foliage while keeping stone/marble/roofs reflective.
+            grassReject = saturate((alb.g - max(alb.r, alb.b) * 1.04) * 8.0) * smoothstep(0.72, 0.90, roughness);
+        }
+    }
+
+    float surfaceMask = (GroundOnly > 0.5) ? smoothstep(0.84, 0.95, worldNormal.y) : 1.0;
+
+    // 1. Dry material reflections (PBR energy-conserving: true metals & very smooth marble/water/lacquer; subtle satin on wood).
+    float dryMask = 0.0;
+    if (useMat && DryMaterialStrength > 0.001)
+    {
+        float smoothMask = pow(saturate((0.38 - roughness) / 0.32), 1.5);
+        float metalMask = specMetal * saturate((0.68 - roughness) / 0.42);
+        // Energy conservation: rougher surfaces scatter light widely and never reflect like 100% mirrors at grazing edges.
+        float roughEnergy = (1.0 - saturate(roughness));
+        roughEnergy *= roughEnergy;
+        dryMask = max(smoothMask * 0.72, metalMask) * lerp(roughEnergy, 1.0, specMetal * 0.5) *
+                  (1.0 - skinOrHairMask) * (1.0 - grassReject) * saturate(DryMaterialStrength);
+    }
+
+    // 2. Rain / wet ground reflections (with roof-aware native wetness and grass/skin/hair rejection).
+    float wetBase = saturate(Wetness) * surfaceMask;
+    if (useMat)
+    {
+        if (AutoRainRoofAware > 0.5)
+        {
+            // Outdoors in rain: nativeWet is high; under eaves/roofs: nativeWet drops to 0.
+            wetBase *= lerp(0.10, 1.0, nativeWet);
+        }
+        else if (nativeWet > 0.05)
+        {
+            wetBase = max(wetBase, nativeWet * surfaceMask * 0.85);
+        }
+        wetBase *= (1.0 - skinOrHairMask) * (1.0 - grassReject * 0.88);
+    }
+
+    if (max(dryMask, wetBase) <= 0.005)
+    {
+        OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
     }
 
     float3 viewPos = ReconstructViewPos(uv, centerDepth);
@@ -121,10 +229,11 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     // World-locked organic puddles: glossy mirror-like water pools on top of rain-soaked stone.
     float puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz) : 1.0;
-    float localWet = saturate(Wetness) * surfaceMask;
+    float wetBlend = wetBase * lerp(0.25, 1.0, puddle);
 
-    // Flatten surface normal inside puddles so reflections look like still water.
-    float3 reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), puddle * localWet * 0.90));
+    // Flatten surface normal inside rain puddles, but preserve exact geometry normals on dry curved metal/armor!
+    float flattenAmt = saturate(wetBlend * puddle * 0.90);
+    float3 reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), flattenAmt));
     float3 viewNormal = normalize(float3(
         dot(camera[0].xyz, reflWorldNormal),
         dot(camera[1].xyz, reflWorldNormal),
@@ -133,24 +242,38 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 viewDir = normalize(viewPos); // Camera -> surface
     float3 reflDir = normalize(reflect(viewDir, viewNormal));
 
+    // Reject rays bouncing back toward the camera (+Z in FF14 right-handed view space) to prevent
+    // bright foreground self-reflection blotches on grazing furniture/cabinet sides.
+    float camFacingFade = saturate((0.20 - reflDir.z) / 0.45);
+    if (camFacingFade <= 0.005)
+    {
+        OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
     float ndotv = saturate(dot(-viewDir, viewNormal));
-    // Strong realistic water reflectivity inside puddles even at medium downward viewing angles.
-    float f0 = lerp(0.18, 0.55, puddle);
-    float fresnel = lerp(f0, 1.0, pow(1.0 - ndotv, max(FresnelPower * 0.75, 1.0)));
+    float effRoughness = lerp(roughness, 0.06, saturate(wetBlend * 1.4));
+    float f0Wet = lerp(0.18, 0.55, puddle);
+    float f0Dry = lerp(0.04, 0.58, saturate(specMetal));
+    float f0 = lerp(f0Dry, f0Wet, saturate(wetBlend / max(wetBlend + dryMask + 1e-4, 1e-4)));
+    float fresnel = lerp(f0, 1.0, pow(1.0 - ndotv, max(FresnelPower * 0.85, 1.2)));
+    // Grazing-angle roughness attenuation (real rough/satin surfaces don't turn into white mirrors at silhouettes).
+    fresnel *= lerp(1.0, saturate(1.0 - effRoughness * 0.75), pow(1.0 - ndotv, 2.0));
 
     float ign = InterleavedGradientNoise(float2(tid.xy));
     float maxDist = max(MaxDistance, 4.0);
     float thick = max(Thickness, 0.85);
+    float startBias = 0.07 + 0.14 * (1.0 - ndotv);
 
     static const uint STEPS = 32;
     float3 hitColor = 0.0;
     float hitFound = 0.0;
-    float3 prevPos = viewPos;
+    float3 prevPos = viewPos + reflDir * startBias;
 
     [loop] for (uint i = 1; i <= STEPS; ++i)
     {
         float t = ((float)i - 0.5 + ign * 0.15) / (float)STEPS;
-        float marchDist = maxDist * pow(t, 1.5);
+        float marchDist = startBias + maxDist * pow(t, 1.5);
         float3 rayPos = viewPos + reflDir * marchDist;
 
         float2 rayUV;
@@ -197,8 +320,25 @@ void main(uint3 tid : SV_DispatchThreadID)
                 }
             }
 
-            float3 sampleRaw = max(HdrSceneTex.SampleLevel(LinearClamp, refinedUV, 0.0).rgb, 0.0);
-            float3 sampleLin = sampleRaw * sampleRaw;
+            // Roughness-modulated reflection softness (crisp mirrors on puddles/chrome, soft sheen on brushed metal/marble).
+            float blurPx = saturate(effRoughness * 1.4) * 3.0;
+            float2 bOff = InvHalfRes * blurPx;
+            float3 s0 = max(HdrSceneTex.SampleLevel(LinearClamp, refinedUV, 0.0).rgb, 0.0);
+            float3 sampleLin = s0 * s0;
+            if (blurPx > 0.35)
+            {
+                float3 s1 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV + float2(bOff.x, 0.0)), 0.0).rgb, 0.0);
+                float3 s2 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV - float2(bOff.x, 0.0)), 0.0).rgb, 0.0);
+                float3 s3 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV + float2(0.0, bOff.y)), 0.0).rgb, 0.0);
+                float3 s4 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV - float2(0.0, bOff.y)), 0.0).rgb, 0.0);
+                sampleLin = sampleLin * 0.40 + (s1 * s1 + s2 * s2 + s3 * s3 + s4 * s4) * 0.15;
+            }
+            // Tint dry metallic reflections gently with surface albedo (e.g. gold archways & brass buckles).
+            if (useMat && HasAlbedoTex > 0.5 && specMetal > 0.35)
+            {
+                float metalTintAmt = saturate((specMetal - 0.35) * 1.15) * (1.0 - saturate(wetBlend * 2.0));
+                sampleLin *= lerp(float3(1.0, 1.0, 1.0), max(albedoLin, 0.15), metalTintAmt * 0.65);
+            }
             float luma = dot(sampleLin, float3(0.2126, 0.7152, 0.0722));
             if (luma > 5.0)
                 sampleLin *= (5.0 / luma);
@@ -212,9 +352,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         prevPos = rayPos;
     }
 
-    // When ray misses geometry, do NOT sample a single top-edge row (which stretches characters at y=0.06 vertically!).
-    // Instead leave hitFound = 0 so only genuine 3D raymarch hits reflect cleanly in the puddles.
-    float finalBlend = saturate(hitFound * lerp(0.25, 1.0, puddle) * fresnel * localWet);
+    // Combine wet puddle & dry material reflection weights cleanly.
+    float combinedReflect = max(wetBlend, dryMask * 0.48);
+    float finalBlend = saturate(hitFound * fresnel * combinedReflect * camFacingFade);
     if (any(isnan(hitColor)) || any(isinf(hitColor)) || isnan(finalBlend) || isinf(finalBlend))
     {
         hitColor = 0.0;

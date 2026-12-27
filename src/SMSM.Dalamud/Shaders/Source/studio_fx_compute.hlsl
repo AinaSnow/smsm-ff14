@@ -37,12 +37,92 @@ cbuffer StudioAtmoParams : register(b1)
     float4 RigLight1ColInt;
     float4 RigLight2PosRad;
     float4 RigLight2ColInt;
+    float  SsssIntensity;     // r14 Screen-Space Skin Subsurface Scattering intensity (0..1.5)
+    float  SsssRadius;        // r14 SSSS blur radius multiplier (0.5..2.5)
+    float  HasMaterialTex;    // >0.5 when FF14 t4 MaterialTex is bound at t3
+    float  HasAlbedoTex;      // >0.5 when FF14 t5 AlbedoTex is bound at t4
+    float  HasShaderTypeTable;// >0.5 when FF14 t2 g_ShaderTypeParameter + cb3 g_LightDrawParam are bound
+    float  DebugMaterialClassify; // >0.5 = output exact r14 material classification map directly to OutScene
+    float2 PadS;
 }
+
+cbuffer LightDrawParam : register(b2)
+{
+    float4 LightDrawCtrl; // .x selects t3.a vs t4.r for MaterialShaderTypeID
+}
+
+struct Ff14ShaderTypeParam
+{
+    uint  ShaderModel;   // offset 0  (0=std, 1=aniso/hair, 2=unlit/sky, 3=alt)
+    uint  SssProfileId;  // offset 4
+    float Param2;        // offset 8
+    float HasSss;        // offset 12 (>0 => TRUE FF14 SUBSURFACE / SKIN!)
+    float Pad4;          // offset 16
+    float Pad5;          // offset 20
+    float Pad6;          // offset 24
+    float DisableMetal;  // offset 28 (>0 => t4.b is NOT metallic)
+    float Param8;        // offset 32
+    float Param9;        // offset 36
+    float Param10;       // offset 40
+    float Param11;       // offset 44
+    float HasHairAniso;  // offset 48 (>0 => HAIR / ANISOTROPIC!)
+    uint  Rest[19];      // offset 52..127 (total = 128 bytes exact)
+};
 
 Texture2D<float4> HdrSceneTex : register(t0);
 Texture2D<float4> DepthTex    : register(t1);
 Texture2D<float4> NormalTex   : register(t2);
+Texture2D<float4> MaterialTex : register(t3); // FF14 g_SamplerGBuffer1 (r=matIdB, g=roughness, b=shared Metal/SSS, a=wetness)
+Texture2D<float4> AlbedoTex   : register(t4); // FF14 g_SamplerGBuffer2 (rgb=unlit albedo)
+StructuredBuffer<Ff14ShaderTypeParam> ShaderTypeTable : register(t5); // FF14 t2 g_ShaderTypeParameter (stride 128B)
 SamplerState LinearClamp      : register(s0);
+
+struct DecodedMaterial
+{
+    bool  IsUnlit;
+    bool  IsHair;
+    bool  IsSkin;
+    float Roughness;
+    float Metallic;
+    float Wetness;
+};
+
+DecodedMaterial DecodeFf14Material(float2 uv)
+{
+    DecodedMaterial dm;
+    dm.IsUnlit = false;
+    dm.IsHair = false;
+    dm.IsSkin = false;
+    dm.Roughness = 0.85;
+    dm.Metallic = 0.0;
+    dm.Wetness = 0.0;
+
+    if (HasMaterialTex <= 0.5)
+        return dm;
+
+    float4 mat = MaterialTex.SampleLevel(LinearClamp, uv, 0.0);
+    dm.Roughness = mat.g;
+    dm.Wetness = saturate((mat.a - 0.20) * 1.25);
+
+    if (HasShaderTypeTable > 0.5)
+    {
+        float normA = NormalTex.SampleLevel(LinearClamp, uv, 0.0).a;
+        float idFloat = lerp(normA, mat.r, LightDrawCtrl.x);
+        uint matId = min((uint)(idFloat * 255.0 + 0.5), 255u);
+        Ff14ShaderTypeParam st = ShaderTypeTable[matId];
+        dm.IsUnlit = (st.ShaderModel == 2u);
+        dm.IsHair = (!dm.IsUnlit) && ((st.HasHairAniso > 0.0) || (st.ShaderModel == 1u));
+        dm.IsSkin = (!dm.IsUnlit) && (!dm.IsHair) && (st.HasSss > 0.0);
+        dm.Metallic = (!dm.IsUnlit && !dm.IsHair && !dm.IsSkin && st.DisableMetal <= 0.0) ? mat.b : 0.0;
+    }
+    else
+    {
+        // Safe fallback when ShaderTypeTable is unavailable
+        dm.IsSkin = (mat.b > 0.35 && mat.r > 0.35 && mat.r < 0.78);
+        dm.Metallic = dm.IsSkin ? 0.0 : mat.b;
+    }
+    return dm;
+}
 
 RWTexture2D<float4> OutScene  : register(u0);
 
@@ -102,6 +182,33 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float3 baseSqrt = max(rawSample.rgb, 0.0);
     float3 lin = baseSqrt * baseSqrt;
+
+    // r14 exact material classification visualization (directly decoded from FF14 t2+t3+t4+Depth):
+    // Black/Navy = Sky/Unlit, Pink-Red = True Skin SSS, Violet = Hair, Gold = True Metallic/Smooth SSR, Cyan = Native Wetness, Charcoal = Matte.
+    if (DebugMaterialClassify > 0.5)
+    {
+        if (rawDepth <= 1e-5)
+        {
+            OutScene[tid.xy] = float4(0.03, 0.05, 0.09, 1.0);
+            return;
+        }
+        DecodedMaterial dm = DecodeFf14Material(uv);
+        if (dm.IsUnlit)
+        {
+            OutScene[tid.xy] = float4(0.05, 0.06, 0.12, 1.0);
+            return;
+        }
+        float smoothM = max(saturate((0.44 - dm.Roughness) / 0.34), dm.Metallic * saturate((0.72 - dm.Roughness) / 0.45));
+        float3 cls = float3(0.11, 0.12, 0.14);
+        cls = lerp(cls, float3(0.96, 0.76, 0.20), saturate(smoothM));
+        cls = lerp(cls, float3(0.16, 0.86, 0.98), dm.Wetness * 0.85);
+        if (dm.IsHair)
+            cls = float3(0.62, 0.38, 0.95);
+        if (dm.IsSkin)
+            cls = float3(1.00, 0.24, 0.44);
+        OutScene[tid.xy] = float4(cls, 1.0);
+        return;
+    }
 
     // True skybox pixels (Reverse-Z == 0): skip character studio lights, but allow subtle horizon-only
     // atmospheric haze so distant skybox mountains never get a harsh cutout against mid-ground fog.
@@ -229,6 +336,58 @@ void main(uint3 tid : SV_DispatchThreadID)
             float distFade = saturate(1.0 - smoothstep(22.0, 35.0, dist));
             float shadowFactor = 1.0 - occ * saturate(ContactShadowInt) * distFade * 0.52;
             lin *= shadowFactor;
+        }
+    }
+
+    // 2.6 r14 Screen-Space Skin Subsurface Scattering (SSSS, driven by FF14's exact t2 ShaderTypeTable HasSss flag).
+    // Preserves eyelashes, eyes, hair, Aetheryte crystals & metallic props at 100% sharpness; ONLY diffuses genuine skin!
+    if (SsssIntensity > 0.001 && HasMaterialTex > 0.5 && dist < 16.0)
+    {
+        DecodedMaterial dmCenter = DecodeFf14Material(uv);
+        float skinWeight = (dmCenter.IsSkin ? 1.0 : 0.0) * saturate(1.0 - smoothstep(10.0, 16.0, dist));
+        if (skinWeight > 0.02)
+        {
+            float2 sssStep = InvFullRes * clamp((14.0 * SsssRadius) / max(dist, 0.8), 1.5, 16.0);
+            static const float2 SssKernel[8] = {
+                float2( 1.00,  0.00), float2(-1.00,  0.00), float2( 0.00,  1.00), float2( 0.00, -1.00),
+                float2( 0.45,  0.45), float2(-0.45,  0.45), float2( 0.45, -0.45), float2(-0.45, -0.45)
+            };
+            float3 sssAccum = lin;
+            float sssW = 1.0;
+            [unroll] for (int k = 0; k < 8; ++k)
+            {
+                float2 suv = saturate(uv + SssKernel[k] * sssStep);
+                float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
+                if (sd <= 1e-5)
+                    continue;
+                DecodedMaterial sdm = DecodeFf14Material(suv);
+                if (!sdm.IsSkin)
+                    continue;
+                float3 sVP = ReconstructViewPos(suv, sd);
+                float depthDiff = abs(sVP.z - viewPos.z);
+                float w = exp(-depthDiff * 38.0) * (k < 4 ? 0.55 : 0.85);
+                float3 sCol = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
+                sssAccum += (sCol * sCol) * w;
+                sssW += w;
+            }
+            float3 diffused = sssAccum / max(sssW, 1e-4);
+            // Physical skin RGB scattering profile: crimson penetrates deepest, green medium, blue stays sharp.
+            float3 scatterProfile = float3(0.85, 0.32, 0.16) * saturate(SsssIntensity * 0.72) * skinWeight;
+            float3 sssResult = lerp(lin, diffused, scatterProfile);
+
+            // Subtle warm translucent glow along shadow terminators & backlit ears/cheeks/fingers.
+            float3 sunV = float3(dot(camera[0].xyz, SunWorldDir), dot(camera[1].xyz, SunWorldDir), dot(camera[2].xyz, SunWorldDir));
+            sunV *= rsqrt(max(dot(sunV, sunV), 1e-8));
+            float ndotl = dot(viewNormal, sunV);
+            float terminator = exp(-pow((ndotl - 0.05) * 2.8, 2.0));
+            float backWrap = pow(saturate(dot(-viewDir, sunV)), 3.0) * pow(saturate(1.0 - abs(dot(viewNormal, viewDir))), 1.5);
+            float3 albedoTint = (HasAlbedoTex > 0.5)
+                ? max(AlbedoTex.SampleLevel(LinearClamp, uv, 0.0).rgb, 0.08)
+                : saturate(baseSqrt * 1.1);
+            float3 warmScatter = float3(1.0, 0.28, 0.14) * (albedoTint * albedoTint);
+            float lum = dot(lin, float3(0.2126, 0.7152, 0.0722));
+            sssResult += warmScatter * ((terminator * 0.16 + backWrap * 0.35) * SsssIntensity * skinWeight * (0.25 + 0.75 * saturate(lum * 1.5)));
+            lin = max(sssResult, 0.0);
         }
     }
 

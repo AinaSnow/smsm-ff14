@@ -168,8 +168,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool SplitCompareEnabled { get; set; } = false;
     public float SplitCompareX { get; set; } = 0.50f;
 
-    // Feature 1: Compute SSR & Rain Wet Ground Reflections
+    // Feature 1: Compute SSR & r14 Material-Aware / Rain Wet Reflections
     public bool SsrEnabled { get; set; } = false;
+    public bool SsrMaterialAware { get; set; } = true;
+    public float SsrDryStrength { get; set; } = 0.65f;
     public bool SsrAutoRainWetness { get; set; } = true;
     public float SsrManualWetness { get; set; } = 0.0f;
     public float SsrStrength { get; set; } = 0.75f;
@@ -177,6 +179,11 @@ public sealed class Configuration : IPluginConfiguration
     public float SsrThickness { get; set; } = 0.75f;
     public bool SsrGroundOnly { get; set; } = true;
     public float SsrFresnelPower { get; set; } = 3.0f;
+
+    // r14 Screen-Space Skin Subsurface Scattering (SSSS, driven by FF14 G-Buffer t4.b)
+    public bool SsssEnabled { get; set; } = true;
+    public float SsssIntensity { get; set; } = 0.55f;
+    public float SsssRadius { get; set; } = 1.15f;
 
     // Auto Scene, Cutscene Cinema Mode, Zone Presets, Hotkeys & Dynamic Perf Guard
     public bool EnableAutoProfiles { get; set; } = true;
@@ -240,6 +247,11 @@ public sealed class Configuration : IPluginConfiguration
         StudioRimEnabled = false;
         FogEnabled = false;
         BloomEnabled = false;
+        SsrMaterialAware = true;
+        SsrDryStrength = 0.65f;
+        SsssEnabled = true;
+        SsssIntensity = 0.55f;
+        SsssRadius = 1.15f;
         ColorTemp = 0f;
         ColorTint = 0f;
         Saturation = 1f;
@@ -257,6 +269,8 @@ public sealed class Configuration : IPluginConfiguration
         NormalShadowEnabled = false;
         SsgiEnabled = false;
         ComputeDofEnabled = false;
+        SsrEnabled = false;
+        SsssEnabled = false;
     }
 
     public void ApplyCinemaPortraitPreset()
@@ -277,6 +291,9 @@ public sealed class Configuration : IPluginConfiguration
         AnamorphicStrength = 0.25f;
         Vignette = 0.25f;
         SplitStrength = 0.25f;
+        SsssEnabled = true;
+        SsssIntensity = 0.75f;
+        SsssRadius = 1.30f;
     }
 
     /// <summary>

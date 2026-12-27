@@ -21,6 +21,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private const uint CinemaDofSrvSlot = 122;
     private const uint CinemaBloomSrvSlot = 123;
     private const uint StudioFxSrvSlot = 124;
+    private const uint MaterialProbeSrvSlot = 125;
     private const uint SsrSrvSlot = 126;
     private const uint LutSrvSlot = 127;
     private const uint FilmCbSlot = 12;
@@ -73,6 +74,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public Vector4 RigLight1ColInt;
         public Vector4 RigLight2PosRad;
         public Vector4 RigLight2ColInt;
+        public float SsssIntensity, SsssRadius, HasMaterialTex, HasAlbedoTex;
+        public float HasShaderTypeTable, DebugMaterialClassify, PadS0, PadS1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -91,6 +94,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         public float InvHalfW, InvHalfH, Wetness, MaxDistance;
         public float Thickness, GroundOnly, FresnelPower, PuddleScale;
+        public float MaterialAware, DryMaterialStrength, HasMaterialTex, HasAlbedoTex;
+        public float AutoRainRoofAware, HasShaderTypeTable, Pad1, Pad2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -103,7 +108,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public Vector3 HighlightTint;
         public float FrameSeed;
         public float SsrEnable, SsrStrength, LutEnable, LutIntensity;
-        public float SplitCompareX, LetterboxHeight, Pad1, Pad2;
+        public float SplitCompareX, LetterboxHeight, ProbeChannelMode, Pad2;
     }
 
     private readonly IPluginLog _log;
@@ -155,6 +160,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool IsSsrReady => _ssrCs != null && _ssrParamsCb != null;
     public bool HasCapturedGBuffer => _gbuffer.HasCaptured;
     public bool HasLightSnapshot => _gbuffer.HasLightSnapshot;
+    public bool HasMaterialBuffer => _gbuffer.HasMaterialBuffer;
+    public bool HasAlbedoBuffer => _gbuffer.HasAlbedoBuffer;
     public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
     public bool CapturedPriorityThisFrame => _gbuffer.CapturedPriorityThisFrame;
     public uint HalfWidth => _targets.HalfWidth;
@@ -171,6 +178,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public long CbWriteFailureCount => _historyTracker.CbWriteFailureCount;
     public string LoadedLutName => _targets.LoadedLutName;
     public bool HasLoadedLut => _targets.HasLoadedLut;
+    public GBufferSlotInfo[] GetGBufferSlotSnapshot() => _gbuffer.GetSlotSnapshot();
+    public string FormatGBufferSlotReport() => _gbuffer.FormatSlotReport();
 
     public SsgiPipeline(IPluginLog log)
     {
@@ -361,31 +370,49 @@ public sealed unsafe class SsgiPipeline : IDisposable
             var fullGroupsX = (fullW + 7u) / 8u;
             var fullGroupsY = (fullH + 7u) / 8u;
 
-            // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows) & 3D Depth/Height Fog -> t124.
+            // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows + r14 Skin SSSS) & 3D Depth/Height Fog -> t124.
             var sceneForDownstream = hdrSrv;
             var studioRan = false;
             if (runStudio && _targets.EnsureStudio(fullW, fullH))
             {
-                UpdateStudioCb(context, studioCfg, fullW, fullH);
-                var cbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _studioParamsCb };
-                var srvs = stackalloc ID3D11ShaderResourceView*[3] { hdrSrv, _gbuffer.DepthSrv, _gbuffer.NormalSrv };
+                var matSrv = _gbuffer.MaterialSrv;
+                var albSrv = _gbuffer.AlbedoSrv;
+                var hasStt = matSrv != null && _gbuffer.HasShaderTypeTable;
+                UpdateStudioCb(context, studioCfg, fullW, fullH, matSrv != null, albSrv != null, hasStt);
+                var cbs = stackalloc ID3D11Buffer*[3]
+                {
+                    _gbuffer.CameraSnapshotCb,
+                    _studioParamsCb,
+                    hasStt ? _gbuffer.LightDrawSnapshotCb : null,
+                };
+                var nullCbs3 = stackalloc ID3D11Buffer*[3] { null, null, null };
+                var srvs = stackalloc ID3D11ShaderResourceView*[6]
+                {
+                    hdrSrv,
+                    _gbuffer.DepthSrv,
+                    _gbuffer.NormalSrv,
+                    matSrv != null ? matSrv : _targets.FallbackSrv,
+                    albSrv != null ? albSrv : _targets.FallbackSrv,
+                    hasStt ? _gbuffer.ShaderTypeParamSrv : null,
+                };
+                var nullSrvs6 = stackalloc ID3D11ShaderResourceView*[6] { null, null, null, null, null, null };
                 var uav = _targets.Studio.Uav;
 
                 context->CSSetShader(_studioCs, null, 0);
                 context->CSSetSamplers(0, 1, &sampler);
-                context->CSSetConstantBuffers(0, 2, cbs);
-                context->CSSetShaderResources(0, 3, srvs);
+                context->CSSetConstantBuffers(0, 3, cbs);
+                context->CSSetShaderResources(0, 6, srvs);
                 context->CSSetUnorderedAccessViews(0, 1, &uav, null);
                 context->Dispatch(fullGroupsX, fullGroupsY, 1);
 
                 context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                context->CSSetShaderResources(0, 3, nullSrvs);
-                context->CSSetConstantBuffers(0, 2, nullCbs);
+                context->CSSetShaderResources(0, 6, nullSrvs6);
+                context->CSSetConstantBuffers(0, 3, nullCbs3);
 
                 var sSrv = _targets.Studio.Srv;
                 context->PSSetShaderResources(StudioFxSrvSlot, 1, &sSrv);
-                sceneForDownstream = sSrv;
-                studioRan = true;
+                sceneForDownstream = studioCfg.DebugMaterialClassify ? hdrSrv : sSrv;
+                studioRan = !studioCfg.DebugMaterialClassify;
             }
             else
             {
@@ -513,7 +540,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
             _profiler.MarkAfterSsgi(context);
 
-            // Pass D0: Half-Res Compute SSR & Rain Wet Ground -> t126.
+            // Pass D0: Half-Res Compute Material-Aware SSR & Rain Wet Ground -> t126.
             var ssrRan = false;
             if (runSsr)
             {
@@ -521,21 +548,39 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var sH = Math.Max(fullH / 2, 1u);
                 if (_targets.EnsureSsr(sW, sH))
                 {
-                    UpdateSsrCb(context, ssrCfg, sW, sH);
-                    var sCbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _ssrParamsCb };
-                    var sSrvs = stackalloc ID3D11ShaderResourceView*[3] { sceneForDownstream, _gbuffer.DepthSrv, _gbuffer.NormalSrv };
+                    var matSrv = _gbuffer.MaterialSrv;
+                    var albSrv = _gbuffer.AlbedoSrv;
+                    var hasStt = matSrv != null && _gbuffer.HasShaderTypeTable;
+                    UpdateSsrCb(context, ssrCfg, sW, sH, matSrv != null, albSrv != null, hasStt);
+                    var sCbs = stackalloc ID3D11Buffer*[3]
+                    {
+                        _gbuffer.CameraSnapshotCb,
+                        _ssrParamsCb,
+                        hasStt ? _gbuffer.LightDrawSnapshotCb : null,
+                    };
+                    var nullCbs3 = stackalloc ID3D11Buffer*[3] { null, null, null };
+                    var sSrvs = stackalloc ID3D11ShaderResourceView*[6]
+                    {
+                        sceneForDownstream,
+                        _gbuffer.DepthSrv,
+                        _gbuffer.NormalSrv,
+                        matSrv != null ? matSrv : _targets.FallbackSrv,
+                        albSrv != null ? albSrv : _targets.FallbackSrv,
+                        hasStt ? _gbuffer.ShaderTypeParamSrv : null,
+                    };
+                    var nullSrvs6 = stackalloc ID3D11ShaderResourceView*[6] { null, null, null, null, null, null };
                     var sUav = _targets.Ssr.Uav;
 
                     context->CSSetShader(_ssrCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
-                    context->CSSetConstantBuffers(0, 2, sCbs);
-                    context->CSSetShaderResources(0, 3, sSrvs);
+                    context->CSSetConstantBuffers(0, 3, sCbs);
+                    context->CSSetShaderResources(0, 6, sSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &sUav, null);
                     context->Dispatch((sW + 7u) / 8u, (sH + 7u) / 8u, 1);
 
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                    context->CSSetShaderResources(0, 3, nullSrvs);
-                    context->CSSetConstantBuffers(0, 2, nullCbs);
+                    context->CSSetShaderResources(0, 6, nullSrvs6);
+                    context->CSSetConstantBuffers(0, 3, nullCbs3);
 
                     var sFinal = _targets.Ssr.Srv;
                     context->PSSetShaderResources(SsrSrvSlot, 1, &sFinal);
@@ -598,6 +643,16 @@ public sealed unsafe class SsgiPipeline : IDisposable
             context->CSSetShader(null, null, 0);
 
             var lutReady = _targets.BindLutIfEnabled(context, LutSrvSlot, filmCfg.LutEnabled);
+
+            // r14 read-only G-Buffer material probe: bind requested slot to t125 only when probe debug view is active.
+            ID3D11ShaderResourceView* probeSrv = filmCfg.ProbeSlotIndex is >= 1 and < GBufferCapture.ProbeSlotCount
+                ? _gbuffer.GetProbeSrv(filmCfg.ProbeSlotIndex)
+                : null;
+            if (probeSrv == null)
+                probeSrv = _targets.FallbackSrv;
+            if (probeSrv != null)
+                context->PSSetShaderResources(MaterialProbeSrvSlot, 1, &probeSrv);
+
             UpdateAndBindFilmCb(
                 context,
                 filmCfg,
@@ -645,6 +700,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             LutIntensity = Math.Clamp(cfg.LutIntensity, 0f, 1f),
             SplitCompareX = Math.Clamp(cfg.SplitCompareX, 0f, 0.99f),
             LetterboxHeight = Math.Clamp(cfg.LetterboxHeight, 0f, 0.22f),
+            ProbeChannelMode = Math.Clamp(cfg.ProbeChannelMode, 0, 4),
         };
 
         WriteCb(context, _filmCb, cb);
@@ -658,7 +714,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
-    private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH)
+    private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable)
     {
         WriteCb(context, _ssrParamsCb, new SsrParamsCb
         {
@@ -670,10 +726,16 @@ public sealed unsafe class SsgiPipeline : IDisposable
             GroundOnly = cfg.GroundOnly ? 1f : 0f,
             FresnelPower = Math.Clamp(cfg.FresnelPower, 1.5f, 6f),
             PuddleScale = 0.5f,
+            MaterialAware = cfg.MaterialAware ? 1f : 0f,
+            DryMaterialStrength = Math.Clamp(cfg.DryMaterialStrength, 0f, 1.5f),
+            HasMaterialTex = hasMaterialTex ? 1f : 0f,
+            HasAlbedoTex = hasAlbedoTex ? 1f : 0f,
+            AutoRainRoofAware = cfg.AutoRainRoofAware ? 1f : 0f,
+            HasShaderTypeTable = hasShaderTypeTable ? 1f : 0f,
         });
     }
 
-    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH)
+    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable)
     {
         WriteCb(context, _studioParamsCb, new StudioAtmoParamsCb
         {
@@ -707,6 +769,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
             RigLight1ColInt = cfg.RigLight1ColInt,
             RigLight2PosRad = cfg.RigLight2PosRad,
             RigLight2ColInt = cfg.RigLight2ColInt,
+            SsssIntensity = cfg.SsssEnabled ? Math.Clamp(cfg.SsssIntensity, 0f, 1.5f) : 0f,
+            SsssRadius = Math.Clamp(cfg.SsssRadius, 0.5f, 2.5f),
+            HasMaterialTex = hasMaterialTex ? 1f : 0f,
+            HasAlbedoTex = hasAlbedoTex ? 1f : 0f,
+            HasShaderTypeTable = hasShaderTypeTable ? 1f : 0f,
+            DebugMaterialClassify = cfg.DebugMaterialClassify ? 1f : 0f,
         });
     }
 

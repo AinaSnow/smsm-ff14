@@ -34,7 +34,7 @@ Texture2D<float4> SsgiTex : register(t121);
 Texture2D<float4> CinemaDofTex : register(t122);
 Texture2D<float4> CinemaBloomTex : register(t123);
 Texture2D<float4> StudioFxTex : register(t124);
-Texture2D<float4> StereoParams : register(t125);
+Texture2D<float4> MaterialProbeTex : register(t125);
 Texture2D<float4> SsrTex : register(t126);
 Texture3D<float4> LutTex : register(t127);
 SamplerState SmsmLinearSampler : register(s15);
@@ -59,7 +59,8 @@ cbuffer SmsmFilmCb : register(b12)
   float  smsmLutIntensity;    // 0..1.0
   float  smsmSplitCompareX;   // <=0 = off, 0.01..0.99 = A/B split compare line
   float  smsmLetterbox;       // 0 = off, 0.12 = 2.39:1 cinema letterbox bars (rendered before UI so subtitles stay on top!)
-  float2 smsmPad2;
+  float  smsmProbeChannel;    // r14 read-only G-Buffer probe channel filter (0=RGB, 1=R, 2=G, 3=B, 4=A)
+  float  smsmPad2;
 }
 
 #include "Configuration.h"
@@ -198,8 +199,8 @@ void main (
       float3 cLin = max(color.rgb, 0.0);
       cLin *= cLin;
       float blend = saturate(ssrSample.a * smsmSsrStrength);
-      // Rain-soaked stone darkens diffuse albedo while water puddles reflect crisp HDR light.
-      float3 wetBase = cLin * (1.0 - 0.50 * saturate(blend * 1.3));
+      // Gentle diffuse darkening + crisp HDR reflection blend (avoids over-darkening dry varnished wood indoors).
+      float3 wetBase = cLin * (1.0 - 0.28 * saturate(blend * 1.2));
       cLin = lerp(wetBase, ssrSample.rgb, blend);
       color.rgb = sqrt(max(cLin, 0.0));
     }
@@ -530,7 +531,8 @@ void main (
       o0.rgb = lerp(o0.rgb, lutCol, saturate(smsmLutIntensity));
   }
 
-  // Phase 3 SSGI / SSAO / SSR debug visualization (1 = GI Only, 2 = AO Only, 3 = SSR Only).
+  // Phase 3 SSGI / SSAO / SSR & r14 read-only G-Buffer probe debug visualization
+  // (1 = GI, 2 = AO, 3 = SSR, 4..8 = directionallighting G-Buffer t1..t5 bound to t125).
   if (ssgiCtrl.w > 0.5)
   {
     if (ssgiCtrl.w < 1.5)
@@ -543,10 +545,33 @@ void main (
       float dbgAo = saturate(1.0 - saturate(ssgiSample.a) * saturate(ssgiCtrl.z));
       o0.rgb = float3(dbgAo, dbgAo, dbgAo);
     }
-    else
+    else if (ssgiCtrl.w < 3.5)
     {
       float4 dbgSsr = SsrTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
       o0.rgb = sqrt(max(dbgSsr.rgb, 0.0)) * saturate(dbgSsr.a * 2.0) + float3(0.0, dbgSsr.a * 0.25, dbgSsr.a * 0.35);
+    }
+    else if (ssgiCtrl.w < 4.5)
+    {
+      // r14 Exact Material Classification Overlay decoded by studio_fx_compute from FF14 t2 ShaderTypeTable + t3 + t4 + Depth:
+      // Black/Navy = Sky/Unlit, Pink-Red = True Skin SSS, Violet = Hair, Gold = True Metallic/Smooth SSR, Cyan = Native Wetness, Charcoal = Matte.
+      float4 cls = StudioFxTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
+      o0.rgb = saturate(cls.rgb);
+    }
+    else
+    {
+      float4 probe = MaterialProbeTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
+      if (any(isnan(probe)) || any(isinf(probe)))
+        probe = float4(0.0, 0.0, 0.0, 0.0);
+      if (smsmProbeChannel < 0.5)
+        o0.rgb = saturate(probe.rgb);
+      else if (smsmProbeChannel < 1.5)
+        o0.rgb = saturate(probe.rrr);
+      else if (smsmProbeChannel < 2.5)
+        o0.rgb = saturate(probe.ggg);
+      else if (smsmProbeChannel < 3.5)
+        o0.rgb = saturate(probe.bbb);
+      else
+        o0.rgb = saturate(probe.aaa);
     }
   }
 

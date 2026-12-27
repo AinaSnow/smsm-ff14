@@ -13,7 +13,20 @@ public sealed class MainWindow : Window
     private static readonly string[] BokehLabels = ["关", "普通", "强（默认）"];
     private static readonly string[] BladeLabels = ["完美圆形 (0)", "五边形复古 (5)", "六边形电影 (6)", "八边形定焦 (8)"];
     private static readonly int[] BladeValues = [0, 5, 6, 8];
-    private static readonly string[] SsgiDebugLabels = ["正常混合（最终画面）", "仅显示间接反弹光 (GI)", "仅显示接触遮蔽 (AO)", "仅显示 SSR 水洼反射图"];
+    private static readonly string[] SsgiDebugLabels =
+    [
+        "正常混合（最终画面）",
+        "仅显示间接反弹光 (GI)",
+        "仅显示接触遮蔽 (AO)",
+        "仅显示 SSR 反射图（材质 + 雨天）",
+        "[r14 材质分类] 红=皮肤 / 紫=发丝 / 金=金属光滑 / 青=湿润 / 黑=天空",
+        "[r14 探测] G-Buffer t1 (SSS LUT)",
+        "[r14 探测] G-Buffer t3 (Normal)",
+        "[r14 探测] G-Buffer t4 (Material)",
+        "[r14 探测] G-Buffer t5 (Albedo)",
+        "[r14 探测] G-Buffer t6 (Tangent)",
+    ];
+    private static readonly string[] ProbeChannelLabels = ["RGB", "R 通道", "G 通道", "B 通道", "A 通道"];
     private static readonly string[] StudioAnchorLabels = ["绑定摄像机（经典机顶灯）", "绑定自身角色（拉远镜头不灭）", "绑定当前目标（无目标时绑自身）", "绑定头部/面部（精准人像打光）"];
     private static readonly string[] StudioRimDirLabels = ["跟随摄像机视角", "锁定世界方向（转镜头不动）", "自动追踪太阳/月光 (ET)"];
 
@@ -22,6 +35,7 @@ public sealed class MainWindow : Window
     private string _presetFeedback = string.Empty;
     private string _lutPathInput = string.Empty;
     private string _lutFeedback = string.Empty;
+    private string _probeCopyFeedback = string.Empty;
 
     public MainWindow(Plugin plugin)
         : base("SMSM Native Shader Studio (r13-dev)##SMSMMainWindow")
@@ -445,6 +459,20 @@ public sealed class MainWindow : Window
                 var csi = config.ContactShadowIntensity;
                 if (ImGui.SliderFloat("接触阴影强度", ref csi, 0f, 1.0f, "%.2f")) { config.ContactShadowIntensity = csi; changed = true; }
             }
+
+            ImGui.Spacing();
+            var ssssOn = config.SsssEnabled;
+            if (ImGui.Checkbox("r14 皮肤次表面散射 (SSSS，基于游戏 t4 皮肤通道，不糊发丝睫毛)", ref ssssOn)) { config.SsssEnabled = ssssOn; changed = true; }
+            if (config.SsssEnabled)
+            {
+                ImGui.TextDisabled(ssgi.HasMaterialBuffer
+                    ? "材质通道就绪（t4.b 精准皮肤掩码 + t5 物理反照率）"
+                    : "等待方向光 G-Buffer 材质捕获（未捕获时自动无损跳过）");
+                var ssssInt = config.SsssIntensity;
+                if (ImGui.SliderFloat("皮肤通透散射强度", ref ssssInt, 0f, 1.5f, "%.2f")) { config.SsssIntensity = ssssInt; changed = true; }
+                var ssssRad = config.SsssRadius;
+                if (ImGui.SliderFloat("皮肤散射柔光半径", ref ssssRad, 0.5f, 2.5f, "%.2fx")) { config.SsssRadius = ssssRad; changed = true; }
+            }
         }
 
         // 3D Virtual Studio Lighting (Soft Fill + Rim Light)
@@ -582,18 +610,25 @@ public sealed class MainWindow : Window
             }
         }
 
-        // Compute SSR & Rain Wet Ground
-        if (ImGui.CollapsingHeader("雨天动态湿润反射（Compute SSR + 天气联动）"))
+        // Compute SSR & Material-Aware / Rain Wet Reflections
+        if (ImGui.CollapsingHeader("材质感知反射与雨天湿润（r14 Compute SSR + G-Buffer t4）"))
         {
             if (_plugin.PerfGuardThrottled)
                 ImGui.TextColored(new Vector4(1.0f, 0.68f, 0.25f, 1.0f), "已由帧率保护自动暂停 SSR");
             else if (_plugin.CurrentSceneMode == SceneMode.Duty)
                 ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "副本模式下已自动暂停 SSR 以保障帧率");
-            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 雨天湿润：{_plugin.LiveRainWetness * 100f:F0}% | SSR 调度：{hook.Ssgi.SsrDispatchCount} 次");
+            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 雨天湿润：{_plugin.LiveRainWetness * 100f:F0}% | 材质通道：{(hook.Ssgi.HasMaterialBuffer ? "已就绪 (t4/t5)" : "回退法线")} | SSR 调度：{hook.Ssgi.SsrDispatchCount} 次");
             var ssrOn = config.SsrEnabled;
             if (ImGui.Checkbox("启用半分辨率 Compute SSR 屏幕空间反射", ref ssrOn)) { config.SsrEnabled = ssrOn; changed = true; }
             if (config.SsrEnabled)
             {
+                var matAware = config.SsrMaterialAware;
+                if (ImGui.Checkbox("r14 材质感知反射（晴天金属/大理石反光，雨天拒绝草地/皮肤且感知屋檐）", ref matAware)) { config.SsrMaterialAware = matAware; changed = true; }
+                if (config.SsrMaterialAware)
+                {
+                    var dryStr = config.SsrDryStrength;
+                    if (ImGui.SliderFloat("晴天光滑/金属材质反射强度", ref dryStr, 0f, 1.5f, "%.2f")) { config.SsrDryStrength = dryStr; changed = true; }
+                }
                 var autoRain = config.SsrAutoRainWetness;
                 if (ImGui.Checkbox("雨天自动湿润地面（晴天自动变干）", ref autoRain)) { config.SsrAutoRainWetness = autoRain; changed = true; }
                 var groundOnly = config.SsrGroundOnly;
@@ -1009,13 +1044,32 @@ public sealed class MainWindow : Window
     {
         var changed = false;
 
-        var dbgIdx = Math.Clamp(config.SsgiDebugMode, 0, 3);
-        if (ImGui.Combo("SSGI / SSR 调试视图", ref dbgIdx, SsgiDebugLabels, SsgiDebugLabels.Length))
+        var dbgIdx = Math.Clamp(config.SsgiDebugMode, 0, SsgiDebugLabels.Length - 1);
+        if (ImGui.Combo("SSGI / SSR / G-Buffer 调试视图", ref dbgIdx, SsgiDebugLabels, SsgiDebugLabels.Length))
         {
             config.SsgiDebugMode = dbgIdx;
             changed = true;
         }
-        if (config.SsgiDebugMode != 0)
+        if (config.SsgiDebugMode >= 5)
+        {
+            var ch = Math.Clamp(_plugin.ProbeChannelMode, 0, ProbeChannelLabels.Length - 1);
+            ImGui.TextDisabled("r14 探测通道过滤：");
+            for (var c = 0; c < ProbeChannelLabels.Length; c++)
+            {
+                ImGui.SameLine();
+                var selected = ch == c;
+                if (selected)
+                    ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.24f, 0.56f, 0.85f, 1.0f));
+                if (ImGui.SmallButton($"{ProbeChannelLabels[c]}##ProbeCh{c}"))
+                {
+                    _plugin.ProbeChannelMode = c;
+                    changed = true;
+                }
+                if (selected)
+                    ImGui.PopStyleColor();
+            }
+        }
+        if (config.SsgiDebugMode is >= 1 and <= 3)
         {
             var dutyPausedDebug = _plugin.CurrentSceneMode == SceneMode.Duty &&
                                   (config.SsgiDebugMode == 3 ||
@@ -1073,6 +1127,55 @@ public sealed class MainWindow : Window
             }
 
             ImGui.EndTable();
+        }
+
+        ImGui.Spacing();
+        if (ImGui.CollapsingHeader("r14 G-Buffer 材质槽位只读探测（directionallighting t0~t7）", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            if (ImGui.SmallButton("复制探测报告"))
+            {
+                ImGui.SetClipboardText(hook.Ssgi.FormatGBufferSlotReport());
+                _probeCopyFeedback = "已复制 t0~t7 探测报告到剪贴板";
+            }
+            if (!string.IsNullOrEmpty(_probeCopyFeedback))
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(new Vector4(0.45f, 0.90f, 0.55f, 1.0f), _probeCopyFeedback);
+            }
+
+            var slots = hook.Ssgi.GetGBufferSlotSnapshot();
+            if (ImGui.BeginTable("##SmsmGBufferProbeTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+            {
+                ImGui.TableSetupColumn("槽位");
+                ImGui.TableSetupColumn("尺寸");
+                ImGui.TableSetupColumn("DXGI_FORMAT");
+                ImGui.TableSetupColumn("全屏匹配");
+                ImGui.TableHeadersRow();
+
+                for (var i = 0; i < slots.Length; i++)
+                {
+                    var s = slots[i];
+                    ImGui.TableNextRow();
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"t{i}");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(s.IsBound ? $"{s.Width}x{s.Height}" : "-");
+                    ImGui.TableNextColumn();
+                    if (s.IsBound)
+                        ImGui.TextUnformatted(s.Format.ToString().Replace("DXGI_FORMAT_", ""));
+                    else
+                        ImGui.TextDisabled("未绑定");
+                    ImGui.TableNextColumn();
+                    if (s.IsBound && s.MatchesFullRes)
+                        ImGui.TextColored(new Vector4(0.35f, 0.90f, 0.45f, 1.0f), "全屏");
+                    else if (s.IsBound)
+                        ImGui.TextDisabled("非全屏");
+                    else
+                        ImGui.TextDisabled("-");
+                }
+
+                ImGui.EndTable();
+            }
         }
 
         ImGui.Spacing();

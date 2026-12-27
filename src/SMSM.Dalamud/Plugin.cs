@@ -58,6 +58,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public string CurrentZoneName { get; private set; } = "未知区域";
     public float SmoothedFps { get; private set; } = 60f;
     public bool PerfGuardThrottled { get; private set; }
+    public int ProbeChannelMode { get; set; }
     public bool IsCrossfadingPreset => _crossfadeActive;
     public float CrossfadeProgress => _crossfadeActive && _crossfadeDuration > 0.001f ? Math.Clamp(_crossfadeElapsed / _crossfadeDuration, 0f, 1f) : 1f;
 
@@ -537,6 +538,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Config.ShadowTint = Vector3.Lerp(a.ShadowTint, b.ShadowTint, t);
         Config.HighlightTint = Vector3.Lerp(a.HighlightTint, b.HighlightTint, t);
         Config.SsrStrength = Lerp(a.SsrStrength, b.SsrEnabled ? b.SsrStrength : 0f, t);
+        Config.SsrDryStrength = Lerp(a.SsrDryStrength, b.SsrEnabled && b.SsrMaterialAware ? b.SsrDryStrength : 0f, t);
+        Config.SsssIntensity = Lerp(a.SsssIntensity, b.SsssEnabled ? b.SsssIntensity : 0f, t);
 
         if (u >= 1f)
         {
@@ -756,6 +759,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         studioCompute.UseWorldRimDir = Config.StudioRimDirMode != 0;
         studioCompute.WorldRimDir = StudioWorldRimDir;
         studioCompute.SunWorldDir = EorzeaSunWorldDir;
+        studioCompute.DebugMaterialClassify = Config.Enabled && !bypass && Config.SsgiDebugMode == 4;
 
         var rigActive = Config.Enabled && !bypass && Config.StudioRigEnabled &&
                         (!Config.StudioOnlyInGPose || CurrentSceneMode == SceneMode.GPose) &&
@@ -774,12 +778,24 @@ public sealed unsafe class Plugin : IDalamudPlugin
         bloomCompute.SunScreenUV = SunScreenUV;
         bloomCompute.SunVisibility = SunVisibility;
         filmGrading.LetterboxHeight = LiveLetterbox;
+        filmGrading.ProbeSlotIndex = Config.SsgiDebugMode switch
+        {
+            4 => 4, // r14 Material Classification overlay (uses t4 Material G-Buffer)
+            5 => 1, // t1 SSS LUT
+            6 => 3, // t3 Normal
+            7 => 4, // t4 Material
+            8 => 5, // t5 Albedo
+            9 => 6, // t6 Tangent
+            _ => 0,
+        };
+        filmGrading.ProbeChannelMode = Math.Clamp(ProbeChannelMode, 0, 4);
 
         if (PerfGuardThrottled)
         {
             ssgiCompute.Enabled = false;
             ssrCompute.Enabled = false;
             studioCompute.ContactShadowEnabled = false;
+            studioCompute.SsssEnabled = false;
         }
 
         if (HoldToCompareVanilla)
@@ -791,6 +807,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.RimEnabled = false;
             studioCompute.FogEnabled = false;
             studioCompute.ContactShadowEnabled = false;
+            studioCompute.SsssEnabled = false;
             studioCompute.RigLight0ColInt = Vector4.Zero;
             studioCompute.RigLight1ColInt = Vector4.Zero;
             studioCompute.RigLight2ColInt = Vector4.Zero;

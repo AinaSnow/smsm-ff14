@@ -82,11 +82,19 @@ public struct StudioAtmoSettings
     public Vector4 RigLight2PosRad;
     public Vector4 RigLight2ColInt;
 
+    // r14 Screen-Space Skin Subsurface Scattering (SSSS, driven by FF14 t2+t4 exact skin shader-type decoder)
+    public bool SsssEnabled;
+    public float SsssIntensity;
+    public float SsssRadius;
+    public bool DebugMaterialClassify;
+
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
         (FogEnabled && FogDensity > 0.001f) ||
         (ContactShadowEnabled && ContactShadowIntensity > 0.001f) ||
+        (SsssEnabled && SsssIntensity > 0.001f) ||
+        DebugMaterialClassify ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;
 }
 
@@ -121,8 +129,13 @@ public struct SsrSettings
     public float Thickness;
     public bool GroundOnly;
     public float FresnelPower;
+    public bool MaterialAware;
+    public float DryMaterialStrength;
+    public bool AutoRainRoofAware;
 
-    public readonly bool AnyActive => Enabled && Wetness > 0.001f && Strength > 0.001f;
+    public readonly bool AnyActive =>
+        Enabled && Strength > 0.001f &&
+        (Wetness > 0.001f || (MaterialAware && DryMaterialStrength > 0.001f));
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -141,6 +154,8 @@ public struct FilmGradingSettings
     public float LutIntensity;
     public float SplitCompareX;
     public float LetterboxHeight;
+    public int ProbeSlotIndex;
+    public int ProbeChannelMode;
 }
 
 public readonly record struct GpuTimingSnapshot(

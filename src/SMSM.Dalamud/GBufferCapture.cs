@@ -1,25 +1,44 @@
+using System.Text;
 using TerraFX.Interop.DirectX;
 
 namespace SMSM.Dalamud;
 
+public readonly record struct GBufferSlotInfo(
+    int Slot,
+    uint Width,
+    uint Height,
+    DXGI_FORMAT Format,
+    bool IsBound,
+    bool MatchesFullRes);
+
 /// <summary>
-/// Captures FF14's per-frame G-Buffer SRVs (Depth t0, Normal t3, future r14 Material / r15 MotionVector)
-/// and maintains current + previous frame CameraParameter constant buffer snapshots for temporal reprojection.
+/// Captures FF14's per-frame G-Buffer SRVs (Depth t0, Normal t3, r14 read-only t0..t7 probe)
+/// and maintains current + previous frame CameraParameter + DirectionalLight constant buffer snapshots.
 /// </summary>
 internal sealed unsafe class GBufferCapture : IDisposable
 {
+    public const int ProbeSlotCount = 8;
+
     private ID3D11Device* _device;
     private ID3D11ShaderResourceView* _depthSrv;
     private ID3D11ShaderResourceView* _normalSrv;
+    private readonly ID3D11ShaderResourceView*[] _probeSrvs = new ID3D11ShaderResourceView*[ProbeSlotCount];
+    private readonly GBufferSlotInfo[] _probedSlots = new GBufferSlotInfo[ProbeSlotCount];
+    private readonly object _probeInfoLock = new();
+
     private ID3D11Buffer* _cameraSnapshotCb;
     private ID3D11Buffer* _prevCameraSnapshotCb;
     private ID3D11Buffer* _lightSnapshotCb;
+    private ID3D11Buffer* _lightDrawSnapshotCb;
+    private ID3D11ShaderResourceView* _shaderTypeParamSrv;
     private uint _cameraSnapshotSize;
     private uint _lightSnapshotSize;
+    private uint _lightDrawSnapshotSize;
 
     private volatile bool _capturedThisFrame;
     private volatile bool _capturedPriorityThisFrame;
     private volatile bool _hasLightSnapshot;
+    private volatile bool _hasLightDrawSnapshot;
     private int _missedFrames;
     private uint _captureSeq;
 
@@ -28,9 +47,53 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public ID3D11Buffer* CameraSnapshotCb => _cameraSnapshotCb;
     public ID3D11Buffer* PrevCameraSnapshotCb => _prevCameraSnapshotCb;
     public ID3D11Buffer* LightSnapshotCb => _lightSnapshotCb;
+    public ID3D11Buffer* LightDrawSnapshotCb => _lightDrawSnapshotCb;
+    public ID3D11ShaderResourceView* ShaderTypeParamSrv => _shaderTypeParamSrv;
 
     public bool HasCaptured => _depthSrv != null && _normalSrv != null && _cameraSnapshotCb != null;
     public bool HasLightSnapshot => _hasLightSnapshot && _lightSnapshotCb != null;
+    public bool HasShaderTypeTable => _shaderTypeParamSrv != null && _hasLightDrawSnapshot && _lightDrawSnapshotCb != null;
+    public ID3D11ShaderResourceView* MaterialSrv => _probedSlots[4].MatchesFullRes ? _probeSrvs[4] : null;
+    public ID3D11ShaderResourceView* AlbedoSrv => _probedSlots[5].MatchesFullRes ? _probeSrvs[5] : null;
+    public bool HasMaterialBuffer => MaterialSrv != null;
+    public bool HasAlbedoBuffer => AlbedoSrv != null;
+
+    public ID3D11ShaderResourceView* GetProbeSrv(int slotIndex)
+    {
+        if (slotIndex < 0 || slotIndex >= ProbeSlotCount)
+            return null;
+        if (slotIndex == 0)
+            return _depthSrv;
+        if (slotIndex == 3)
+            return _normalSrv;
+        return _probeSrvs[slotIndex];
+    }
+
+    public GBufferSlotInfo[] GetSlotSnapshot()
+    {
+        lock (_probeInfoLock)
+        {
+            var copy = new GBufferSlotInfo[ProbeSlotCount];
+            Array.Copy(_probedSlots, copy, ProbeSlotCount);
+            return copy;
+        }
+    }
+
+    public string FormatSlotReport()
+    {
+        var snap = GetSlotSnapshot();
+        var sb = new StringBuilder();
+        sb.AppendLine($"SMSM r14 G-Buffer Probe ({CaptureInfo})");
+        for (var i = 0; i < snap.Length; i++)
+        {
+            var s = snap[i];
+            if (!s.IsBound)
+                sb.AppendLine($"  t{i}: (unbound)");
+            else
+                sb.AppendLine($"  t{i}: {s.Width}x{s.Height} {s.Format}{(s.MatchesFullRes ? " [FullRes]" : "")}");
+        }
+        return sb.ToString().TrimEnd();
+    }
     public bool CapturedThisFrame => _capturedThisFrame;
     public bool CapturedPriorityThisFrame => _capturedPriorityThisFrame;
     public uint CaptureSequence => _captureSeq;
@@ -85,14 +148,19 @@ internal sealed unsafe class GBufferCapture : IDisposable
 
             context->CopyResource((ID3D11Resource*)_cameraSnapshotCb, (ID3D11Resource*)camCb);
 
-            if (isPriorityLighting)
-                TryCaptureLightCb(context);
-
             ReleaseCapturedSrvs();
             depth->AddRef();
             normal->AddRef();
             _depthSrv = depth;
             _normalSrv = normal;
+
+            if (isPriorityLighting)
+            {
+                TryCaptureLightCb(context);
+                TryCaptureLightDrawCb(context);
+                ProbeMaterialSlots(context, dw, dh);
+            }
+
             _capturedThisFrame = true;
             _captureSeq = unchecked(_captureSeq + 1u);
             if (_captureSeq == 0) _captureSeq = 1u;
@@ -178,10 +246,128 @@ internal sealed unsafe class GBufferCapture : IDisposable
         return true;
     }
 
+    private void ProbeMaterialSlots(ID3D11DeviceContext* context, uint fullW, uint fullH)
+    {
+        var raw = stackalloc ID3D11ShaderResourceView*[ProbeSlotCount];
+        for (var i = 0; i < ProbeSlotCount; i++)
+            raw[i] = null;
+
+        context->PSGetShaderResources(0, ProbeSlotCount, raw);
+        try
+        {
+            lock (_probeInfoLock)
+            {
+                for (var i = 0; i < ProbeSlotCount; i++)
+                {
+                    var srv = raw[i];
+                    if (srv == null)
+                    {
+                        _probedSlots[i] = new GBufferSlotInfo(i, 0, 0, DXGI_FORMAT.DXGI_FORMAT_UNKNOWN, false, false);
+                        continue;
+                    }
+
+                    if (GpuTargetSet.TryGetSrvInfo(srv, out var w, out var h, out var fmt))
+                    {
+                        var matches = w == fullW && h == fullH;
+                        _probedSlots[i] = new GBufferSlotInfo(i, w, h, fmt, true, matches);
+                        // Retain read-only references for non-depth/non-normal slots (t1, t2, t4, t5, t6, t7) so diagnostics can inspect them.
+                        if (i != 0 && i != 3 && w >= 16 && h >= 16)
+                        {
+                            srv->AddRef();
+                            _probeSrvs[i] = srv;
+                        }
+                    }
+                    else
+                    {
+                        _probedSlots[i] = new GBufferSlotInfo(i, 0, 0, DXGI_FORMAT.DXGI_FORMAT_UNKNOWN, true, false);
+                        // t2 is FF14's g_ShaderTypeParameter StructuredBuffer (stride=128B), not a Texture2D.
+                        if (i == 2)
+                        {
+                            srv->AddRef();
+                            _shaderTypeParamSrv = srv;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            for (var i = 0; i < ProbeSlotCount; i++)
+            {
+                if (raw[i] != null)
+                    raw[i]->Release();
+            }
+        }
+    }
+
+    private void TryCaptureLightDrawCb(ID3D11DeviceContext* context)
+    {
+        ID3D11Buffer* drawCb = null;
+        context->PSGetConstantBuffers(3, 1, &drawCb);
+        if (drawCb == null)
+            return;
+
+        try
+        {
+            D3D11_BUFFER_DESC desc;
+            drawCb->GetDesc(&desc);
+            // directionallighting.shpk b3 (g_LightDrawParam) is 16 bytes; cb3[0].x selects t3.a vs t4.r for MaterialID.
+            if (desc.ByteWidth < 16 || desc.ByteWidth > 256)
+                return;
+
+            if (!EnsureLightDrawSnapshotBuffer(desc.ByteWidth))
+                return;
+
+            context->CopyResource((ID3D11Resource*)_lightDrawSnapshotCb, (ID3D11Resource*)drawCb);
+            _hasLightDrawSnapshot = true;
+        }
+        finally
+        {
+            drawCb->Release();
+        }
+    }
+
+    private bool EnsureLightDrawSnapshotBuffer(uint byteWidth)
+    {
+        if (_lightDrawSnapshotCb != null && _lightDrawSnapshotSize == byteWidth)
+            return true;
+
+        ReleaseLightDrawBuffer();
+        var desc = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = byteWidth,
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
+        };
+        ID3D11Buffer* buf = null;
+        if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
+            return false;
+
+        _lightDrawSnapshotCb = buf;
+        _lightDrawSnapshotSize = byteWidth;
+        return true;
+    }
+
+    private void ReleaseLightDrawBuffer()
+    {
+        if (_lightDrawSnapshotCb != null) { _lightDrawSnapshotCb->Release(); _lightDrawSnapshotCb = null; }
+        _lightDrawSnapshotSize = 0;
+        _hasLightDrawSnapshot = false;
+    }
+
     private void ReleaseCapturedSrvs()
     {
         if (_depthSrv != null) { _depthSrv->Release(); _depthSrv = null; }
         if (_normalSrv != null) { _normalSrv->Release(); _normalSrv = null; }
+        if (_shaderTypeParamSrv != null) { _shaderTypeParamSrv->Release(); _shaderTypeParamSrv = null; }
+        for (var i = 0; i < ProbeSlotCount; i++)
+        {
+            if (_probeSrvs[i] != null)
+            {
+                _probeSrvs[i]->Release();
+                _probeSrvs[i] = null;
+            }
+        }
     }
 
     private void TryCaptureLightCb(ID3D11DeviceContext* context)
@@ -254,6 +440,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
         ReleaseCapturedSrvs();
         ReleaseCameraBuffers();
         ReleaseLightBuffer();
+        ReleaseLightDrawBuffer();
         _device = null;
     }
 }
