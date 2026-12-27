@@ -26,7 +26,7 @@ public sealed unsafe class ResourceShaderScanner
         _targetHashes = DxbcInspector.R11Shaders.Select(s => s.TargetHash).ToHashSet();
     }
 
-    public ScanSummary ScanLoadedShaders(Dx11ShaderHook hook)
+    public ScanSummary ScanLoadedShaders(Dx11ShaderHook hook, bool allowPathFallback = false)
     {
         var visited = 0;
         var shcdCount = 0;
@@ -70,7 +70,7 @@ public sealed unsafe class ResourceShaderScanner
                         if (fileName.EndsWith(".shcd", StringComparison.OrdinalIgnoreCase))
                         {
                             shcdCount++;
-                            matched += TryMatchShcd((ShaderCodeResourceHandle*)handle, fileName, hook);
+                            matched += TryMatchShcd((ShaderCodeResourceHandle*)handle, fileName, hook, allowPathFallback);
                         }
                         else if (fileName.EndsWith(".shpk", StringComparison.OrdinalIgnoreCase))
                         {
@@ -91,28 +91,41 @@ public sealed unsafe class ResourceShaderScanner
         return LastSummary;
     }
 
-    private int TryMatchShcd(ShaderCodeResourceHandle* handle, string fileName, Dx11ShaderHook hook)
+    private static readonly Dictionary<string, ulong> ShcdPathFallbackMap = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["shader/sm5/posteffect/ToneMapping.shcd"] = 0x72a656dfd52149adUL,
+        ["shader/sm5/posteffect/Vignetting.shcd"] = 0x782e995758bf001dUL,
+        ["shader/sm5/posteffect/RadialBlur.shcd"] = 0x91f970e6bbe57d99UL,
+        ["shader/sm5/posteffect/DepthOfFieldDiscBlur_Update.shcd"] = 0x00f2b6068017c6c6UL,
+    };
+
+    private int TryMatchShcd(ShaderCodeResourceHandle* handle, string fileName, Dx11ShaderHook hook, bool allowPathFallback)
     {
         if (handle->Shader == null)
-            return 0;
-
-        var file = _dataManager.GetFile(fileName);
-        if (file == null || file.Data.Length < 32)
-            return 0;
-
-        var entries = DxbcInspector.ExtractPixelShaders(file.Data);
-        if (entries.Count == 0)
-            return 0;
-
-        var entry = entries[0];
-        if (!_targetHashes.Contains(entry.Hash))
             return 0;
 
         var ps = (PixelShader*)handle->Shader;
         if (ps->DirectXObject == null)
             return 0;
 
-        return hook.TryRegisterOriginalShader(entry.Hash, (nint)ps->DirectXObject, $"ResourceGraph:{fileName}") ? 1 : 0;
+        var file = _dataManager.GetFile(fileName);
+        if (file != null && file.Data.Length >= 32)
+        {
+            var entries = DxbcInspector.ExtractPixelShaders(file.Data);
+            if (entries.Count > 0 && _targetHashes.Contains(entries[0].Hash))
+            {
+                return hook.TryRegisterOriginalShader(entries[0].Hash, (nint)ps->DirectXObject, $"ResourceGraph:{fileName}") ? 1 : 0;
+            }
+        }
+
+        // Optional patch-resilience fallback: if FF14 updated the shader bytecode hash, match by exact ResourceGraph path.
+        if (allowPathFallback && ShcdPathFallbackMap.TryGetValue(fileName, out var fallbackHash))
+        {
+            _log.Warning($"[SMSM] Hash mismatch on {fileName}; registering via Path-Signature Fallback.");
+            return hook.TryRegisterOriginalShader(fallbackHash, (nint)ps->DirectXObject, $"PathFallback:{fileName}") ? 1 : 0;
+        }
+
+        return 0;
     }
 
     private int TryMatchShpk(ShaderPackageResourceHandle* handle, string fileName, Dx11ShaderHook hook)

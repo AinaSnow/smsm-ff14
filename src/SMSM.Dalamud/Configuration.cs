@@ -89,9 +89,9 @@ public sealed class Configuration : IPluginConfiguration
     public bool ContactShadowEnabled { get; set; } = true;
     public float ContactShadowIntensity { get; set; } = 0.45f;
 
-    // Feature 1: 3D Virtual Studio Lighting (Soft Fill + Rim Light)
+    // Feature 1: 3D Virtual Studio Lighting (Soft Fill + Rim Light + 3-Light GPose Rig)
     public bool StudioOnlyInGPose { get; set; } = false;
-    public int StudioAnchorMode { get; set; } = 0; // 0=Camera, 1=Self, 2=Target (fallback Self)
+    public int StudioAnchorMode { get; set; } = 0; // 0=Camera, 1=Self, 2=Target, 3=Head/Face Bone (Self/Target)
     public int StudioRimDirMode { get; set; } = 0; // 0=Camera-Relative, 1=World-Locked, 2=Auto-Track Sun/Moon (ET)
     public bool StudioFillEnabled { get; set; } = false;
     public float StudioFillIntensity { get; set; } = 0.55f;
@@ -104,6 +104,32 @@ public sealed class Configuration : IPluginConfiguration
     public float StudioRimAzimuthDeg { get; set; } = 35f;
     public Vector3 StudioRimColor { get; set; } = new(0.85f, 0.92f, 1.0f);
     public float StudioRimMaxDist { get; set; } = 7.0f;
+
+    // r14: 3-Light Draggable 3D Studio Rig (offsets relative to bound character/target in meters)
+    public bool StudioRigEnabled { get; set; } = false;
+    public bool ShowLightGizmo { get; set; } = false;
+    public bool RigLight0Enabled { get; set; } = true;
+    public Vector3 RigLight0Offset { get; set; } = new(1.4f, 0.8f, 1.2f);
+    public Vector3 RigLight0Color { get; set; } = new(1.0f, 0.90f, 0.78f);
+    public float RigLight0Intensity { get; set; } = 1.2f;
+    public float RigLight0Radius { get; set; } = 4.5f;
+
+    public bool RigLight1Enabled { get; set; } = true;
+    public Vector3 RigLight1Offset { get; set; } = new(-1.5f, 0.6f, 0.8f);
+    public Vector3 RigLight1Color { get; set; } = new(0.72f, 0.88f, 1.0f);
+    public float RigLight1Intensity { get; set; } = 1.0f;
+    public float RigLight1Radius { get; set; } = 4.5f;
+
+    public bool RigLight2Enabled { get; set; } = false;
+    public Vector3 RigLight2Offset { get; set; } = new(0.0f, 1.4f, -1.4f);
+    public Vector3 RigLight2Color { get; set; } = new(1.0f, 0.78f, 0.88f);
+    public float RigLight2Intensity { get; set; } = 1.2f;
+    public float RigLight2Radius { get; set; } = 4.5f;
+
+    // r14: 3D Depth-Occluded Volumetric God Rays
+    public bool GodRayEnabled { get; set; } = false;
+    public float GodRayIntensity { get; set; } = 0.55f;
+    public Vector3 GodRayColor { get; set; } = new(1.0f, 0.88f, 0.68f);
 
     // Feature 3: 3D Depth & Height Atmosphere Fog
     public bool FogEnabled { get; set; } = false;
@@ -135,6 +161,7 @@ public sealed class Configuration : IPluginConfiguration
     public Vector3 HighlightTint { get; set; } = new(1.0f, 0.93f, 0.84f);
 
     public bool LutEnabled { get; set; } = false;
+    public int BuiltInLutIndex { get; set; } = 0; // 0 = custom .cube file, 1..6 = built-in film LUTs
     public string LutFilePath { get; set; } = string.Empty;
     public float LutIntensity { get; set; } = 0.85f;
 
@@ -151,13 +178,25 @@ public sealed class Configuration : IPluginConfiguration
     public bool SsrGroundOnly { get; set; } = true;
     public float SsrFresnelPower { get; set; } = 3.0f;
 
-    // Auto Scene & Environment (ET / Weather) Profiles
+    // Auto Scene, Cutscene Cinema Mode, Zone Presets, Hotkeys & Dynamic Perf Guard
     public bool EnableAutoProfiles { get; set; } = true;
     public bool AutoBypassInDuty { get; set; } = false;
     public bool AutoDisableShadowsInDuty { get; set; } = true;
     public bool AutoDisableSsgiInDuty { get; set; } = true;
     public bool AutoBoostInGPose { get; set; } = true;
     public float PresetTransitionSeconds { get; set; } = 2.5f;
+
+    public bool CutsceneCinemaEnabled { get; set; } = false;
+    public float CutsceneLetterboxHeight { get; set; } = 0.11f;
+    public string PresetForCutscene { get; set; } = string.Empty;
+
+    public bool EnableZoneAutoPresets { get; set; } = false;
+    public Dictionary<uint, string> ZonePresets { get; set; } = new();
+
+    public bool EnableHotkeys { get; set; } = false;
+    public bool EnableDynamicPerfGuard { get; set; } = false;
+    public float PerfGuardMinFps { get; set; } = 45f;
+    public bool AllowPathSignatureFallback { get; set; } = false;
 
     public bool EnableEnvAutoPresets { get; set; } = false;
     public string PresetForDay { get; set; } = string.Empty;
@@ -384,7 +423,17 @@ public sealed class Configuration : IPluginConfiguration
         nameof(StudioOnlyInGPose),
         nameof(StudioAnchorMode),
         nameof(StudioRimDirMode),
+        nameof(ShowLightGizmo),
         nameof(LutFilePath),
+        nameof(CutsceneCinemaEnabled),
+        nameof(CutsceneLetterboxHeight),
+        nameof(PresetForCutscene),
+        nameof(EnableZoneAutoPresets),
+        nameof(ZonePresets),
+        nameof(EnableHotkeys),
+        nameof(EnableDynamicPerfGuard),
+        nameof(PerfGuardMinFps),
+        nameof(AllowPathSignatureFallback),
     };
 
     public Configuration CloneVisualSnapshot()
@@ -392,7 +441,7 @@ public sealed class Configuration : IPluginConfiguration
         var copy = new Configuration();
         foreach (var prop in typeof(Configuration).GetProperties())
         {
-            if (!prop.CanRead || !prop.CanWrite || prop.Name == nameof(SavedPresets))
+            if (!prop.CanRead || !prop.CanWrite || prop.Name == nameof(SavedPresets) || prop.Name == nameof(ZonePresets))
                 continue;
             prop.SetValue(copy, prop.GetValue(this));
         }

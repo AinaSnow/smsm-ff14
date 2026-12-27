@@ -31,6 +31,12 @@ cbuffer StudioAtmoParams : register(b1)
     float  UseWorldRimDir;    // >0.5 = transform WorldRimDir into view space
     float3 SunWorldDir;       // World-space Eorzea Sun/Moon direction for Screen-Space Contact Shadows
     float  ContactShadowInt;  // 0..1.0 Screen-Space Contact Shadow intensity
+    float4 RigLight0PosRad;   // xyz = 3D world pos, w = radius (m)
+    float4 RigLight0ColInt;   // rgb = sRGB color, a = intensity (<=0 = disabled)
+    float4 RigLight1PosRad;
+    float4 RigLight1ColInt;
+    float4 RigLight2PosRad;
+    float4 RigLight2ColInt;
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
@@ -122,12 +128,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 reflectance = saturate(baseSqrt * 1.15);
 
     // Light falloff distance: either from camera (classic camera-mounted rig) or from bound 3D character/target.
-    float lightDist = dist;
-    if (UseWorldAnchor > 0.5)
-    {
-        float3 worldPos = ViewToWorldPos(viewPos);
-        lightDist = length(worldPos - AnchorWorldPos);
-    }
+    float3 worldPos = ViewToWorldPos(viewPos);
+    float lightDist = UseWorldAnchor > 0.5 ? length(worldPos - AnchorWorldPos) : dist;
 
     // 1. Soft Front Studio Fill Light (softbox reflector in front of camera or around bound object).
     if (FillEnable > 0.5 && FillIntensity > 0.001)
@@ -161,6 +163,36 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
         float sideMask = saturate(dot(viewNormal, rimLightDir) * 0.65 + 0.45);
         lin += RimColor * (RimIntensity * 0.65 * fresnel * sideMask * distMask) * lerp(reflectance, 1.0, 0.35);
+    }
+
+    // 2.2 Multi-Light 3D Virtual Studio Rig (3 independent draggable 3D world-space point lights for GPose/Portraits).
+    if (RigLight0ColInt.a > 0.001 || RigLight1ColInt.a > 0.001 || RigLight2ColInt.a > 0.001)
+    {
+        float3 worldNormal = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
+        float lumaBase = dot(lin, float3(0.2126, 0.7152, 0.0722));
+        float rigGuard = 1.0 / (1.0 + lumaBase * 1.15);
+
+        float4 rigPos[3] = { RigLight0PosRad, RigLight1PosRad, RigLight2PosRad };
+        float4 rigCol[3] = { RigLight0ColInt, RigLight1ColInt, RigLight2ColInt };
+
+        [unroll] for (int li = 0; li < 3; ++li)
+        {
+            if (rigCol[li].a > 0.001)
+            {
+                float3 toLight = rigPos[li].xyz - worldPos;
+                float d = length(toLight);
+                float rad = max(rigPos[li].w, 0.5);
+                if (d < rad)
+                {
+                    float3 lDir = toLight / max(d, 1e-4);
+                    float atten = saturate(1.0 - d / rad);
+                    atten = atten * atten;
+                    float ndotl = saturate(dot(worldNormal, lDir) * 0.72 + 0.28);
+                    float3 colLin = rigCol[li].rgb * rigCol[li].rgb;
+                    lin += colLin * (rigCol[li].a * 0.55 * atten * ndotl * rigGuard) * reflectance;
+                }
+            }
+        }
     }
 
     // 2.5 Screen-Space Contact Shadows (10-step short-range raymarch toward Eorzea Sun/Moon to ground feet & crevices).

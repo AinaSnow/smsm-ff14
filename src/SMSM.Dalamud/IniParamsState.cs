@@ -129,11 +129,13 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             Enabled = active && config.BloomEnabled,
             Threshold = Math.Clamp(config.BloomThreshold, 0.2f, 4f),
             SoftKnee = Math.Clamp(config.BloomSoftKnee, 0.1f, 1f),
-            Intensity = Math.Clamp(config.BloomIntensity, 0f, 2.5f),
+            Intensity = config.BloomEnabled ? Math.Clamp(config.BloomIntensity, 0f, 2.5f) : 0f,
             Radius = Math.Clamp(config.BloomRadius, 0.5f, 4f),
-            AnamorphicStrength = Math.Clamp(config.AnamorphicStrength, 0f, 2.5f),
+            AnamorphicStrength = config.BloomEnabled ? Math.Clamp(config.AnamorphicStrength, 0f, 2.5f) : 0f,
             AnamorphicTint = config.AnamorphicTint,
-            HalationStrength = Math.Clamp(config.HalationStrength, 0f, 1.5f),
+            HalationStrength = config.BloomEnabled ? Math.Clamp(config.HalationStrength, 0f, 1.5f) : 0f,
+            GodRayIntensity = (active && config.GodRayEnabled) ? Math.Clamp(config.GodRayIntensity, 0f, 1.5f) : 0f,
+            GodRayColor = config.GodRayColor,
         };
 
         var effectiveWetness = config.SsrAutoRainWetness

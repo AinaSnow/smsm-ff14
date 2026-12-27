@@ -58,7 +58,8 @@ cbuffer SmsmFilmCb : register(b12)
   float  smsmLutEnable;       // >0.5 = 3D .cube LUT ON
   float  smsmLutIntensity;    // 0..1.0
   float  smsmSplitCompareX;   // <=0 = off, 0.01..0.99 = A/B split compare line
-  float3 smsmPad2;
+  float  smsmLetterbox;       // 0 = off, 0.12 = 2.39:1 cinema letterbox bars (rendered before UI so subtitles stay on top!)
+  float2 smsmPad2;
 }
 
 #include "Configuration.h"
@@ -556,6 +557,15 @@ void main (
       o0.rgb = float3(0.45, 0.92, 1.0);
     else if (v1.x < smsmSplitCompareX)
       o0.rgb = GameToneMap(vanillaRawInput);
+  }
+
+  // Cinematic 2.39:1 Letterbox Bars (pre-UI so cutscene dialogue/subtitles appear cleanly over the bars).
+  if (smsmLetterbox > 0.001)
+  {
+    float bar = saturate(smsmLetterbox);
+    float edge = min(v1.y, 1.0 - v1.y);
+    float mask = smoothstep(bar - 0.002, bar + 0.002, edge);
+    o0.rgb *= mask;
   }
 }
 

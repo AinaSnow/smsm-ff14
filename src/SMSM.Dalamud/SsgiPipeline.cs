@@ -68,6 +68,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float UseWorldRimDir;
         public Vector3 SunWorldDir;
         public float ContactShadowInt;
+        public Vector4 RigLight0PosRad;
+        public Vector4 RigLight0ColInt;
+        public Vector4 RigLight1PosRad;
+        public Vector4 RigLight1ColInt;
+        public Vector4 RigLight2PosRad;
+        public Vector4 RigLight2ColInt;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -75,7 +81,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         public float InvQuarterW, InvQuarterH, Threshold, SoftKnee;
         public float BloomIntensity, BloomRadius, AnamorphicStrength, AnamorphicTintR;
-        public float AnamorphicTintG, AnamorphicTintB, HalationStrength, Pad1;
+        public float AnamorphicTintG, AnamorphicTintB, HalationStrength, GodRayIntensity;
+        public float SunScreenU, SunScreenV, SunVisibility, HasDepthTex;
+        public Vector3 GodRayColor;
+        public float Pad2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -95,7 +104,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public Vector3 HighlightTint;
         public float FrameSeed;
         public float SsrEnable, SsrStrength, LutEnable, LutIntensity;
-        public float SplitCompareX, Pad0, Pad1, Pad2;
+        public float SplitCompareX, LetterboxHeight, Pad1, Pad2;
     }
 
     private struct GpuTimerFrame
@@ -269,6 +278,23 @@ public sealed unsafe class SsgiPipeline : IDisposable
             statusMessage = err;
             return false;
         }
+
+        return UploadParsedLut(parsed, out statusMessage);
+    }
+
+    public bool LoadBuiltInLut(int index, out string statusMessage)
+    {
+        if (_device == null)
+        {
+            statusMessage = "DX11 设备尚未就绪";
+            return false;
+        }
+        var parsed = CubeLutLoader.CreateBuiltInLut(index);
+        return UploadParsedLut(parsed, out statusMessage);
+    }
+
+    private bool UploadParsedLut(ParsedCubeLut parsed, out string statusMessage)
+    {
 
         var desc = new D3D11_TEXTURE3D_DESC
         {
@@ -689,20 +715,21 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var qH = Math.Max(fullH / 4, 1u);
                 if (EnsureTarget(qW, qH, ref _bloomWidth, ref _bloomHeight, ref _bloomTex, ref _bloomUav, ref _bloomSrv))
                 {
-                    UpdateBloomCb(context, bloomCfg, qW, qH);
+                    var hasDepth = canUse3D && _capturedDepthSrv != null;
+                    UpdateBloomCb(context, bloomCfg, qW, qH, hasDepth);
                     var bCb = _bloomParamsCb;
-                    var bSrvIn = sceneForDownstream;
+                    var bSrvs = stackalloc ID3D11ShaderResourceView*[2] { sceneForDownstream, hasDepth ? _capturedDepthSrv : _fallbackSrv };
                     var bUav = _bloomUav;
 
                     context->CSSetShader(_bloomCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
                     context->CSSetConstantBuffers(0, 1, &bCb);
-                    context->CSSetShaderResources(0, 1, &bSrvIn);
+                    context->CSSetShaderResources(0, 2, bSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &bUav, null);
                     context->Dispatch((qW + 7u) / 8u, (qH + 7u) / 8u, 1);
 
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                    context->CSSetShaderResources(0, 1, nullSrvs);
+                    context->CSSetShaderResources(0, 2, nullSrvs);
                     context->CSSetConstantBuffers(0, 1, nullCbs);
 
                     var bFinal = _bloomSrv;
@@ -795,6 +822,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             LutEnable = lutActive ? 1f : 0f,
             LutIntensity = Math.Clamp(cfg.LutIntensity, 0f, 1f),
             SplitCompareX = Math.Clamp(cfg.SplitCompareX, 0f, 0.99f),
+            LetterboxHeight = Math.Clamp(cfg.LetterboxHeight, 0f, 0.22f),
         };
 
         WriteCb(context, _filmCb, cb);
@@ -851,11 +879,17 @@ public sealed unsafe class SsgiPipeline : IDisposable
             UseWorldRimDir = cfg.UseWorldRimDir ? 1f : 0f,
             SunWorldDir = cfg.SunWorldDir,
             ContactShadowInt = cfg.ContactShadowEnabled ? Math.Clamp(cfg.ContactShadowIntensity, 0f, 1f) : 0f,
+            RigLight0PosRad = cfg.RigLight0PosRad,
+            RigLight0ColInt = cfg.RigLight0ColInt,
+            RigLight1PosRad = cfg.RigLight1PosRad,
+            RigLight1ColInt = cfg.RigLight1ColInt,
+            RigLight2PosRad = cfg.RigLight2PosRad,
+            RigLight2ColInt = cfg.RigLight2ColInt,
         };
         WriteCb(context, _studioParamsCb, cb);
     }
 
-    private void UpdateBloomCb(ID3D11DeviceContext* context, BloomSettings cfg, uint qW, uint qH)
+    private void UpdateBloomCb(ID3D11DeviceContext* context, BloomSettings cfg, uint qW, uint qH, bool hasDepth)
     {
         var cb = new BloomParamsCb
         {
@@ -870,6 +904,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
             AnamorphicTintG = cfg.AnamorphicTint.Y,
             AnamorphicTintB = cfg.AnamorphicTint.Z,
             HalationStrength = Math.Clamp(cfg.HalationStrength, 0f, 1.5f),
+            GodRayIntensity = Math.Clamp(cfg.GodRayIntensity, 0f, 1.5f),
+            SunScreenU = cfg.SunScreenUV.X,
+            SunScreenV = cfg.SunScreenUV.Y,
+            SunVisibility = Math.Clamp(cfg.SunVisibility, 0f, 1f),
+            HasDepthTex = hasDepth ? 1f : 0f,
+            GodRayColor = cfg.GodRayColor,
         };
         WriteCb(context, _bloomParamsCb, cb);
     }

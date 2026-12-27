@@ -13,10 +13,16 @@ cbuffer BloomParams : register(b0)
     float  AnamorphicTintG;
     float  AnamorphicTintB;
     float  HalationStrength;   // 0..1.5 35mm cinema film warm red-amber halation around intense lights
+    float  GodRayIntensity;    // 0..1.5 3D depth-occluded volumetric sun shafts
+    float2 SunScreenUV;        // Projected Eorzea Sun/Moon screen UV
+    float  SunVisibility;      // 0..1 fade when sun is behind camera or far off-screen
+    float  HasDepthTex;        // >0.5 when DepthTex (t1) is bound
+    float3 GodRayColor;        // Linear tint for volumetric shafts
     float  Padding;
 }
 
 Texture2D<float4> HdrSceneTex : register(t0);
+Texture2D<float4> DepthTex    : register(t1);
 SamplerState LinearClamp      : register(s0);
 
 RWTexture2D<float4> OutBloom  : register(u0);
@@ -131,6 +137,39 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 halColor = float3(1.0, 0.24, 0.06);
         float halLuma = dot(halAccum / hSum, float3(0.2126, 0.7152, 0.0722));
         bloomAccum += halColor * (halLuma * HalationStrength * 0.55);
+    }
+
+    // 4. 3D Depth-Occluded Volumetric God Rays (12-step radial march toward projected Eorzea Sun/Moon).
+    if (GodRayIntensity > 0.001 && SunVisibility > 0.01 && HasDepthTex > 0.5)
+    {
+        float2 deltaUV = SunScreenUV - uv;
+        float distToSun = length(deltaUV);
+        float radialMask = saturate(1.0 - distToSun * 0.85);
+        radialMask *= radialMask;
+        if (radialMask > 0.005)
+        {
+            float2 stepUV = deltaUV * (1.0 / 12.0) * 0.88;
+            float2 curUV = uv;
+            float jitter = frac(52.9829189 * frac(dot(float2(tid.xy), float2(0.06711056, 0.00583715))));
+            curUV += stepUV * jitter;
+
+            float shaft = 0.0;
+            float decay = 1.0;
+            [unroll] for (int g = 0; g < 12; ++g)
+            {
+                curUV += stepUV;
+                if (any(curUV < 0.002) || any(curUV > 0.998))
+                    break;
+                float d = DepthTex.SampleLevel(LinearClamp, curUV, 0.0).x;
+                // Sky/far gap lets sun shafts stream through trees, windows, and archways.
+                float skyOpen = saturate((0.00045 - d) / 0.00035);
+                shaft += skyOpen * decay;
+                decay *= 0.88;
+            }
+            shaft *= (1.0 / 8.5);
+            float3 rayLin = GodRayColor * GodRayColor;
+            bloomAccum += rayLin * (shaft * radialMask * SunVisibility * GodRayIntensity * 0.42);
+        }
     }
 
     OutBloom[tid.xy] = float4(max(bloomAccum, 0.0), 1.0);

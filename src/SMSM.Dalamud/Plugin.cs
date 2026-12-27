@@ -7,6 +7,7 @@ using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
+using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Environment;
 using Lumina.Excel.Sheets;
 
@@ -24,6 +25,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly IDataManager _dataManager;
     private readonly IObjectTable _objectTable;
     private readonly ITargetManager _targetManager;
+    private readonly IGameGui _gameGui;
     private readonly IPluginLog _log;
 
     private readonly WindowSystem _windowSystem = new("SMSM.Dalamud");
@@ -48,6 +50,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public string StudioAnchorName { get; private set; } = "摄像机";
     public Vector3 StudioWorldRimDir { get; private set; } = new(0.7f, 0.45f, 0.55f);
     public Vector3 EorzeaSunWorldDir { get; private set; } = new(0.6f, 0.65f, 0.45f);
+    public Vector2 SunScreenUV { get; private set; } = new(0.5f, 0.25f);
+    public float SunVisibility { get; private set; }
+    public bool IsInCutscene { get; private set; }
+    public float LiveLetterbox { get; private set; }
+    public uint CurrentTerritoryId { get; private set; }
+    public string CurrentZoneName { get; private set; } = "未知区域";
+    public float SmoothedFps { get; private set; } = 60f;
+    public bool PerfGuardThrottled { get; private set; }
     public bool IsCrossfadingPreset => _crossfadeActive;
     public float CrossfadeProgress => _crossfadeActive && _crossfadeDuration > 0.001f ? Math.Clamp(_crossfadeElapsed / _crossfadeDuration, 0f, 1f) : 1f;
 
@@ -62,11 +72,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private bool _lastHoldCompare;
     private float _lastSyncedWetness = -1f;
     private float _lastSyncedTargetDist = -1f;
+    private float _lastSyncedLetterbox = -1f;
+    private Vector2 _lastSyncedSunUv = new(float.NaN);
+    private float _lastSyncedSunVis = -1f;
+    private bool _lastPerfThrottled;
+    private float _lowFpsTimer;
+    private float _recoverFpsTimer;
+    private uint _lastZoneAppliedId;
+    private bool _wasInCutscene;
+    private int _draggingLightIdx = -1;
     private Vector3 _lastSyncedAnchorPos = new(float.NaN);
     private Vector3 _lastSyncedRimDir = new(float.NaN);
     private string _lastAppliedEnvBucket = string.Empty;
     private long _focusIndicatorUntilTick;
     private readonly Dictionary<byte, (string Name, bool Wet)> _weatherCache = new();
+    private readonly Dictionary<uint, string> _zoneNameCache = new();
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -77,6 +97,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         IDataManager dataManager,
         IObjectTable objectTable,
         ITargetManager targetManager,
+        IGameGui gameGui,
         IGameInteropProvider interop,
         IPluginLog log)
     {
@@ -88,6 +109,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         _dataManager = dataManager;
         _objectTable = objectTable;
         _targetManager = targetManager;
+        _gameGui = gameGui;
         _log = log;
 
         Config = _pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
@@ -99,8 +121,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var shaderDir = Path.Combine(_pluginInterface.AssemblyLocation.DirectoryName ?? string.Empty, "Shaders");
         if (ShaderHook.Initialize(shaderDir))
         {
-            Scanner.ScanLoadedShaders(ShaderHook);
-            if (!string.IsNullOrWhiteSpace(Config.LutFilePath) && File.Exists(Config.LutFilePath))
+            Scanner.ScanLoadedShaders(ShaderHook, Config.AllowPathSignatureFallback);
+            if (Config.BuiltInLutIndex >= 1 && Config.BuiltInLutIndex < CubeLutLoader.BuiltInLutNames.Length)
+            {
+                ShaderHook.Ssgi.LoadBuiltInLut(Config.BuiltInLutIndex, out _);
+            }
+            else if (!string.IsNullOrWhiteSpace(Config.LutFilePath) && File.Exists(Config.LutFilePath))
             {
                 ShaderHook.Ssgi.LoadCubeLutFromFile(Config.LutFilePath, out _);
             }
@@ -131,12 +157,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public void RescanShaders()
     {
         if (ShaderHook.IsInitialized)
-            Scanner.ScanLoadedShaders(ShaderHook);
+            Scanner.ScanLoadedShaders(ShaderHook, Config.AllowPathSignatureFallback);
     }
 
     public void ResetEnvPresetLatch()
     {
         _lastAppliedEnvBucket = string.Empty;
+        _lastZoneAppliedId = 0;
     }
 
     private void OnCommand(string command, string args)
@@ -166,31 +193,44 @@ public sealed unsafe class Plugin : IDalamudPlugin
         UpdateEnvironmentState(dt);
         UpdateTrackedTargetDistance();
         UpdateStudioLightTracking();
+        UpdateSunScreenProjection();
+        UpdateCutsceneAndZoneState(dt);
+        UpdateDynamicPerfGuard(dt);
         TryApplyEnvAutoPreset();
         var crossfadeStepped = UpdatePresetCrossfade(dt);
 
-        var anchorMoved = Config.StudioAnchorMode != 0 &&
+        var anchorMoved = (Config.StudioAnchorMode != 0 || Config.StudioRigEnabled) &&
                           StudioAnchorWorldPos.HasValue &&
                           (float.IsNaN(_lastSyncedAnchorPos.X) || Vector3.DistanceSquared(StudioAnchorWorldPos.Value, _lastSyncedAnchorPos) > 0.0025f);
         var rimDirMoved = (Config.StudioRimEnabled && Config.StudioRimDirMode != 0 || Config.ContactShadowEnabled) &&
                           (float.IsNaN(_lastSyncedRimDir.X) || Vector3.DistanceSquared(StudioWorldRimDir, _lastSyncedRimDir) > 0.0004f);
+        var sunMoved = Config.GodRayEnabled &&
+                       (float.IsNaN(_lastSyncedSunUv.X) || Vector2.DistanceSquared(SunScreenUV, _lastSyncedSunUv) > 0.00004f || MathF.Abs(SunVisibility - _lastSyncedSunVis) > 0.01f);
+        var letterboxMoved = MathF.Abs(LiveLetterbox - _lastSyncedLetterbox) > 0.0005f;
 
         var needSync = crossfadeStepped ||
                        sceneMode != _lastAppliedSceneMode ||
                        HoldToCompareVanilla != _lastHoldCompare ||
+                       PerfGuardThrottled != _lastPerfThrottled ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
                        (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f) ||
                        anchorMoved ||
-                       rimDirMoved;
+                       rimDirMoved ||
+                       sunMoved ||
+                       letterboxMoved;
 
         if (needSync)
         {
             _lastAppliedSceneMode = sceneMode;
             _lastHoldCompare = HoldToCompareVanilla;
+            _lastPerfThrottled = PerfGuardThrottled;
             _lastSyncedWetness = LiveRainWetness;
             _lastSyncedTargetDist = TrackedTargetDistance ?? -1f;
             _lastSyncedAnchorPos = StudioAnchorWorldPos ?? new Vector3(float.NaN);
             _lastSyncedRimDir = StudioWorldRimDir;
+            _lastSyncedSunUv = SunScreenUV;
+            _lastSyncedSunVis = SunVisibility;
+            _lastSyncedLetterbox = LiveLetterbox;
             SyncParametersToGpu();
         }
     }
@@ -287,23 +327,31 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void UpdateStudioLightTracking()
     {
-        // 1. Object Anchor (Self or Target, fallback to Self)
-        if (Config.StudioAnchorMode == 0)
+        // 1. Object Anchor (0=Camera, 1=Self, 2=Target, 3=Head/Face Bone height scaled by GameObject->Scale)
+        if (Config.StudioAnchorMode == 0 && !Config.StudioRigEnabled)
         {
             StudioAnchorWorldPos = null;
             StudioAnchorName = "摄像机";
         }
         else
         {
-            var anchorObj = Config.StudioAnchorMode == 2
+            var anchorObj = Config.StudioAnchorMode is 2 or 3
                 ? (_targetManager.Target ?? _objectTable.LocalPlayer)
                 : _objectTable.LocalPlayer;
 
             if (anchorObj != null)
             {
-                // Offset Y +1.0m to center around character torso/shoulders.
-                StudioAnchorWorldPos = anchorObj.Position + new Vector3(0f, 1.0f, 0f);
-                StudioAnchorName = string.IsNullOrWhiteSpace(anchorObj.Name.TextValue) ? "角色" : anchorObj.Name.TextValue;
+                var scale = 1.0f;
+                if (anchorObj.Address != nint.Zero)
+                {
+                    var go = (GameObject*)anchorObj.Address;
+                    if (go->Scale > 0.2f && go->Scale < 5.0f)
+                        scale = go->Scale;
+                }
+                var yOffset = Config.StudioAnchorMode == 3 ? 1.48f * scale : 1.0f * scale;
+                StudioAnchorWorldPos = anchorObj.Position + new Vector3(0f, yOffset, 0f);
+                var baseName = string.IsNullOrWhiteSpace(anchorObj.Name.TextValue) ? "角色" : anchorObj.Name.TextValue;
+                StudioAnchorName = Config.StudioAnchorMode == 3 ? $"{baseName}（面部）" : baseName;
             }
             else
             {
@@ -427,9 +475,150 @@ public sealed unsafe class Plugin : IDalamudPlugin
         return true;
     }
 
+    private void UpdateSunScreenProjection()
+    {
+        if (!Config.GodRayEnabled)
+        {
+            SunVisibility = 0f;
+            return;
+        }
+
+        var camMgr = CameraManager.Instance();
+        var cam = camMgr != null ? camMgr->GetActiveCamera() : null;
+        if (cam == null)
+        {
+            SunVisibility = 0f;
+            return;
+        }
+
+        var camPos = new Vector3(cam->CameraBase.SceneCamera.Object.Position.X,
+                                 cam->CameraBase.SceneCamera.Object.Position.Y,
+                                 cam->CameraBase.SceneCamera.Object.Position.Z);
+        var sunFarPos = camPos + EorzeaSunWorldDir * 400f;
+        var vp = ImGui.GetMainViewport();
+        if (vp.Size.X < 10f || vp.Size.Y < 10f)
+        {
+            SunVisibility = 0f;
+            return;
+        }
+
+        if (_gameGui.WorldToScreen(sunFarPos, out var screenPos))
+        {
+            var uv = new Vector2((screenPos.X - vp.Pos.X) / vp.Size.X, (screenPos.Y - vp.Pos.Y) / vp.Size.Y);
+            SunScreenUV = new Vector2(Math.Clamp(uv.X, -0.35f, 1.35f), Math.Clamp(uv.Y, -0.35f, 1.35f));
+            var offScreen = MathF.Max(MathF.Max(-uv.X, uv.X - 1f), MathF.Max(-uv.Y, uv.Y - 1f));
+            SunVisibility = Math.Clamp(1f - offScreen * 2.2f, 0f, 1f);
+        }
+        else
+        {
+            SunVisibility = 0f;
+        }
+    }
+
+    private void UpdateCutsceneAndZoneState(float dt)
+    {
+        // 1. Cutscene Cinema Mode
+        IsInCutscene = _condition[ConditionFlag.OccupiedInCutSceneEvent] ||
+                       _condition[ConditionFlag.WatchingCutscene] ||
+                       _condition[ConditionFlag.WatchingCutscene78];
+
+        var targetBar = (Config.CutsceneCinemaEnabled && IsInCutscene)
+            ? Math.Clamp(Config.CutsceneLetterboxHeight, 0f, 0.20f)
+            : 0f;
+        var barStep = Math.Clamp(dt * 0.22f, 0.002f, 0.03f);
+        LiveLetterbox = LiveLetterbox < targetBar
+            ? Math.Min(targetBar, LiveLetterbox + barStep)
+            : Math.Max(targetBar, LiveLetterbox - barStep);
+
+        if (Config.CutsceneCinemaEnabled && IsInCutscene != _wasInCutscene)
+        {
+            _wasInCutscene = IsInCutscene;
+            if (IsInCutscene && !string.IsNullOrWhiteSpace(Config.PresetForCutscene) &&
+                Config.SavedPresets.TryGetValue(Config.PresetForCutscene, out var csCode))
+            {
+                ApplyPresetShareCodeSmooth(csCode, out _);
+            }
+            else if (!IsInCutscene)
+            {
+                ResetEnvPresetLatch();
+            }
+        }
+
+        // 2. Zone-Aware Auto Presets
+        var terrId = _clientState.TerritoryType;
+        if (terrId != CurrentTerritoryId)
+        {
+            CurrentTerritoryId = terrId;
+            CurrentZoneName = LookupZoneName(terrId);
+        }
+
+        if (Config.EnableZoneAutoPresets && terrId != 0 && terrId != _lastZoneAppliedId && !IsInCutscene)
+        {
+            _lastZoneAppliedId = terrId;
+            if (Config.ZonePresets.TryGetValue(terrId, out var zPreset) &&
+                Config.SavedPresets.TryGetValue(zPreset, out var zCode))
+            {
+                ApplyPresetShareCodeSmooth(zCode, out _);
+            }
+        }
+    }
+
+    private string LookupZoneName(uint territoryId)
+    {
+        if (territoryId == 0) return "未进入地图";
+        if (_zoneNameCache.TryGetValue(territoryId, out var cached)) return cached;
+        var name = $"区域 #{territoryId}";
+        try
+        {
+            var sheet = _dataManager.GetExcelSheet<TerritoryType>();
+            if (sheet != null && sheet.TryGetRow(territoryId, out var row))
+            {
+                var pn = row.PlaceName.ValueNullable?.Name.ExtractText();
+                if (!string.IsNullOrWhiteSpace(pn))
+                    name = pn;
+            }
+        }
+        catch { /* fallback */ }
+        _zoneNameCache[territoryId] = name;
+        return name;
+    }
+
+    private void UpdateDynamicPerfGuard(float dt)
+    {
+        if (dt > 0.0005f && dt < 0.5f)
+            SmoothedFps = SmoothedFps * 0.92f + (1f / dt) * 0.08f;
+
+        if (!Config.EnableDynamicPerfGuard)
+        {
+            PerfGuardThrottled = false;
+            _lowFpsTimer = 0f;
+            _recoverFpsTimer = 0f;
+            return;
+        }
+
+        if (SmoothedFps < Config.PerfGuardMinFps)
+        {
+            _recoverFpsTimer = 0f;
+            _lowFpsTimer += dt;
+            if (_lowFpsTimer >= 2.0f)
+                PerfGuardThrottled = true;
+        }
+        else if (SmoothedFps > Config.PerfGuardMinFps + 6f)
+        {
+            _lowFpsTimer = 0f;
+            _recoverFpsTimer += dt;
+            if (_recoverFpsTimer >= 3.0f)
+                PerfGuardThrottled = false;
+        }
+    }
+
     private void TryApplyEnvAutoPreset()
     {
         if (!Config.EnableEnvAutoPresets || Config.SavedPresets.Count == 0)
+            return;
+        if (Config.CutsceneCinemaEnabled && IsInCutscene && !string.IsNullOrWhiteSpace(Config.PresetForCutscene))
+            return;
+        if (Config.EnableZoneAutoPresets && CurrentTerritoryId != 0 && Config.ZonePresets.ContainsKey(CurrentTerritoryId))
             return;
 
         string bucket;
@@ -500,6 +689,31 @@ public sealed unsafe class Plugin : IDalamudPlugin
         studioCompute.WorldRimDir = StudioWorldRimDir;
         studioCompute.SunWorldDir = EorzeaSunWorldDir;
 
+        var rigActive = Config.Enabled && !bypass && Config.StudioRigEnabled &&
+                        (!Config.StudioOnlyInGPose || CurrentSceneMode == SceneMode.GPose) &&
+                        StudioAnchorWorldPos.HasValue;
+        if (rigActive)
+        {
+            var anchor = StudioAnchorWorldPos!.Value;
+            studioCompute.RigLight0PosRad = new Vector4(anchor + Config.RigLight0Offset, Math.Clamp(Config.RigLight0Radius, 0.8f, 15f));
+            studioCompute.RigLight0ColInt = new Vector4(Config.RigLight0Color, Config.RigLight0Enabled ? Math.Clamp(Config.RigLight0Intensity, 0f, 3f) : 0f);
+            studioCompute.RigLight1PosRad = new Vector4(anchor + Config.RigLight1Offset, Math.Clamp(Config.RigLight1Radius, 0.8f, 15f));
+            studioCompute.RigLight1ColInt = new Vector4(Config.RigLight1Color, Config.RigLight1Enabled ? Math.Clamp(Config.RigLight1Intensity, 0f, 3f) : 0f);
+            studioCompute.RigLight2PosRad = new Vector4(anchor + Config.RigLight2Offset, Math.Clamp(Config.RigLight2Radius, 0.8f, 15f));
+            studioCompute.RigLight2ColInt = new Vector4(Config.RigLight2Color, Config.RigLight2Enabled ? Math.Clamp(Config.RigLight2Intensity, 0f, 3f) : 0f);
+        }
+
+        bloomCompute.SunScreenUV = SunScreenUV;
+        bloomCompute.SunVisibility = SunVisibility;
+        filmGrading.LetterboxHeight = LiveLetterbox;
+
+        if (PerfGuardThrottled)
+        {
+            ssgiCompute.Enabled = false;
+            ssrCompute.Enabled = false;
+            studioCompute.ContactShadowEnabled = false;
+        }
+
         if (HoldToCompareVanilla)
         {
             bypass = true;
@@ -508,8 +722,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.FillEnabled = false;
             studioCompute.RimEnabled = false;
             studioCompute.FogEnabled = false;
+            studioCompute.ContactShadowEnabled = false;
+            studioCompute.RigLight0ColInt = Vector4.Zero;
+            studioCompute.RigLight1ColInt = Vector4.Zero;
+            studioCompute.RigLight2ColInt = Vector4.Zero;
             bloomCompute.Enabled = false;
+            bloomCompute.GodRayIntensity = 0f;
             ssrCompute.Enabled = false;
+            filmGrading.LetterboxHeight = 0f;
         }
 
         ShaderHook.UpdateParameters(buffer, bypass);
@@ -518,8 +738,108 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void DrawUi()
     {
+        HandleGlobalHotkeys();
         _windowSystem.Draw();
         DrawFocusPickerOverlay();
+        DrawLightGizmoOverlay();
+    }
+
+    private void HandleGlobalHotkeys()
+    {
+        if (!Config.EnableHotkeys)
+            return;
+
+        var io = ImGui.GetIO();
+        if (io.WantTextInput)
+            return;
+
+        if (io.KeyCtrl && io.KeyShift)
+        {
+            if (ImGui.IsKeyPressed(ImGuiKey.S, false))
+            {
+                Config.Enabled = !Config.Enabled;
+                SaveConfigAndSync();
+            }
+            else if (ImGui.IsKeyPressed(ImGuiKey.C, false))
+            {
+                Config.SplitCompareEnabled = !Config.SplitCompareEnabled;
+                SaveConfigAndSync();
+            }
+            else if (ImGui.IsKeyPressed(ImGuiKey.F, false))
+            {
+                IsPickingFocusPoint = !IsPickingFocusPoint;
+            }
+        }
+    }
+
+    private void DrawLightGizmoOverlay()
+    {
+        if (!Config.StudioRigEnabled || !Config.ShowLightGizmo || !StudioAnchorWorldPos.HasValue)
+            return;
+
+        var anchor = StudioAnchorWorldPos.Value;
+        var dl = ImGui.GetForegroundDrawList();
+        var io = ImGui.GetIO();
+        var mouse = ImGui.GetMousePos();
+
+        var offsets = new[] { Config.RigLight0Offset, Config.RigLight1Offset, Config.RigLight2Offset };
+        var enabled = new[] { Config.RigLight0Enabled, Config.RigLight1Enabled, Config.RigLight2Enabled };
+        var colors = new[] { Config.RigLight0Color, Config.RigLight1Color, Config.RigLight2Color };
+
+        for (var i = 0; i < 3; i++)
+        {
+            if (!enabled[i]) continue;
+            var worldPos = anchor + offsets[i];
+            if (!_gameGui.WorldToScreen(worldPos, out var sp)) continue;
+
+            var colU32 = ImGui.ColorConvertFloat4ToU32(new Vector4(colors[i].X, colors[i].Y, colors[i].Z, 0.92f));
+            var isHovered = Vector2.Distance(mouse, sp) < 16f && !io.WantCaptureMouse;
+            var isDragging = _draggingLightIdx == i;
+
+            if (isHovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                _draggingLightIdx = i;
+
+            dl.AddCircleFilled(sp, isDragging ? 11f : 9f, colU32, 20);
+            dl.AddCircle(sp, isDragging ? 15f : 12f, isHovered || isDragging ? 0xFFFFFFFF : 0xCC000000, 20, 2f);
+            dl.AddText(new Vector2(sp.X + 14f, sp.Y - 7f), 0xFFFFFFFF, $"L{i + 1}");
+        }
+
+        if (_draggingLightIdx >= 0)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                var delta = io.MouseDelta;
+                if (delta.LengthSquared() > 0.01f)
+                {
+                    // Project screen-space mouse drag along camera right & up vectors into 3D world offset!
+                    var camMgr = CameraManager.Instance();
+                    var cam = camMgr != null ? camMgr->GetActiveCamera() : null;
+                    Vector3 right = Vector3.UnitX;
+                    Vector3 up = Vector3.UnitY;
+                    if (cam != null)
+                    {
+                        var fwd = Vector3.Normalize(new Vector3(cam->CameraBase.SceneCamera.LookAtVector.X,
+                                                                cam->CameraBase.SceneCamera.LookAtVector.Y,
+                                                                cam->CameraBase.SceneCamera.LookAtVector.Z) -
+                                                    new Vector3(cam->CameraBase.SceneCamera.Object.Position.X,
+                                                                cam->CameraBase.SceneCamera.Object.Position.Y,
+                                                                cam->CameraBase.SceneCamera.Object.Position.Z));
+                        right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
+                        up = Vector3.UnitY;
+                    }
+                    var worldDelta = right * (delta.X * 0.012f) + up * (-delta.Y * 0.012f);
+                    if (_draggingLightIdx == 0) Config.RigLight0Offset += worldDelta;
+                    else if (_draggingLightIdx == 1) Config.RigLight1Offset += worldDelta;
+                    else if (_draggingLightIdx == 2) Config.RigLight2Offset += worldDelta;
+                    SyncParametersToGpu();
+                }
+            }
+            else
+            {
+                _draggingLightIdx = -1;
+                SaveConfigAndSync();
+            }
+        }
     }
 
     private void DrawFocusPickerOverlay()

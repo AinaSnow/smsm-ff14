@@ -14,7 +14,7 @@ public sealed class MainWindow : Window
     private static readonly string[] BladeLabels = ["完美圆形 (0)", "五边形复古 (5)", "六边形电影 (6)", "八边形定焦 (8)"];
     private static readonly int[] BladeValues = [0, 5, 6, 8];
     private static readonly string[] SsgiDebugLabels = ["正常混合（最终画面）", "仅显示间接反弹光 (GI)", "仅显示接触遮蔽 (AO)", "仅显示 SSR 水洼反射图"];
-    private static readonly string[] StudioAnchorLabels = ["绑定摄像机（经典机顶灯）", "绑定自身角色（拉远镜头不灭）", "绑定当前目标（无目标时绑自身）"];
+    private static readonly string[] StudioAnchorLabels = ["绑定摄像机（经典机顶灯）", "绑定自身角色（拉远镜头不灭）", "绑定当前目标（无目标时绑自身）", "绑定头部/面部（精准人像打光）"];
     private static readonly string[] StudioRimDirLabels = ["跟随摄像机视角", "锁定世界方向（转镜头不动）", "自动追踪太阳/月光 (ET)"];
 
     private string _newPresetName = string.Empty;
@@ -236,6 +236,62 @@ public sealed class MainWindow : Window
             ImGui.TextColored(new Vector4(0.45f, 0.90f, 0.65f, 1.0f), $"正在平滑过渡预设... {_plugin.CrossfadeProgress * 100f:F0}%");
 
         ImGui.Separator();
+        ImGui.TextUnformatted("过场电影模式 / 地图预设 / 快捷键与性能保护");
+        var csCinema = config.CutsceneCinemaEnabled;
+        if (ImGui.Checkbox("主线过场自动开启电影模式（字幕显示在黑边之上）", ref csCinema)) { config.CutsceneCinemaEnabled = csCinema; changed = true; }
+        if (config.CutsceneCinemaEnabled)
+        {
+            var barH = config.CutsceneLetterboxHeight;
+            if (ImGui.SliderFloat("过场宽银幕黑边高度", ref barH, 0f, 0.16f, barH < 0.005f ? "无黑边" : "%.3f (2.39:1)"))
+            {
+                config.CutsceneLetterboxHeight = barH;
+                changed = true;
+            }
+            var csPresetNames = new List<string> { "（不切预设，仅加黑边）" };
+            csPresetNames.AddRange(config.SavedPresets.Keys);
+            changed |= DrawPresetBindingCombo("过场专属预设", csPresetNames.ToArray(), config.PresetForCutscene, v => config.PresetForCutscene = v);
+        }
+
+        var zoneAuto = config.EnableZoneAutoPresets;
+        if (ImGui.Checkbox($"按地图自动切换预设（当前：{_plugin.CurrentZoneName} #{_plugin.CurrentTerritoryId}）", ref zoneAuto))
+        {
+            config.EnableZoneAutoPresets = zoneAuto;
+            _plugin.ResetEnvPresetLatch();
+            changed = true;
+        }
+        if (config.EnableZoneAutoPresets && _plugin.CurrentTerritoryId != 0 && config.SavedPresets.Count > 0)
+        {
+            var zNames = new List<string> { "（不绑定当前地图）" };
+            zNames.AddRange(config.SavedPresets.Keys);
+            config.ZonePresets.TryGetValue(_plugin.CurrentTerritoryId, out var curZonePreset);
+            changed |= DrawPresetBindingCombo("当前地图绑定预设", zNames.ToArray(), curZonePreset ?? string.Empty, v =>
+            {
+                if (string.IsNullOrEmpty(v)) config.ZonePresets.Remove(_plugin.CurrentTerritoryId);
+                else config.ZonePresets[_plugin.CurrentTerritoryId] = v;
+                _plugin.ResetEnvPresetLatch();
+            });
+        }
+
+        var hkOn = config.EnableHotkeys;
+        if (ImGui.Checkbox("启用全局快捷键（Ctrl+Shift+S 开关 / C 分屏 / F 选焦点）", ref hkOn)) { config.EnableHotkeys = hkOn; changed = true; }
+
+        var pgOn = config.EnableDynamicPerfGuard;
+        if (ImGui.Checkbox($"帧率自适应降档保护（当前 {_plugin.SmoothedFps:F0} FPS{(_plugin.PerfGuardThrottled ? " · 已自动降档" : "")}）", ref pgOn))
+        {
+            config.EnableDynamicPerfGuard = pgOn;
+            changed = true;
+        }
+        if (config.EnableDynamicPerfGuard)
+        {
+            var minFps = config.PerfGuardMinFps;
+            if (ImGui.SliderFloat("低于此帧率自动暂停重开销光影 (FPS)", ref minFps, 25f, 90f, "%.0f FPS"))
+            {
+                config.PerfGuardMinFps = minFps;
+                changed = true;
+            }
+        }
+
+        ImGui.Separator();
         ImGui.TextUnformatted("自定义预设与分享码");
 
         ImGui.SetNextItemWidth(220f);
@@ -403,6 +459,35 @@ public sealed class MainWindow : Window
                 var rd = config.StudioRimMaxDist;
                 var rdLabel = config.StudioAnchorMode == 0 ? "轮廓光距离 (m)" : "绑定物体轮廓半径 (m)";
                 if (ImGui.SliderFloat(rdLabel, ref rd, 1.5f, 20f, "%.1f m")) { config.StudioRimMaxDist = rd; changed = true; }
+            }
+
+            ImGui.Spacing();
+            var rigOn = config.StudioRigEnabled;
+            if (ImGui.Checkbox("启用 3 盏独立 3D 摄影棚虚拟灯（突破游戏 3 灯上限）", ref rigOn)) { config.StudioRigEnabled = rigOn; changed = true; }
+            if (config.StudioRigEnabled)
+            {
+                var gizmo = config.ShowLightGizmo;
+                if (ImGui.Checkbox("在画面上显示可拖拽 3D 灯光控制点 (L1 / L2 / L3)", ref gizmo)) { config.ShowLightGizmo = gizmo; changed = true; }
+                ImGui.TextDisabled($"围绕目标：{_plugin.StudioAnchorName}（勾选上方后可直接用鼠标在画面上拖动 L1/L2/L3）");
+
+                changed |= DrawRigLightRow("L1 主灯", config, 0);
+                changed |= DrawRigLightRow("L2 辅灯", config, 1);
+                changed |= DrawRigLightRow("L3 背灯", config, 2);
+            }
+        }
+
+        // 3D Volumetric God Rays
+        if (ImGui.CollapsingHeader("真 3D 体积光 / 丁达尔光柱（Compute God Rays）"))
+        {
+            var grOn = config.GodRayEnabled;
+            if (ImGui.Checkbox("启用深度遮挡 3D 太阳光柱（穿过树叶/建筑缝隙，不透穿人物）", ref grOn)) { config.GodRayEnabled = grOn; changed = true; }
+            if (config.GodRayEnabled)
+            {
+                ImGui.TextDisabled($"太阳屏幕可见度：{_plugin.SunVisibility * 100f:F0}%（面向太阳/月亮方向可见）");
+                var gri = config.GodRayIntensity;
+                if (ImGui.SliderFloat("体积光柱强度", ref gri, 0f, 1.5f, "%.2f")) { config.GodRayIntensity = gri; changed = true; }
+                var grc = config.GodRayColor;
+                if (ImGui.ColorEdit3("体积光柱色泽", ref grc)) { config.GodRayColor = grc; changed = true; }
             }
         }
 
@@ -740,39 +825,57 @@ public sealed class MainWindow : Window
             }
         }
 
-        if (ImGui.CollapsingHeader("3D .cube LUT 电影滤镜导入（兼容 ReShade / DaVinci）"))
+        if (ImGui.CollapsingHeader("3D .cube LUT 电影滤镜（内置 6 套精选 + 自定义 .cube 导入）"))
         {
             var ssgi = _plugin.ShaderHook.Ssgi;
             ImGui.TextDisabled($"当前 LUT：{ssgi.LoadedLutName}");
 
             var lutOn = config.LutEnabled;
-            if (ImGui.Checkbox("启用 3D .cube LUT（跑在 UI 之前，不染脏界面）", ref lutOn)) { config.LutEnabled = lutOn; changed = true; }
+            if (ImGui.Checkbox("启用 3D LUT 调色（跑在 UI 之前，不染脏界面）", ref lutOn)) { config.LutEnabled = lutOn; changed = true; }
 
-            if (string.IsNullOrEmpty(_lutPathInput) && !string.IsNullOrEmpty(config.LutFilePath))
-                _lutPathInput = config.LutFilePath;
-
-            ImGui.SetNextItemWidth(300f);
-            ImGui.InputTextWithHint("##CubeLutPath", "输入或粘贴 .cube 文件完整路径", ref _lutPathInput, 512);
-            ImGui.SameLine();
-            if (ImGui.Button("加载 LUT"))
+            var builtInIdx = Math.Clamp(config.BuiltInLutIndex, 0, CubeLutLoader.BuiltInLutNames.Length - 1);
+            if (ImGui.Combo("精选内置电影 LUT", ref builtInIdx, CubeLutLoader.BuiltInLutNames, CubeLutLoader.BuiltInLutNames.Length))
             {
-                if (ssgi.LoadCubeLutFromFile(_lutPathInput.Trim().Trim('"'), out var msg))
+                config.BuiltInLutIndex = builtInIdx;
+                if (builtInIdx >= 1)
                 {
-                    config.LutFilePath = _lutPathInput.Trim().Trim('"');
-                    config.LutEnabled = true;
+                    if (ssgi.LoadBuiltInLut(builtInIdx, out var msg))
+                    {
+                        config.LutEnabled = true;
+                        _lutFeedback = msg;
+                    }
+                }
+                changed = true;
+            }
+
+            if (config.BuiltInLutIndex == 0)
+            {
+                if (string.IsNullOrEmpty(_lutPathInput) && !string.IsNullOrEmpty(config.LutFilePath))
+                    _lutPathInput = config.LutFilePath;
+
+                ImGui.SetNextItemWidth(300f);
+                ImGui.InputTextWithHint("##CubeLutPath", "输入或粘贴 .cube 文件完整路径", ref _lutPathInput, 512);
+                ImGui.SameLine();
+                if (ImGui.Button("加载 LUT"))
+                {
+                    if (ssgi.LoadCubeLutFromFile(_lutPathInput.Trim().Trim('"'), out var msg))
+                    {
+                        config.LutFilePath = _lutPathInput.Trim().Trim('"');
+                        config.LutEnabled = true;
+                        changed = true;
+                    }
+                    _lutFeedback = msg;
+                }
+                ImGui.SameLine();
+                if (ImGui.Button("卸载"))
+                {
+                    ssgi.ClearCubeLut();
+                    config.LutEnabled = false;
+                    config.LutFilePath = string.Empty;
+                    _lutPathInput = string.Empty;
+                    _lutFeedback = "已卸载 LUT";
                     changed = true;
                 }
-                _lutFeedback = msg;
-            }
-            ImGui.SameLine();
-            if (ImGui.Button("卸载"))
-            {
-                ssgi.ClearCubeLut();
-                config.LutEnabled = false;
-                config.LutFilePath = string.Empty;
-                _lutPathInput = string.Empty;
-                _lutFeedback = "已卸载 LUT";
-                changed = true;
             }
 
             if (!string.IsNullOrEmpty(_lutFeedback))
@@ -782,6 +885,35 @@ public sealed class MainWindow : Window
             if (ImGui.SliderFloat("LUT 混合强度", ref lutInt, 0f, 1f, "%.2f")) { config.LutIntensity = lutInt; changed = true; }
         }
 
+        return changed;
+    }
+
+    private static bool DrawRigLightRow(string label, Configuration config, int idx)
+    {
+        var changed = false;
+        if (ImGui.TreeNode($"{label}##RigLight"))
+        {
+            var enabled = idx == 0 ? config.RigLight0Enabled : idx == 1 ? config.RigLight1Enabled : config.RigLight2Enabled;
+            var intensity = idx == 0 ? config.RigLight0Intensity : idx == 1 ? config.RigLight1Intensity : config.RigLight2Intensity;
+            var radius = idx == 0 ? config.RigLight0Radius : idx == 1 ? config.RigLight1Radius : config.RigLight2Radius;
+            var color = idx == 0 ? config.RigLight0Color : idx == 1 ? config.RigLight1Color : config.RigLight2Color;
+            var offset = idx == 0 ? config.RigLight0Offset : idx == 1 ? config.RigLight1Offset : config.RigLight2Offset;
+
+            if (ImGui.Checkbox($"启用##{label}", ref enabled)) changed = true;
+            ImGui.SameLine();
+            if (ImGui.ColorEdit3($"颜色##{label}", ref color, ImGuiColorEditFlags.NoInputs)) changed = true;
+            if (ImGui.SliderFloat($"强度##{label}", ref intensity, 0f, 3f, "%.2f")) changed = true;
+            if (ImGui.SliderFloat($"照射半径##{label}", ref radius, 1f, 12f, "%.1f m")) changed = true;
+            if (ImGui.DragFloat3($"3D 偏移 (X/Y/Z)##{label}", ref offset, 0.05f, -8f, 8f, "%.2f m")) changed = true;
+
+            if (changed)
+            {
+                if (idx == 0) { config.RigLight0Enabled = enabled; config.RigLight0Intensity = intensity; config.RigLight0Radius = radius; config.RigLight0Color = color; config.RigLight0Offset = offset; }
+                else if (idx == 1) { config.RigLight1Enabled = enabled; config.RigLight1Intensity = intensity; config.RigLight1Radius = radius; config.RigLight1Color = color; config.RigLight1Offset = offset; }
+                else { config.RigLight2Enabled = enabled; config.RigLight2Intensity = intensity; config.RigLight2Radius = radius; config.RigLight2Color = color; config.RigLight2Offset = offset; }
+            }
+            ImGui.TreePop();
+        }
         return changed;
     }
 
@@ -854,6 +986,12 @@ public sealed class MainWindow : Window
         if (ImGui.Checkbox("诊断：原版 GPose 景深染紫", ref diagBokeh)) { config.DiagnosticBokehPurple = diagBokeh; changed = true; }
         var diagSun = config.DiagnosticStripDirectSun;
         if (ImGui.Checkbox("诊断：去除太阳直射光", ref diagSun)) { config.DiagnosticStripDirectSun = diagSun; changed = true; }
+        var pathFallback = config.AllowPathSignatureFallback;
+        if (ImGui.Checkbox("大版本更新容灾：哈希失配时允许按 Shader 路径自动回退", ref pathFallback))
+        {
+            config.AllowPathSignatureFallback = pathFallback;
+            changed = true;
+        }
 
         return changed;
     }

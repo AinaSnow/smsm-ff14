@@ -75,11 +75,19 @@ public struct StudioAtmoSettings
     public float ContactShadowIntensity;
     public Vector3 SunWorldDir;
 
+    public Vector4 RigLight0PosRad;
+    public Vector4 RigLight0ColInt;
+    public Vector4 RigLight1PosRad;
+    public Vector4 RigLight1ColInt;
+    public Vector4 RigLight2PosRad;
+    public Vector4 RigLight2ColInt;
+
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
         (FogEnabled && FogDensity > 0.001f) ||
-        (ContactShadowEnabled && ContactShadowIntensity > 0.001f);
+        (ContactShadowEnabled && ContactShadowIntensity > 0.001f) ||
+        RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -93,8 +101,14 @@ public struct BloomSettings
     public float AnamorphicStrength;
     public Vector3 AnamorphicTint;
     public float HalationStrength;
+    public float GodRayIntensity;
+    public Vector2 SunScreenUV;
+    public float SunVisibility;
+    public Vector3 GodRayColor;
 
-    public readonly bool AnyActive => Enabled && (Intensity > 0.001f || AnamorphicStrength > 0.001f || HalationStrength > 0.001f);
+    public readonly bool AnyActive =>
+        (Enabled && (Intensity > 0.001f || AnamorphicStrength > 0.001f || HalationStrength > 0.001f)) ||
+        (GodRayIntensity > 0.001f && SunVisibility > 0.01f);
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -126,6 +140,7 @@ public struct FilmGradingSettings
     public bool LutEnabled;
     public float LutIntensity;
     public float SplitCompareX;
+    public float LetterboxHeight;
 }
 
 public readonly record struct GpuTimingSnapshot(
