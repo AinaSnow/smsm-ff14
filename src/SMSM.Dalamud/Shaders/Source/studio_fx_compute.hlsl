@@ -294,9 +294,9 @@ float SampleFf14RoofOpenSingle(float3 viewPosOffset, out bool valid)
     return smoothstep(-0.004, 0.005, roofH - rCoord.z);
 }
 
-// Helper: gap-free 3x3 Gaussian tent PCF (exact 1-texel = 1/256 spacing -> zero discrete ghost copies!)
-// followed by morphological thin-beam rejection so 1-texel overhead ropes/banners/wires never stamp
-// pixelated blocks onto open decks while real roofs stay 100% dry with a smooth eave edge.
+// Helper: 12-tap gap-free bilinear octagon PCF (exact 1-texel spacing at ±0.5 & ±1.5 texels = 48cm penumbra)
+// + world-locked domain warp + thin-beam rejection.
+// Completely suppresses 1-to-2 texel camera-rotation rasterization flicker along roof eaves & thin overhead beams!
 float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out float edgeFade)
 {
     valid = false;
@@ -311,41 +311,43 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out fl
         return 0.0;
 
     float3 rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
-    if (!all(rCoord.xy > 0.012) || !all(rCoord.xy < 0.988))
+    if (!all(rCoord.xy > 0.014) || !all(rCoord.xy < 0.986))
         return 0.0;
 
     float edgeDist = min(min(rCoord.x, 1.0 - rCoord.x), min(rCoord.y, 1.0 - rCoord.y));
-    edgeFade = smoothstep(0.012, 0.085, edgeDist);
+    edgeFade = smoothstep(0.014, 0.085, edgeDist);
 
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
-    // World-space organic domain warp (±1.35 RoofMap texels, ~16cm):
-    // Breaks up 256x256 diagonal staircases into natural, world-locked wind-blown snowdrift curves!
+    // Gentle world-space organic domain warp (±0.9 RoofMap texels, ~11cm) locked to world XZ
     float3 wpWarp = ViewToWorldPos(viewPosOffset);
     float2 driftWarp = float2(
         ValueNoise2W(wpWarp.xz * 1.15 + float2(3.7, 9.1)) - 0.5,
-        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (1.35 / 256.0);
+        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / 256.0);
     float2 baseUv = rCoord.xy + driftWarp;
 
-    // Exact 1-texel (1/256 = 0.00390625) gap-free 3x3 binomial tent filter (weights sum = 16)
-    static const float3 Tent3x3[9] = {
-        float3(-0.00390625, -0.00390625, 1.0), float3(0.0, -0.00390625, 2.0), float3( 0.00390625, -0.00390625, 1.0),
-        float3(-0.00390625,  0.0,        2.0), float3(0.0,  0.0,        4.0), float3( 0.00390625,  0.0,        2.0),
-        float3(-0.00390625,  0.00390625, 1.0), float3(0.0,  0.00390625, 2.0), float3( 0.00390625,  0.00390625, 1.0)
+    // 12-tap gap-free bilinear octagon: 0.5/256 = 0.001953125, 1.5/256 = 0.005859375 (weights sum = 16)
+    static const float3 Oct12[12] = {
+        float3(-0.001953125, -0.001953125, 2.0), float3( 0.001953125, -0.001953125, 2.0),
+        float3(-0.001953125,  0.001953125, 2.0), float3( 0.001953125,  0.001953125, 2.0),
+        float3(-0.005859375, -0.001953125, 1.0), float3(-0.005859375,  0.001953125, 1.0),
+        float3( 0.005859375, -0.001953125, 1.0), float3( 0.005859375,  0.001953125, 1.0),
+        float3(-0.001953125, -0.005859375, 1.0), float3( 0.001953125, -0.005859375, 1.0),
+        float3(-0.001953125,  0.005859375, 1.0), float3( 0.001953125,  0.005859375, 1.0)
     };
     float openSum = 0.0;
-    [unroll] for (int p = 0; p < 9; ++p)
+    [unroll] for (int p = 0; p < 12; ++p)
     {
-        float2 suv = clamp(baseUv + Tent3x3[p].xy, 0.002, 0.998);
+        float2 suv = clamp(baseUv + Oct12[p].xy, 0.002, 0.998);
         float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, suv, 0.0).xy, 1e-4, 0.9999);
         // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
         float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
         float roofH = useWeights ? dot(chW, decR) : decR.x;
-        openSum += smoothstep(-0.006, 0.008, roofH - rCoord.z) * Tent3x3[p].z;
+        openSum += smoothstep(-0.007, 0.009, roofH - rCoord.z) * Oct12[p].z;
     }
     valid = true;
-    // Reject 1-texel thin overhead ropes/banners/branches (openAvg >= 0.56 -> 1.0) while keeping solid roofs 0.0!
-    return smoothstep(0.06, 0.56, openSum * (1.0 / 16.0));
+    // Across a 4x4 texel footprint, 1-to-2 texel rotating eave lips/ropes stay >= 0.56 -> rock-steady 1.0!
+    return smoothstep(0.05, 0.54, openSum * (1.0 / 16.0));
 }
 
 float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
