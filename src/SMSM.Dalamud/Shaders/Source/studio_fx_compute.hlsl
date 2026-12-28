@@ -294,9 +294,9 @@ float SampleFf14RoofOpenSingle(float3 viewPosOffset, out bool valid)
     return smoothstep(-0.004, 0.005, roofH - rCoord.z);
 }
 
-// Helper: 9-tap circular Gaussian-weighted PCF roof lookup for per-pixel snow occlusion.
-// Radius ~2.3 texels (~28cm) melts away 256x256 RoofMap texel staircases, thin-beam checkerboards,
-// and 1-texel camera/TAA jitter along curved porch eaves into a soft, wind-feathered snow drift!
+// Helper: gap-free 3x3 Gaussian tent PCF (exact 1-texel = 1/256 spacing -> zero discrete ghost copies!)
+// followed by morphological thin-beam rejection so 1-texel overhead ropes/banners/wires never stamp
+// pixelated blocks onto open decks while real roofs stay 100% dry with a smooth eave edge.
 float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out float edgeFade)
 {
     valid = false;
@@ -319,26 +319,33 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out fl
 
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
-    // 9-tap circular disk: center + inner axis ring (1.2 texels) + outer diagonal ring (2.3 texels)
-    static const float3 PcfDisk[9] = {
-        float3( 0.0000,  0.0000, 2.0),
-        float3( 0.0046,  0.0000, 1.5), float3(-0.0046,  0.0000, 1.5),
-        float3( 0.0000,  0.0046, 1.5), float3( 0.0000, -0.0046, 1.5),
-        float3( 0.0066,  0.0066, 1.0), float3(-0.0066,  0.0066, 1.0),
-        float3( 0.0066, -0.0066, 1.0), float3(-0.0066, -0.0066, 1.0)
+    // World-space organic domain warp (±1.35 RoofMap texels, ~16cm):
+    // Breaks up 256x256 diagonal staircases into natural, world-locked wind-blown snowdrift curves!
+    float3 wpWarp = ViewToWorldPos(viewPosOffset);
+    float2 driftWarp = float2(
+        ValueNoise2W(wpWarp.xz * 1.15 + float2(3.7, 9.1)) - 0.5,
+        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (1.35 / 256.0);
+    float2 baseUv = rCoord.xy + driftWarp;
+
+    // Exact 1-texel (1/256 = 0.00390625) gap-free 3x3 binomial tent filter (weights sum = 16)
+    static const float3 Tent3x3[9] = {
+        float3(-0.00390625, -0.00390625, 1.0), float3(0.0, -0.00390625, 2.0), float3( 0.00390625, -0.00390625, 1.0),
+        float3(-0.00390625,  0.0,        2.0), float3(0.0,  0.0,        4.0), float3( 0.00390625,  0.0,        2.0),
+        float3(-0.00390625,  0.00390625, 1.0), float3(0.0,  0.00390625, 2.0), float3( 0.00390625,  0.00390625, 1.0)
     };
     float openSum = 0.0;
     [unroll] for (int p = 0; p < 9; ++p)
     {
-        float2 suv = clamp(rCoord.xy + PcfDisk[p].xy, 0.002, 0.998);
+        float2 suv = clamp(baseUv + Tent3x3[p].xy, 0.002, 0.998);
         float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, suv, 0.0).xy, 1e-4, 0.9999);
         // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
         float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
         float roofH = useWeights ? dot(chW, decR) : decR.x;
-        openSum += smoothstep(-0.008, 0.010, roofH - rCoord.z) * PcfDisk[p].z;
+        openSum += smoothstep(-0.006, 0.008, roofH - rCoord.z) * Tent3x3[p].z;
     }
     valid = true;
-    return openSum * (1.0 / 12.0);
+    // Reject 1-texel thin overhead ropes/banners/branches (openAvg >= 0.56 -> 1.0) while keeping solid roofs 0.0!
+    return smoothstep(0.06, 0.56, openSum * (1.0 / 16.0));
 }
 
 float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
