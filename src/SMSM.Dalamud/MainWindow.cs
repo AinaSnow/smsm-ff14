@@ -602,8 +602,9 @@ public sealed class MainWindow : Window
             if (config.GodRayEnabled)
             {
                 ImGui.TextDisabled(hook.Ssgi.HasLightSnapshot
-                    ? "太阳源锁定：已直连游戏实时平行光 (DX11 Light CB，自动跟随天气/时间修改工具)"
-                    : $"太阳屏幕可见度：{_plugin.SunVisibility * 100f:F0}%（面向太阳/月亮方向可见）");
+                    ? $"太阳源锁定：已直连游戏实时平行光 (DX11 Light CB) | 当前天气：{_plugin.CurrentWeatherName} | 天气透光率：{_plugin.LiveGodRayWeatherFactor * 100f:F0}%"
+                    : $"太阳屏幕可见度：{_plugin.SunVisibility * 100f:F0}% | 当前天气：{_plugin.CurrentWeatherName} | 天气透光率：{_plugin.LiveGodRayWeatherFactor * 100f:F0}%");
+                ImGui.TextDisabled("自动识别天气与太阳高度：晴朗/碧空全开，阴云/薄雾柔化，雨雪/风暴与日落后自动关闭，并随实时天空色温着色。");
                 var gri = config.GodRayIntensity;
                 if (ImGui.SliderFloat("体积光柱强度", ref gri, 0f, 1.5f, "%.2f")) { config.GodRayIntensity = gri; changed = true; }
                 var grc = config.GodRayColor;

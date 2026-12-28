@@ -18,6 +18,33 @@ public static class WeatherClassifier
     public static bool IsSnowWeather(byte weatherId) => weatherId is
         15 or  // Snow (雪)
         16;    // Blizzards (吹雪)
+
+    /// <summary>
+    /// Weather-driven solar transmittance for 3D God Rays (verified against FF14 7.x Weather.exd).
+    /// Blocks fake sunbeams in rain/snow/storms/gloom while letting soft crepuscular rays peek through clouds/fog.
+    /// </summary>
+    public static float GetGodRayWeatherFactor(byte weatherId)
+    {
+        if (IsRainWeather(weatherId) || IsSnowWeather(weatherId))
+            return 0f;
+
+        return weatherId switch
+        {
+            0 => 1.00f,  // Uninitialized / default fallback
+            1 => 1.00f,  // Clear Skies (碧空)
+            2 => 1.00f,  // Fair Skies (晴朗)
+            3 => 0.38f,  // Clouds (阴云)
+            4 => 0.32f,  // Fog (薄雾)
+            5 => 0.88f,  // Wind (微风)
+            6 => 0.78f,  // Gales (强风)
+            9 => 0.00f,  // Thunder (打雷)
+            11 => 0.00f, // Dust Storms (扬沙)
+            12 => 0.00f, // Sandstorms (沙尘暴)
+            14 => 0.85f, // Heat Waves (灼热波)
+            17 or 18 or 19 or 20 => 0.00f, // Gloom / Umbral heavy overcast skies
+            _ => 0.65f,
+        };
+    }
 }
 
 /// <summary>
@@ -39,11 +66,23 @@ public sealed class WeatherStateTracker
     /// <summary>r17 Hardware-masked thin snow coverage [0..1]: builds smoothly in Snow (#15 -> 0.78) / Blizzard (#16 -> 1.0) and melts when snow stops.</summary>
     public float LiveSnowCoverage { get; private set; }
 
+    /// <summary>r17 Weather-aware solar transmittance [0..1] for 3D God Rays (0 in rain/snow/storms, smooth transition on weather change).</summary>
+    public float LiveGodRayWeatherFactor { get; private set; } = 1.0f;
+
+    private bool _hasInitialGodRayWeather;
+
     public void Update(byte weatherId, float dt)
     {
         CurrentWeatherId = weatherId;
         IsRaining = WeatherClassifier.IsRainWeather(weatherId);
         IsSnowing = WeatherClassifier.IsSnowWeather(weatherId);
+
+        var targetGodRay = WeatherClassifier.GetGodRayWeatherFactor(weatherId);
+        if (!_hasInitialGodRayWeather)
+        {
+            LiveGodRayWeatherFactor = targetGodRay;
+            _hasInitialGodRayWeather = true;
+        }
 
         // R16-F01: Frame-rate independent integration; dt <= 0 updates classification without changing intensities.
         if (dt <= 0f || !float.IsFinite(dt))
@@ -74,6 +113,12 @@ public sealed class WeatherStateTracker
         LiveSnowCoverage = LiveSnowCoverage < targetSnow
             ? Math.Min(targetSnow, LiveSnowCoverage + snowStep)
             : Math.Max(targetSnow, LiveSnowCoverage - snowStep);
+
+        // r17 God-Ray solar transmittance: smoothly fades (~2.5s) across live weather transitions.
+        var godRayStep = Math.Clamp(clampedDt * 0.40f, 0f, 0.12f);
+        LiveGodRayWeatherFactor = LiveGodRayWeatherFactor < targetGodRay
+            ? Math.Min(targetGodRay, LiveGodRayWeatherFactor + godRayStep)
+            : Math.Max(targetGodRay, LiveGodRayWeatherFactor - godRayStep);
     }
 
     public void OnTerritoryChanged()
@@ -85,5 +130,7 @@ public sealed class WeatherStateTracker
         LiveRainPrecipitation = 0f;
         LiveRainWetness = 0f;
         LiveSnowCoverage = 0f;
+        LiveGodRayWeatherFactor = 1.0f;
+        _hasInitialGodRayWeather = false;
     }
 }

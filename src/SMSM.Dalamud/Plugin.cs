@@ -47,6 +47,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public float LiveRainPrecipitation => _weatherState.LiveRainPrecipitation;
     public float LiveRainWetness => _weatherState.LiveRainWetness;
     public float LiveSnowCoverage => _weatherState.LiveSnowCoverage;
+    public float LiveGodRayWeatherFactor => _weatherState.LiveGodRayWeatherFactor;
     public float? TrackedTargetDistance { get; private set; }
     public string TrackedTargetName { get; private set; } = "无";
     public Vector3? StudioAnchorWorldPos { get; private set; }
@@ -82,6 +83,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private float _lastSyncedWetness = -1f;
     private float _lastSyncedPrecip = -1f;
     private float _lastSyncedSnow = -1f;
+    private float _lastSyncedGodRayWeather = -1f;
     private float _lastSyncedTargetDist = -1f;
     private float _lastSyncedLetterbox = -1f;
     private Vector2 _lastSyncedSunUv = new(float.NaN);
@@ -241,6 +243,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
                        MathF.Abs(LiveRainPrecipitation - _lastSyncedPrecip) > 0.01f ||
                        MathF.Abs(LiveSnowCoverage - _lastSyncedSnow) > 0.01f ||
+                       MathF.Abs(LiveGodRayWeatherFactor - _lastSyncedGodRayWeather) > 0.01f ||
                        (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f) ||
                        anchorMoved ||
                        rimDirMoved ||
@@ -255,6 +258,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             _lastSyncedWetness = LiveRainWetness;
             _lastSyncedPrecip = LiveRainPrecipitation;
             _lastSyncedSnow = LiveSnowCoverage;
+            _lastSyncedGodRayWeather = LiveGodRayWeatherFactor;
             _lastSyncedTargetDist = TrackedTargetDistance ?? -1f;
             _lastSyncedAnchorPos = StudioAnchorWorldPos ?? new Vector3(float.NaN);
             _lastSyncedRimDir = StudioWorldRimDir;
@@ -773,7 +777,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             out var ssrCompute,
             out var filmGrading,
             LiveRainPrecipitation,
-            LiveSnowCoverage);
+            LiveSnowCoverage,
+            LiveGodRayWeatherFactor);
 
         studioCompute.UseWorldAnchor = (Config.StudioAnchorMode != 0 || Config.LocalMaskEnabled) && StudioAnchorWorldPos.HasValue;
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;

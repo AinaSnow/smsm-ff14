@@ -31,7 +31,8 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         out SsrSettings ssrCompute,
         out FilmGradingSettings filmGrading,
         float liveRainPrecipitation = 0f,
-        float liveSnowCoverage = 0f)
+        float liveSnowCoverage = 0f,
+        float liveGodRayWeatherFactor = 1f)
     {
         shouldBypassAll = !config.Enabled;
 
@@ -169,7 +170,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             AnamorphicStrength = config.BloomEnabled ? Math.Clamp(config.AnamorphicStrength, 0f, 2.5f) : 0f,
             AnamorphicTint = config.AnamorphicTint,
             HalationStrength = config.BloomEnabled ? Math.Clamp(config.HalationStrength, 0f, 1.5f) : 0f,
-            GodRayIntensity = (active && config.GodRayEnabled) ? Math.Clamp(config.GodRayIntensity, 0f, 1.5f) : 0f,
+            GodRayIntensity = (active && config.GodRayEnabled)
+                ? Math.Clamp(config.GodRayIntensity, 0f, 1.5f) * Math.Clamp(liveGodRayWeatherFactor, 0f, 1f)
+                : 0f,
             GodRayColor = config.GodRayColor,
         };
 

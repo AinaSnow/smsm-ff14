@@ -194,7 +194,10 @@ void main(uint3 tid : SV_DispatchThreadID)
                 sunViewDir *= rsqrt(dirLenSq);
                 // In FF14 right-handed view space, in front of camera has z < 0.
                 float forward = -sunViewDir.z;
-                if (forward > 0.02)
+                // World-space elevation of FF14's active sun/moon directional light (camera[4] = InvView Y row).
+                float sunWorldY = dot(camera[4].xyz, sunViewDir);
+                float elevFade = smoothstep(-0.02, 0.14, sunWorldY);
+                if (forward > 0.02 && elevFade > 0.005)
                 {
                     float4 farSun = float4(sunViewDir * 1000.0, 1.0);
                     float px = dot(camera[18], farSun);
@@ -205,7 +208,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                         float2 ndc = float2(px, py) / pw;
                         sunUV = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
                         float offScreen = max(max(-sunUV.x, sunUV.x - 1.0), max(-sunUV.y, sunUV.y - 1.0));
-                        sunVis = saturate(1.0 - offScreen * 1.8) * smoothstep(0.02, 0.22, forward);
+                        sunVis = saturate(1.0 - offScreen * 1.8) * smoothstep(0.02, 0.22, forward) * elevFade;
                         sunUV = clamp(sunUV, -0.35, 1.35);
                     }
                     else
@@ -238,6 +241,8 @@ void main(uint3 tid : SV_DispatchThreadID)
                 curUV += stepUV * jitter;
 
                 float shaft = 0.0;
+                float3 skyColorAccum = 0.0;
+                float skyColorW = 0.0;
                 float wSum = 0.0;
                 float decay = 1.0;
                 [unroll] for (int g = 0; g < RAY_STEPS; ++g)
@@ -250,17 +255,29 @@ void main(uint3 tid : SV_DispatchThreadID)
                     float skyOpen = saturate((0.00045 - d) / 0.00035);
                     if (skyOpen > 0.001)
                     {
-                        // Weight by actual sky luminance so sunlit skies/clouds cast vivid shafts while dark skies stay subtle.
+                        // Weight strictly by real sky luminance (no high overcast floor) and capture real sky color!
                         float3 sc = max(HdrSceneTex.SampleLevel(LinearClamp, curUV, 0.0).rgb, 0.0);
-                        float skyLuma = dot(sc * sc, float3(0.2126, 0.7152, 0.0722));
-                        float skyBoost = lerp(0.35, 1.35, saturate(skyLuma * 0.85));
-                        shaft += skyOpen * skyBoost * decay;
+                        float3 skyLin = sc * sc;
+                        float skyLuma = dot(skyLin, float3(0.2126, 0.7152, 0.0722));
+                        float skyBoost = smoothstep(0.04, 0.52, skyLuma) * 1.35;
+                        float sampleW = skyOpen * decay;
+                        shaft += sampleW * skyBoost;
+                        skyColorAccum += skyLin * sampleW;
+                        skyColorW += sampleW;
                     }
                     wSum += decay;
                     decay *= 0.945;
                 }
                 shaft = pow(saturate(shaft / max(wSum, 1e-4)), 1.15);
                 float3 rayLin = GodRayColor * GodRayColor;
+                if (skyColorW > 1e-4)
+                {
+                    float3 skyAvg = skyColorAccum / skyColorW;
+                    float avgLuma = max(dot(skyAvg, float3(0.2126, 0.7152, 0.0722)), 0.05);
+                    // Preserve real FF14 time-of-day sky chroma (golden sunset, bright noon, silver moonlight)
+                    float3 skyChroma = clamp(skyAvg / avgLuma, 0.45, 1.55);
+                    rayLin = lerp(rayLin, rayLin * skyChroma, 0.55);
+                }
                 bloomAccum += rayLin * (shaft * radialMask * fgAtten * sunVis * GodRayIntensity * 0.92);
             }
         }

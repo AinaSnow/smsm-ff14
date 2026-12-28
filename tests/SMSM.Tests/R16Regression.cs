@@ -339,6 +339,35 @@ internal static class R16Regression
                 liveRainPrecipitation: 0f, liveSnowCoverage: 1.0f);
             assert(studioDuty.SnowAccumulationAmount == 0f && !studioDuty.NeedsPreWaterDepth,
                 "r17 Duty mode suppresses snow accumulation and PreWaterDepth copying");
+
+            // 3.9. r17 Weather-Aware God Rays: rain/snow/storms suppress shafts, clear/clouds scale smoothly
+            assert(WeatherClassifier.GetGodRayWeatherFactor(1) == 1.0f && WeatherClassifier.GetGodRayWeatherFactor(2) == 1.0f,
+                "r17 Clear/Fair Skies allow full God Rays");
+            assert(WeatherClassifier.GetGodRayWeatherFactor(3) > 0.30f && WeatherClassifier.GetGodRayWeatherFactor(3) < 0.50f,
+                "r17 Clouds soften God Rays to crepuscular levels");
+            assert(WeatherClassifier.GetGodRayWeatherFactor(7) == 0f && WeatherClassifier.GetGodRayWeatherFactor(8) == 0f &&
+                   WeatherClassifier.GetGodRayWeatherFactor(15) == 0f && WeatherClassifier.GetGodRayWeatherFactor(16) == 0f &&
+                   WeatherClassifier.GetGodRayWeatherFactor(17) == 0f,
+                "r17 Rain, Showers, Snow, Blizzard, and Gloom completely suppress fake sun God Rays");
+
+            var wGr = new WeatherStateTracker();
+            wGr.Update(7, 1f / 60f); // First update in a rainy zone snaps immediately to 0
+            assert(wGr.LiveGodRayWeatherFactor == 0f,
+                "r17 Entering a rainy zone snaps LiveGodRayWeatherFactor immediately to 0");
+            wGr.Update(1, 0.25f); // Live transition to clear fades smoothly instead of popping to 1.0 in one frame
+            assert(wGr.LiveGodRayWeatherFactor > 0.01f && wGr.LiveGodRayWeatherFactor < 0.5f,
+                "r17 Weather clearing smoothly ramps LiveGodRayWeatherFactor up");
+            for (var i = 0; i < 60; i++)
+                wGr.Update(1, 0.1f);
+            assert(wGr.LiveGodRayWeatherFactor >= 0.99f,
+                "r17 Sustained clear weather settles LiveGodRayWeatherFactor to 1.0");
+
+            IniParamsBuffer.FromConfiguration(
+                snowCfg, SceneMode.Normal, liveRainWetness: 1f, trackedTargetDistance: null,
+                out _, out _, out _, out _, out var bloomRain, out _, out _,
+                liveRainPrecipitation: 1f, liveSnowCoverage: 0f, liveGodRayWeatherFactor: 0f);
+            assert(bloomRain.GodRayIntensity == 0f,
+                "r17 IniParamsBuffer zeroes GodRayIntensity when liveGodRayWeatherFactor is 0");
         }
 
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification
