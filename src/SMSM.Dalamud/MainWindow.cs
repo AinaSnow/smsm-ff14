@@ -473,6 +473,41 @@ public sealed class MainWindow : Window
                 var ssssRad = config.SsssRadius;
                 if (ImGui.SliderFloat("皮肤散射柔光半径", ref ssssRad, 0.5f, 2.5f, "%.2fx")) { config.SsssRadius = ssssRad; changed = true; }
             }
+
+            ImGui.Spacing();
+            var maskOn = config.LocalMaskEnabled;
+            if (ImGui.Checkbox("r14 人物/背景/天空 3D 局部曝光蒙版（逆光人像神器）", ref maskOn)) { config.LocalMaskEnabled = maskOn; changed = true; }
+            if (config.LocalMaskEnabled)
+            {
+                var prevMask = _plugin.LocalMaskPreview;
+                if (ImGui.Checkbox("叠加蒙版范围预览（绿=人物主体 / 蓝=背景 / 金=天空）", ref prevMask))
+                {
+                    _plugin.LocalMaskPreview = prevMask;
+                    prefChanged = true;
+                }
+                ImGui.SameLine();
+                if (ImGui.SmallButton("一键逆光人像"))
+                {
+                    var before = config.CloneVisualSnapshot();
+                    config.LocalMaskRadius = 2.6f;
+                    config.LocalMaskFeather = 1.2f;
+                    config.LocalSubjectExposure = 0.35f;
+                    config.LocalBackgroundExposure = -0.30f;
+                    config.LocalSkyExposure = -0.45f;
+                    if (!Configuration.AreVisualParametersEqual(before, config)) changed = true;
+                }
+                ImGui.TextDisabled($"3D 球心锚点：{_plugin.StudioAnchorName}");
+                var mr = config.LocalMaskRadius;
+                if (ImGui.SliderFloat("主体球体半径 (m)", ref mr, 0.8f, 10f, "%.1f m")) { config.LocalMaskRadius = mr; changed = true; }
+                var mf = config.LocalMaskFeather;
+                if (ImGui.SliderFloat("边缘羽化过渡 (m)", ref mf, 0.2f, 5f, "%.1f m")) { config.LocalMaskFeather = mf; changed = true; }
+                var se = config.LocalSubjectExposure;
+                if (ImGui.SliderFloat("主体曝光 (EV)", ref se, -1.5f, 1.5f, "%+.2f EV")) { config.LocalSubjectExposure = se; changed = true; }
+                var be = config.LocalBackgroundExposure;
+                if (ImGui.SliderFloat("背景曝光 (EV)", ref be, -1.5f, 1.5f, "%+.2f EV")) { config.LocalBackgroundExposure = be; changed = true; }
+                var ske = config.LocalSkyExposure;
+                if (ImGui.SliderFloat("天空曝光 (EV)", ref ske, -1.5f, 1.5f, "%+.2f EV")) { config.LocalSkyExposure = ske; changed = true; }
+            }
         }
 
         // 3D Virtual Studio Lighting (Soft Fill + Rim Light)

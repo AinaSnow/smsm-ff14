@@ -88,12 +88,22 @@ public struct StudioAtmoSettings
     public float SsssRadius;
     public bool DebugMaterialClassify;
 
+    // r14 3D Subject / Background / Sky Local Exposure Mask
+    public bool LocalMaskEnabled;
+    public bool LocalMaskPreview;
+    public float LocalMaskRadius;
+    public float LocalMaskFeather;
+    public float LocalSubjectExposure;
+    public float LocalBackgroundExposure;
+    public float LocalSkyExposure;
+
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
         (FogEnabled && FogDensity > 0.001f) ||
         (ContactShadowEnabled && ContactShadowIntensity > 0.001f) ||
         (SsssEnabled && SsssIntensity > 0.001f) ||
+        LocalMaskEnabled ||
         DebugMaterialClassify ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;
 }

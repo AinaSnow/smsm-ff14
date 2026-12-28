@@ -43,7 +43,14 @@ cbuffer StudioAtmoParams : register(b1)
     float  HasAlbedoTex;      // >0.5 when FF14 t5 AlbedoTex is bound at t4
     float  HasShaderTypeTable;// >0.5 when FF14 t2 g_ShaderTypeParameter + cb3 g_LightDrawParam are bound
     float  DebugMaterialClassify; // >0.5 = output exact r14 material classification map directly to OutScene
-    float2 PadS;
+    float  LocalMaskEnable;   // >0.5 = r14 3D Subject / Background / Sky local exposure mask
+    float  LocalMaskPreview;  // >0.5 = overlay green(subject) / blue(background) / gold(sky) mask tint
+    float  LocalMaskRadius;   // 3D sphere radius around AnchorWorldPos (m)
+    float  LocalMaskFeather;  // Feather transition width (m)
+    float  LocalSubjectEv;    // -1.5..+1.5 EV exposure for subject
+    float  LocalBackgroundEv; // -1.5..+1.5 EV exposure for background
+    float  LocalSkyEv;        // -1.5..+1.5 EV exposure for sky
+    float3 PadM;
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -210,10 +217,16 @@ void main(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    // True skybox pixels (Reverse-Z == 0): skip character studio lights, but allow subtle horizon-only
-    // atmospheric haze so distant skybox mountains never get a harsh cutout against mid-ground fog.
+    // True skybox pixels (Reverse-Z == 0): skip character studio lights, apply optional Sky EV mask & horizon haze.
     if (rawDepth <= 1e-6)
     {
+        if (LocalMaskEnable > 0.5)
+        {
+            if (abs(LocalSkyEv) > 0.001)
+                lin *= exp2(clamp(LocalSkyEv, -1.5, 1.5));
+            if (LocalMaskPreview > 0.5)
+                lin = lerp(lin, float3(0.95, 0.78, 0.25), 0.35);
+        }
         if (FogEnable > 0.5 && FogDensity > 0.001)
         {
             float horizonBand = smoothstep(0.28, 0.62, uv.y);
@@ -388,6 +401,23 @@ void main(uint3 tid : SV_DispatchThreadID)
             float lum = dot(lin, float3(0.2126, 0.7152, 0.0722));
             sssResult += warmScatter * ((terminator * 0.16 + backWrap * 0.35) * SsssIntensity * skinWeight * (0.25 + 0.75 * saturate(lum * 1.5)));
             lin = max(sssResult, 0.0);
+        }
+    }
+
+    // 2.8 r14 3D Local Subject / Background Exposure Mask (anchored to character/target 3D torso, backlit portrait lifesaver).
+    if (LocalMaskEnable > 0.5)
+    {
+        float halfF = max(LocalMaskFeather * 0.5, 0.1);
+        float innerR = max(LocalMaskRadius - halfF, 0.05);
+        float outerR = LocalMaskRadius + halfF;
+        float subjectMask = 1.0 - smoothstep(innerR, outerR, lightDist);
+        float ev = lerp(clamp(LocalBackgroundEv, -1.5, 1.5), clamp(LocalSubjectEv, -1.5, 1.5), subjectMask);
+        if (abs(ev) > 0.001)
+            lin *= exp2(ev);
+        if (LocalMaskPreview > 0.5)
+        {
+            float3 previewTint = lerp(float3(0.15, 0.35, 0.90), float3(0.18, 0.92, 0.42), subjectMask);
+            lin = lerp(lin, previewTint, 0.32);
         }
     }
 

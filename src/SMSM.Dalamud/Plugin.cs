@@ -59,6 +59,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public float SmoothedFps { get; private set; } = 60f;
     public bool PerfGuardThrottled { get; private set; }
     public int ProbeChannelMode { get; set; }
+    public bool LocalMaskPreview { get; set; }
     public bool IsCrossfadingPreset => _crossfadeActive;
     public float CrossfadeProgress => _crossfadeActive && _crossfadeDuration > 0.001f ? Math.Clamp(_crossfadeElapsed / _crossfadeDuration, 0f, 1f) : 1f;
 
@@ -215,7 +216,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         TryApplyEnvAutoPreset();
         var crossfadeStepped = UpdatePresetCrossfade(dt);
 
-        var anchorMoved = (Config.StudioAnchorMode != 0 || Config.StudioRigEnabled) &&
+        var anchorMoved = (Config.StudioAnchorMode != 0 || Config.StudioRigEnabled || Config.LocalMaskEnabled) &&
                           StudioAnchorWorldPos.HasValue &&
                           (float.IsNaN(_lastSyncedAnchorPos.X) || Vector3.DistanceSquared(StudioAnchorWorldPos.Value, _lastSyncedAnchorPos) > 0.0025f);
         var rimDirMoved = (Config.StudioRimEnabled && Config.StudioRimDirMode != 0 || Config.ContactShadowEnabled) &&
@@ -344,7 +345,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void UpdateStudioLightTracking()
     {
         // 1. Object Anchor (0=Camera, 1=Self, 2=Target, 3=Head/Face Bone height scaled by GameObject->Scale)
-        if (Config.StudioAnchorMode == 0 && !Config.StudioRigEnabled)
+        if (Config.StudioAnchorMode == 0 && !Config.StudioRigEnabled && !Config.LocalMaskEnabled)
         {
             StudioAnchorWorldPos = null;
             StudioAnchorName = "摄像机";
@@ -540,6 +541,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Config.SsrStrength = Lerp(a.SsrStrength, b.SsrEnabled ? b.SsrStrength : 0f, t);
         Config.SsrDryStrength = Lerp(a.SsrDryStrength, b.SsrEnabled && b.SsrMaterialAware ? b.SsrDryStrength : 0f, t);
         Config.SsssIntensity = Lerp(a.SsssIntensity, b.SsssEnabled ? b.SsssIntensity : 0f, t);
+        Config.LocalSubjectExposure = Lerp(a.LocalSubjectExposure, b.LocalMaskEnabled ? b.LocalSubjectExposure : 0f, t);
+        Config.LocalBackgroundExposure = Lerp(a.LocalBackgroundExposure, b.LocalMaskEnabled ? b.LocalBackgroundExposure : 0f, t);
+        Config.LocalSkyExposure = Lerp(a.LocalSkyExposure, b.LocalMaskEnabled ? b.LocalSkyExposure : 0f, t);
 
         if (u >= 1f)
         {
@@ -754,12 +758,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
             out var ssrCompute,
             out var filmGrading);
 
-        studioCompute.UseWorldAnchor = Config.StudioAnchorMode != 0 && StudioAnchorWorldPos.HasValue;
+        studioCompute.UseWorldAnchor = (Config.StudioAnchorMode != 0 || Config.LocalMaskEnabled) && StudioAnchorWorldPos.HasValue;
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;
         studioCompute.UseWorldRimDir = Config.StudioRimDirMode != 0;
         studioCompute.WorldRimDir = StudioWorldRimDir;
         studioCompute.SunWorldDir = EorzeaSunWorldDir;
         studioCompute.DebugMaterialClassify = Config.Enabled && !bypass && Config.SsgiDebugMode == 4;
+        studioCompute.LocalMaskPreview = LocalMaskPreview;
 
         var rigActive = Config.Enabled && !bypass && Config.StudioRigEnabled &&
                         (!Config.StudioOnlyInGPose || CurrentSceneMode == SceneMode.GPose) &&
@@ -796,6 +801,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ssrCompute.Enabled = false;
             studioCompute.ContactShadowEnabled = false;
             studioCompute.SsssEnabled = false;
+            studioCompute.LocalMaskEnabled = false;
         }
 
         if (HoldToCompareVanilla)
@@ -808,6 +814,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.FogEnabled = false;
             studioCompute.ContactShadowEnabled = false;
             studioCompute.SsssEnabled = false;
+            studioCompute.LocalMaskEnabled = false;
             studioCompute.RigLight0ColInt = Vector4.Zero;
             studioCompute.RigLight1ColInt = Vector4.Zero;
             studioCompute.RigLight2ColInt = Vector4.Zero;

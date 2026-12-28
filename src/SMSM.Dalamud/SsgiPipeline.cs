@@ -75,7 +75,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public Vector4 RigLight2PosRad;
         public Vector4 RigLight2ColInt;
         public float SsssIntensity, SsssRadius, HasMaterialTex, HasAlbedoTex;
-        public float HasShaderTypeTable, DebugMaterialClassify, PadS0, PadS1;
+        public float HasShaderTypeTable, DebugMaterialClassify, LocalMaskEnable, LocalMaskPreview;
+        public float LocalMaskRadius, LocalMaskFeather, LocalSubjectEv, LocalBackgroundEv;
+        public float LocalSkyEv, PadM0, PadM1, PadM2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -775,6 +777,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
             HasAlbedoTex = hasAlbedoTex ? 1f : 0f,
             HasShaderTypeTable = hasShaderTypeTable ? 1f : 0f,
             DebugMaterialClassify = cfg.DebugMaterialClassify ? 1f : 0f,
+            LocalMaskEnable = cfg.LocalMaskEnabled ? 1f : 0f,
+            LocalMaskPreview = cfg.LocalMaskEnabled && cfg.LocalMaskPreview ? 1f : 0f,
+            LocalMaskRadius = Math.Clamp(cfg.LocalMaskRadius, 0.8f, 12f),
+            LocalMaskFeather = Math.Clamp(cfg.LocalMaskFeather, 0.2f, 6f),
+            LocalSubjectEv = Math.Clamp(cfg.LocalSubjectExposure, -1.5f, 1.5f),
+            LocalBackgroundEv = Math.Clamp(cfg.LocalBackgroundExposure, -1.5f, 1.5f),
+            LocalSkyEv = Math.Clamp(cfg.LocalSkyExposure, -1.5f, 1.5f),
         });
     }
 

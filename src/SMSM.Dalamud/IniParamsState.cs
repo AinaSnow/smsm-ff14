@@ -125,6 +125,12 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             SsssEnabled = active && config.SsssEnabled && sceneMode != SceneMode.Duty,
             SsssIntensity = Math.Clamp(config.SsssIntensity, 0f, 1.5f),
             SsssRadius = Math.Clamp(config.SsssRadius, 0.5f, 2.5f),
+            LocalMaskEnabled = active && config.LocalMaskEnabled,
+            LocalMaskRadius = Math.Clamp(config.LocalMaskRadius, 0.8f, 12f),
+            LocalMaskFeather = Math.Clamp(config.LocalMaskFeather, 0.2f, 6f),
+            LocalSubjectExposure = Math.Clamp(config.LocalSubjectExposure, -1.5f, 1.5f),
+            LocalBackgroundExposure = Math.Clamp(config.LocalBackgroundExposure, -1.5f, 1.5f),
+            LocalSkyExposure = Math.Clamp(config.LocalSkyExposure, -1.5f, 1.5f),
         };
 
         bloomCompute = new BloomSettings
