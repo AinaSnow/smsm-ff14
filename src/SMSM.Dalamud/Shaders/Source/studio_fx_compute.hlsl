@@ -220,6 +220,43 @@ float Hash21W(float2 p)
     return frac(p.x * p.y);
 }
 
+// 32-bit integer PCG hash: zero float32 frac/sin precision striping at large world coordinates!
+uint PcgHash3(int3 v)
+{
+    uint h = (uint)v.x * 747796405u + (uint)v.y * 2891336453u + (uint)v.z * 1181783497u + 277803737u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    return (h >> 22u) ^ h;
+}
+
+float EvalCrystalLayer(float3 pos, float3 halfV, float scale)
+{
+    float3 p = pos * scale;
+    int3 cell = (int3)floor(p);
+    float3 f = frac(p);
+
+    uint h = PcgHash3(cell);
+    // Keep only sparse crystals (~6% of micro-cells) so glints look like rare diamond pinpoints
+    if ((h & 255u) > 15u)
+        return 0.0;
+
+    // Random sub-cell center inside [0.2, 0.8] -> crisp round micro-dot, NEVER a rectangular tile!
+    float3 center = float3(
+        ((h >> 8u)  & 255u) * (0.6 / 255.0) + 0.2,
+        ((h >> 16u) & 255u) * (0.6 / 255.0) + 0.2,
+        ((h >> 24u) & 255u) * (0.6 / 255.0) + 0.2);
+    float d2 = dot(f - center, f - center);
+    float dotShape = smoothstep(0.055, 0.0, d2);
+    if (dotShape <= 0.001)
+        return 0.0;
+
+    uint h2 = PcgHash3(cell + int3(31, 17, 53));
+    float nx = ((h2 & 1023u) * (1.0 / 1023.0) - 0.5) * 1.1;
+    float nz = (((h2 >> 10u) & 1023u) * (1.0 / 1023.0) - 0.5) * 1.1;
+    float3 crystalN = normalize(float3(nx, 0.82, nz));
+    float glint = pow(saturate(dot(crystalN, halfV)), 28.0);
+    return dotShape * glint;
+}
+
 float ValueNoise2W(float2 p)
 {
     float2 i = floor(p);
@@ -763,21 +800,25 @@ void main(uint3 tid : SV_DispatchThreadID)
                             float3 snowAlbedo = lerp(float3(0.72, 0.81, 0.94), float3(0.86, 0.89, 0.93), saturate(scalarIrrad * 1.45));
                             float3 snowLit = snowAlbedo * sceneIrrad;
 
-                            // Subtle 1px world-locked micro-crystal glint in sunlit close range (< 14m)
+                            // Subtle world-locked pinpoint micro-crystal glint in sunlit close range (< 14m)
+                            // Uses 32-bit integer PCG hash + dual rotated micro-grids -> zero stripes, zero rectangular tiles!
                             if (SnowSparkleIntensity > 0.005 && dist < 14.0 && snowWeight > 0.20)
                             {
-                                float3 cell3 = floor(worldPos * 26.0);
-                                float h1 = Hash21W(cell3.xz + cell3.y * 19.37);
-                                float h2 = Hash21W(cell3.xz * 1.73 - cell3.y * 7.11);
-                                float3 crystalN = normalize(float3(h1 - 0.5, 0.75, h2 - 0.5));
                                 float3 camDirW = normalize(float3(
                                     dot(camera[3].xyz, viewDir),
                                     dot(camera[4].xyz, viewDir),
                                     dot(camera[5].xyz, viewDir)));
-                                float3 halfV = normalize(camDirW + normalize(SunWorldDir + float3(0.0, 0.35, 0.0)));
-                                float glint = pow(saturate(dot(crystalN, halfV)), 42.0);
-                                float sparkleMask = step(0.965, h1) * glint * saturate(1.0 - smoothstep(6.0, 14.0, dist));
-                                snowLit += float3(0.95, 0.98, 1.0) * (sparkleMask * SnowSparkleIntensity * saturate(scalarIrrad * 1.5) * 0.90);
+                                float3 halfV = normalize(camDirW + normalize(SunWorldDir + float3(0.0, 0.40, 0.0)));
+                                // Layer 1 + 37-degree rotated Layer 2 eliminate any grid alignment
+                                float3 rotPos = float3(
+                                    worldPos.x * 0.7986355 - worldPos.z * 0.6018150,
+                                    worldPos.y,
+                                    worldPos.x * 0.6018150 + worldPos.z * 0.7986355);
+                                float g1 = EvalCrystalLayer(worldPos, halfV, 68.0);
+                                float g2 = EvalCrystalLayer(rotPos + float3(11.3, 4.7, 23.9), halfV, 96.0);
+                                float sparkle = saturate(g1 + g2 * 0.85) * saturate(1.0 - smoothstep(5.5, 14.0, dist));
+                                float litBoost = saturate(scalarIrrad * 1.35 + 0.12);
+                                snowLit += float3(0.95, 0.98, 1.0) * (sparkle * SnowSparkleIntensity * litBoost * 1.35);
                             }
 
                             lin = lerp(lin, snowLit, snowWeight);

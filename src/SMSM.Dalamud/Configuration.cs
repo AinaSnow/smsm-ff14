@@ -520,9 +520,9 @@ public sealed class Configuration : IPluginConfiguration
         snow.ColorTemp = -0.10f; snow.ColorTint = 0.0f; snow.Saturation = 0.97f; snow.Contrast = 1.04f; snow.Vignette = 0.14f;
         snow.SplitStrength = 0.22f; snow.ShadowTint = new Vector3(0.76f, 0.87f, 1.0f); snow.HighlightTint = new Vector3(0.98f, 0.99f, 1.0f);
         snow.SsrEnabled = true; snow.SsrMaterialAware = true; snow.SsrDryStrength = 0.55f;
-        snow.SsrAutoRainWetness = false; snow.SsrManualWetness = 0f; snow.SsrStrength = 0.65f;
+        snow.SsrAutoRainWetness = true; snow.SsrManualWetness = 0f; snow.SsrStrength = 0.65f;
         snow.AutoSnowAccumulationEnabled = true; snow.SnowAccumulationStrength = 0.80f; snow.SnowSparkleIntensity = 0.30f;
-        snow.RainRipplesEnabled = false; snow.LensRaindropsEnabled = false;
+        snow.RainRipplesEnabled = true; snow.RainRippleStrength = 0.75f; snow.LensRaindropsEnabled = false;
         snow.ObjectMotionBlurEnabled = true; snow.ObjectMotionBlurStrength = 0.40f;
         SavedPresets[nameSnow] = snow.ExportShareCode();
 

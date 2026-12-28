@@ -736,14 +736,16 @@ public sealed class MainWindow : Window
                     var ripStr = config.RainRippleStrength;
                     if (ImGui.SliderFloat("雨滴涟漪强度", ref ripStr, 0.1f, 1.5f, "%.2f")) { config.RainRippleStrength = ripStr; changed = true; }
                 }
-                var lensOn = config.LensRaindropsEnabled;
-                if (ImGui.Checkbox("r16 屋檐感知镜头滑落雨滴（直连 FF14 3D 顶视屋顶图，进屋/屋檐下秒停）", ref lensOn)) { config.LensRaindropsEnabled = lensOn; changed = true; }
-                if (config.LensRaindropsEnabled)
-                {
-                    ImGui.TextDisabled($"3D 屋顶图：{hook.Ssgi.RoofMapInfo}");
-                    var lensStr = config.LensRaindropStrength;
-                    if (ImGui.SliderFloat("镜头雨滴折射强度", ref lensStr, 0.1f, 1.5f, "%.2f")) { config.LensRaindropStrength = lensStr; changed = true; }
-                }
+            }
+
+            ImGui.Spacing();
+            var lensOn = config.LensRaindropsEnabled;
+            if (ImGui.Checkbox("r16 屋檐感知镜头滑落雨滴（直连 FF14 3D 顶视屋顶图，进屋/屋檐下秒停）", ref lensOn)) { config.LensRaindropsEnabled = lensOn; changed = true; }
+            if (config.LensRaindropsEnabled)
+            {
+                ImGui.TextDisabled($"3D 屋顶图：{hook.Ssgi.RoofMapInfo}");
+                var lensStr = config.LensRaindropStrength;
+                if (ImGui.SliderFloat("镜头雨滴折射强度", ref lensStr, 0.1f, 1.5f, "%.2f")) { config.LensRaindropStrength = lensStr; changed = true; }
             }
         }
 
