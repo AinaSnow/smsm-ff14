@@ -264,6 +264,27 @@ internal static class R16Regression
                 "F10 Bitmask round-trip preserves all-ready state");
         }
 
+        // 3.7. r16 Preset calibration & performance preset isolation
+        {
+            var perf = new Configuration();
+            perf.ApplyPerformancePreset();
+            assert(!perf.GodRayEnabled && !perf.FroxelFogEnabled && !perf.RainRipplesEnabled &&
+                   !perf.LensRaindropsEnabled && !perf.ObjectMotionBlurEnabled && !perf.ContactShadowEnabled,
+                "r16 Performance preset disables all heavy r13-r16 effects");
+
+            var suite = new Configuration();
+            suite.InstallOfficialEnvPresetSuite();
+            assert(suite.SavedPresets.TryGetValue("官方·晴日通透", out var dayCode) &&
+                   suite.TryDeserializeShareCode(dayCode!, out var dayCfg) &&
+                   dayCfg != null && dayCfg.GodRayEnabled && dayCfg.FroxelFogEnabled && !dayCfg.LensRaindropsEnabled,
+                "r16 Official Day preset enables calibrated GodRays + Froxel and keeps lens raindrops off");
+            assert(suite.SavedPresets.TryGetValue("官方·雨夜镜面", out var rainCode) &&
+                   suite.TryDeserializeShareCode(rainCode!, out var rainCfg) &&
+                   rainCfg != null && !rainCfg.GodRayEnabled && rainCfg.FroxelFogEnabled &&
+                   rainCfg.RainRipplesEnabled && rainCfg.LensRaindropsEnabled,
+                "r16 Official Rain preset enables Froxel + RainRipples + Roof-Aware LensRaindrops");
+        }
+
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification
         var repoRoot = FindRepoRoot();
         var shaderDir = Path.Combine(repoRoot, "src", "SMSM.Dalamud", "Shaders");
