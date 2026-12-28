@@ -176,6 +176,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private long _froxelIdleSinceTimestamp;
     private long _preWaterIdleSinceTimestamp;
     private volatile bool _needPreWaterDepth;
+    private int _snowMaskDiagBits;
     private readonly long _startTimestamp = Stopwatch.GetTimestamp();
 
     private bool _hasFrameworkCameraPose;
@@ -213,7 +214,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool HasRoofMap => _gbuffer.HasRoofMap;
     public int RoofMissedFrames => _gbuffer.RoofMissedFrames;
     public string RoofMapInfo => _gbuffer.RoofMapInfo;
-    public bool HasWaterCompareDepth => _gbuffer.HasWaterCompareDepth;
+    public bool HasWaterCompareDepth => LastSnowMaskDiagnostic.HasWaterCompareDepth;
+    public SnowMaskDiagnosticSnapshot LastSnowMaskDiagnostic =>
+        SnowMaskDiagnosticSnapshot.FromBits(Volatile.Read(ref _snowMaskDiagBits));
     public ulong PreWaterCopyCount => _gbuffer.PreWaterCopyCount;
     public string DepthWithWaterInfo => _gbuffer.DepthWithWaterInfo;
     public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
@@ -312,6 +315,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _gbuffer.ReleasePreWaterDepth();
                 _preWaterIdleSinceTimestamp = 0;
             }
+            Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
+                Requested: _needPreWaterDepth,
+                Dispatched: false,
+                HasMaterialBuffer: false,
+                HasShaderTypeTable: false,
+                HasRoofMap: false,
+                HasWaterCompareDepth: false).ToBits());
         }
     }
 
@@ -360,10 +370,21 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _needPreWaterDepth = needPreWater;
         if (prevNeed && !needPreWater)
         {
+            Volatile.Write(ref _snowMaskDiagBits, default(SnowMaskDiagnosticSnapshot).ToBits());
             lock (_gpuLock)
             {
                 _gbuffer.InvalidatePreWaterDepth();
             }
+        }
+        else if (!prevNeed && needPreWater)
+        {
+            Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
+                Requested: true,
+                Dispatched: false,
+                HasMaterialBuffer: false,
+                HasShaderTypeTable: false,
+                HasRoofMap: false,
+                HasWaterCompareDepth: false).ToBits());
         }
 
         lock (_settingsLock)
@@ -431,6 +452,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         if (!IsReady)
         {
+            Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
+                Requested: _needPreWaterDepth,
+                Dispatched: false,
+                HasMaterialBuffer: false,
+                HasShaderTypeTable: false,
+                HasRoofMap: false,
+                HasWaterCompareDepth: false).ToBits());
             _historyTracker.InvalidateAll();
             BindFallback(context);
             return;
@@ -458,6 +486,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
         context->PSGetShaderResources(0, 1, &hdrSrv);
         if (hdrSrv == null)
         {
+            Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
+                Requested: studioCfg.DebugViewMode == 3,
+                Dispatched: false,
+                HasMaterialBuffer: false,
+                HasShaderTypeTable: false,
+                HasRoofMap: false,
+                HasWaterCompareDepth: false).ToBits());
             _historyTracker.InvalidateAll();
             BindFallback(context);
             UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false, ssrActive: false, ssrStrength: 0f);
@@ -468,6 +503,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
         {
             if (!GpuTargetSet.TryGetSrvDimensions(hdrSrv, out var fullW, out var fullH) || fullW < 16 || fullH < 16)
             {
+                Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
+                    Requested: studioCfg.DebugViewMode == 3,
+                    Dispatched: false,
+                    HasMaterialBuffer: false,
+                    HasShaderTypeTable: false,
+                    HasRoofMap: false,
+                    HasWaterCompareDepth: false).ToBits());
                 _historyTracker.InvalidateAll();
                 BindFallback(context);
                 UpdateAndBindFilmCb(context, filmCfg, bloomActive: false, studioActive: false, ssrActive: false, ssrStrength: 0f);
@@ -590,13 +632,23 @@ public sealed unsafe class SsgiPipeline : IDisposable
             {
                 var matSrv = _gbuffer.MaterialSrv;
                 var albSrv = _gbuffer.AlbedoSrv;
-                var hasStt = matSrv != null && _gbuffer.HasShaderTypeTable;
+                var hasMat = matSrv != null;
+                var hasSttTable = _gbuffer.HasShaderTypeTable;
+                var hasStt = hasMat && hasSttTable;
                 var hasObjVel = hasVel && _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
                 var hasRoofMap = _gbuffer.HasRoofMap;
                 var waterCompareSrv = _gbuffer.WaterCompareDepthSrv;
-                // F07: Strictly require same captureSeq pairing between PreWaterDepth snapshot and current live depth!
-                var hasDww = _gbuffer.HasWaterCompareDepthFor(captureSeq, canUse3D, needPreWaterNow) && waterCompareSrv != null;
-                UpdateStudioCb(context, studioCfg, fullW, fullH, matSrv != null, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww);
+                // F07 + F09: Strictly require same captureSeq AND freshGBuffer (no 2-frame grace reuse)
+                // between PreWaterDepth snapshot and live depth.
+                var hasDww = _gbuffer.HasWaterCompareDepthFor(captureSeq, freshGBuffer, canUse3D, needPreWaterNow) && waterCompareSrv != null;
+                Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
+                    Requested: needPreWaterNow,
+                    Dispatched: true,
+                    HasMaterialBuffer: hasMat,
+                    HasShaderTypeTable: hasSttTable,
+                    HasRoofMap: hasRoofMap,
+                    HasWaterCompareDepth: hasDww).ToBits());
+                UpdateStudioCb(context, studioCfg, fullW, fullH, hasMat, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww);
                 var cbs = stackalloc ID3D11Buffer*[6]
                 {
                     _gbuffer.CameraSnapshotCb,
@@ -642,6 +694,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
             else
             {
+                Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
+                    Requested: needPreWaterNow,
+                    Dispatched: false,
+                    HasMaterialBuffer: false,
+                    HasShaderTypeTable: false,
+                    HasRoofMap: false,
+                    HasWaterCompareDepth: false).ToBits());
                 context->PSSetShaderResources(StudioFxSrvSlot, 1, &hdrSrv);
             }
             _profiler.MarkAfterStudio(context);

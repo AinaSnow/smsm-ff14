@@ -175,7 +175,7 @@ internal static class R16Regression
         assert(Math.Abs(timing.FroxelMs - 0.12) < 1e-6 && Math.Abs(timing.SsrMs - 0.18) < 1e-6,
             "r16 GpuTimingSnapshot tracks FroxelMs and SsrMs separately from StudioMs and BloomMs");
 
-        // 3.5. F06 & F07: On-demand PreWaterDepth copy gate & exact capture-sequence pairing
+        // 3.5. F06 / F07 / F09: On-demand PreWaterDepth copy gate & strict fresh-frame capture-sequence pairing
         {
             var pw = new PreWaterDepthTracker();
             // Normal / roof / MatID modes (needSnapshot=false) must NEVER copy depth (F06)
@@ -183,22 +183,26 @@ internal static class R16Regression
                 "F06 Normal/non-snow-mask priority lighting does NOT request PreWaterDepth copy");
             assert(!pw.ShouldCopy(needSnapshot: false, isPriorityLighting: false),
                 "F06 Normal auto capture does NOT request PreWaterDepth copy");
-            assert(pw.CopyCount == 0 && !pw.IsPairedWith(1, canUse3D: true, needSnapshot: false),
+            assert(pw.CopyCount == 0 && !pw.IsPairedWith(1, freshGBuffer: true, canUse3D: true, needSnapshot: false),
                 "F06 CopyCount remains 0 and unpaired when PreWaterDepth is not requested");
 
             // Required F07 regression sequence: Priority (seq=1) -> 3x Auto (seq=2,3,4) -> Priority (seq=5)
             assert(pw.ShouldCopy(needSnapshot: true, isPriorityLighting: true),
                 "F07 Priority lighting requests PreWaterDepth copy in snow mask mode");
             pw.RecordCopySuccess(1);
-            assert(pw.CopyCount == 1 && pw.IsPairedWith(1, canUse3D: true, needSnapshot: true),
+            assert(pw.CopyCount == 1 && pw.IsPairedWith(1, freshGBuffer: true, canUse3D: true, needSnapshot: true),
                 "F07 Frame 1 priority capture pairs cleanly with seq=1");
+
+            // Verify canUse3D=false while snapshot is STILL valid (before Invalidate)
+            assert(!pw.IsPairedWith(1, freshGBuffer: true, canUse3D: false, needSnapshot: true),
+                "F07 canUse3D=false rejects pairing even when snapshot is still valid");
 
             // Frame 2..4: Auto-capture replaces live depth while camera moves -> must NEVER pair with stale seq=1!
             for (uint autoSeq = 2; autoSeq <= 4; autoSeq++)
             {
                 assert(!pw.ShouldCopy(needSnapshot: true, isPriorityLighting: false),
                     $"F07 Frame {autoSeq} auto capture does not copy PreWaterDepth");
-                assert(!pw.IsPairedWith(autoSeq, canUse3D: true, needSnapshot: true),
+                assert(!pw.IsPairedWith(autoSeq, freshGBuffer: true, canUse3D: true, needSnapshot: true),
                     $"F07 Frame {autoSeq} auto capture rejects stale PreWaterDepth snapshot from seq=1");
             }
 
@@ -206,15 +210,58 @@ internal static class R16Regression
             assert(pw.ShouldCopy(needSnapshot: true, isPriorityLighting: true),
                 "F07 Frame 5 resumed priority capture requests PreWaterDepth copy");
             pw.RecordCopySuccess(5);
-            assert(pw.CopyCount == 2 && pw.IsPairedWith(5, canUse3D: true, needSnapshot: true),
+            assert(pw.CopyCount == 2 && pw.IsPairedWith(5, freshGBuffer: true, canUse3D: true, needSnapshot: true),
                 "F07 Frame 5 resumed priority capture pairs cleanly with seq=5");
+
+            // F09 required regression sequence: Priority (seq=7) -> 2 missed capture frames (freshGBuffer=false, canUse3D=true) -> resumed Priority (seq=8)
+            pw.RecordCopySuccess(7);
+            assert(pw.IsPairedWith(7, freshGBuffer: true, canUse3D: true, needSnapshot: true),
+                "F09 Priority capture seq=7 pairs when freshGBuffer=true");
+            assert(!pw.IsPairedWith(7, freshGBuffer: false, canUse3D: true, needSnapshot: true),
+                "F09 Missed capture frame 1 (within 2-frame general 3D grace) rejects stale PreWaterDepth snapshot");
+            assert(!pw.IsPairedWith(7, freshGBuffer: false, canUse3D: true, needSnapshot: true),
+                "F09 Missed capture frame 2 (within 2-frame general 3D grace) rejects stale PreWaterDepth snapshot");
+            assert(!pw.IsPairedWith(7, freshGBuffer: false, canUse3D: false, needSnapshot: true),
+                "F09 Missed capture frame 3 (grace expired) rejects stale PreWaterDepth snapshot");
+            pw.RecordCopySuccess(8);
+            assert(pw.IsPairedWith(8, freshGBuffer: true, canUse3D: true, needSnapshot: true),
+                "F09 Resumed priority capture seq=8 pairs cleanly again");
 
             // Mode exit / territory change invalidates immediately
             pw.Invalidate();
-            assert(!pw.IsPairedWith(5, canUse3D: true, needSnapshot: true),
+            assert(!pw.IsPairedWith(8, freshGBuffer: true, canUse3D: true, needSnapshot: true),
                 "F07 Invalidate immediately unpairs PreWaterDepth snapshot");
-            assert(!pw.IsPairedWith(5, canUse3D: false, needSnapshot: true),
-                "F07 canUse3D=false rejects PreWaterDepth pairing");
+        }
+
+        // 3.6. F10: SnowMaskDiagnosticSnapshot single source of truth & exact shader-color text alignment
+        {
+            var notReq = new SnowMaskDiagnosticSnapshot(false, false, false, false, false, false);
+            assert(notReq.FormatStatusText().Contains("未请求", StringComparison.Ordinal),
+                "F10 Probe off reports '未请求' instead of missing water snapshot");
+            assert(SnowMaskDiagnosticSnapshot.FromBits(notReq.ToBits()) == notReq,
+                "F10 Bitmask round-trip preserves unrequested state");
+
+            var waiting = new SnowMaskDiagnosticSnapshot(true, false, false, false, false, false);
+            assert(!waiting.IsComplete && waiting.FormatStatusText().Contains("等待", StringComparison.Ordinal),
+                "F10 Requested before 3D dispatch reports waiting state");
+
+            var missingSttOnly = new SnowMaskDiagnosticSnapshot(true, true, HasMaterialBuffer: true, HasShaderTypeTable: false, HasRoofMap: true, HasWaterCompareDepth: true);
+            assert(!missingSttOnly.HasValidMaterialClassify && !missingSttOnly.IsComplete,
+                "F10 Material present without ShaderTypeTable is NOT complete");
+            assert(missingSttOnly.FormatStatusText() == "缺材质分类表(黄)",
+                "F10 Missing ShaderTypeTable reports yellow diagnostic matching shader");
+            assert(SnowMaskDiagnosticSnapshot.FromBits(missingSttOnly.ToBits()) == missingSttOnly,
+                "F10 Bitmask round-trip preserves missing-ShaderTypeTable state");
+
+            var missingWater = new SnowMaskDiagnosticSnapshot(true, true, HasMaterialBuffer: true, HasShaderTypeTable: true, HasRoofMap: true, HasWaterCompareDepth: false);
+            assert(!missingWater.IsComplete && missingWater.FormatStatusText() == "缺水面快照(青)",
+                "F10 Missing water snapshot reports cyan diagnostic matching shader");
+
+            var allReady = new SnowMaskDiagnosticSnapshot(true, true, HasMaterialBuffer: true, HasShaderTypeTable: true, HasRoofMap: true, HasWaterCompareDepth: true);
+            assert(allReady.IsComplete && allReady.FormatStatusText() == "四项齐全",
+                "F10 All four dispatched inputs ready reports '四项齐全'");
+            assert(SnowMaskDiagnosticSnapshot.FromBits(allReady.ToBits()) == allReady,
+                "F10 Bitmask round-trip preserves all-ready state");
         }
 
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification

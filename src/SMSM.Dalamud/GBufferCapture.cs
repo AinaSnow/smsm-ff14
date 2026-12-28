@@ -74,9 +74,8 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public ID3D11ShaderResourceView* WaterCompareDepthSrv => _preWaterDepthSrv;
     public bool HasPreWaterResource => _preWaterDepthTex != null && _preWaterDepthSrv != null;
     public ulong PreWaterCopyCount => _preWaterTracker.CopyCount;
-    public bool HasWaterCompareDepthFor(uint captureSeq, bool canUse3D, bool needSnapshot) =>
-        _preWaterDepthSrv != null && _preWaterTracker.IsPairedWith(captureSeq, canUse3D, needSnapshot);
-    public bool HasWaterCompareDepth => _preWaterDepthSrv != null && _preWaterTracker.HasSnapshot && _preWaterTracker.SnapshotCaptureSeq == _captureSeq;
+    public bool HasWaterCompareDepthFor(uint captureSeq, bool freshGBuffer, bool canUse3D, bool needSnapshot) =>
+        _preWaterDepthSrv != null && _preWaterTracker.IsPairedWith(captureSeq, freshGBuffer, canUse3D, needSnapshot);
 
     public bool HasCaptured => _depthSrv != null && _normalSrv != null && _cameraSnapshotCb != null;
     public bool HasLightSnapshot => _hasLightSnapshot && _lightSnapshotCb != null;

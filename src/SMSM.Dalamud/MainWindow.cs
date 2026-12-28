@@ -1192,13 +1192,8 @@ public sealed class MainWindow : Window
         ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo} | ToneExec：Imm={hook.ToneExecImmCount} Def={hook.ToneExecDefCount}");
         ImGui.TextDisabled($"r15 Motion Vector：{hook.Ssgi.VelocityInfo}");
         ImGui.TextDisabled($"r16/r17 3D 屋顶图：{hook.Ssgi.RoofMapInfo} | 缺帧：{hook.Ssgi.RoofMissedFrames} | 地图：{_plugin.CurrentZoneName} (#{_plugin.CurrentTerritoryId}) | 天气：{_plugin.CurrentWeatherName} (#{_plugin.CurrentWeatherId})");
-        var missingInputs = string.Join("、", new[]
-        {
-            hook.Ssgi.HasMaterialBuffer ? null : "缺材质/分类表(黄)",
-            hook.Ssgi.HasRoofMap ? null : "缺屋顶图(洋红)",
-            hook.Ssgi.HasWaterCompareDepth ? null : "缺水面快照(青)",
-        }.Where(s => s != null));
-        ImGui.TextDisabled($"r17 水面快照：{hook.Ssgi.DepthWithWaterInfo} | 覆雪输入状态：{(string.IsNullOrEmpty(missingInputs) ? "四项齐全" : missingInputs)}");
+        var snowDiag = hook.Ssgi.LastSnowMaskDiagnostic;
+        ImGui.TextDisabled($"r17 水面快照：{hook.Ssgi.DepthWithWaterInfo} | 覆雪输入状态：{snowDiag.FormatStatusText()}");
 
         if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
         {
