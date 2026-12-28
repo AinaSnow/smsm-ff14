@@ -1093,14 +1093,16 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 fogLin = FogColor * FogColor * 0.24;
         if (FogAutoSkyMatch > 0.5)
         {
+            // Viewport-uniform 6-tap upper-sky probe (independent of uv.x -> zero vertical bands!)
             float3 skyAccum = 0.0;
             float skyW = 0.0;
-            static const float2 SkyOff[4] = {
-                float2(-0.22, 0.12), float2(0.0, 0.12), float2(0.22, 0.12), float2(0.0, 0.26)
+            static const float2 SkySamples[6] = {
+                float2(0.15, 0.08), float2(0.50, 0.08), float2(0.85, 0.08),
+                float2(0.25, 0.22), float2(0.50, 0.22), float2(0.75, 0.22)
             };
-            [unroll] for (int si = 0; si < 4; ++si)
+            [unroll] for (int si = 0; si < 6; ++si)
             {
-                float2 suv = float2(clamp(uv.x + SkyOff[si].x, 0.02, 0.98), SkyOff[si].y);
+                float2 suv = SkySamples[si];
                 float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
                 if (sd <= 0.00025)
                 {
@@ -1112,10 +1114,11 @@ void main(uint3 tid : SV_DispatchThreadID)
                     skyW += 1.0;
                 }
             }
+            float skyConf = saturate(skyW / 2.5);
             if (skyW > 0.5)
-                fogLin = lerp(fogLin, clamp(skyAccum / skyW, 0.002, 0.48) * 0.75, 0.80);
+                fogLin = lerp(fogLin * lerp(0.68, 1.0, skyConf), clamp(skyAccum / skyW, 0.002, 0.48) * 0.75, 0.80 * skyConf);
             else
-                fogLin *= 0.62;
+                fogLin *= 0.68;
         }
         lin = lerp(lin, fogLin, fogAmt);
     }
