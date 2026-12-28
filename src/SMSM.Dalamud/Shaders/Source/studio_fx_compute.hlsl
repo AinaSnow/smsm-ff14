@@ -895,39 +895,51 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     // 2.5 Screen-Space Contact Shadows (10-step short-range raymarch toward Eorzea Sun/Moon to ground feet & crevices).
+    // Protect character skin (IsSkin) completely so eye sockets/nose/bangs never cast harsh under-eye smudges!
     if (ContactShadowInt > 0.001 && dist < 35.0)
     {
-        float3 sunV = float3(dot(camera[0].xyz, SunWorldDir), dot(camera[1].xyz, SunWorldDir), dot(camera[2].xyz, SunWorldDir));
-        sunV *= rsqrt(max(dot(sunV, sunV), 1e-8));
-        float ndotl = dot(viewNormal, sunV);
-        if (ndotl > 0.05)
+        float csMatScale = 1.0;
+        if (HasMaterialTex > 0.5)
         {
-            float jitter = Ign(float2(tid.xy));
-            float rayLen = lerp(0.28, 0.65, saturate(dist / 20.0));
-            float occ = 0.0;
-            [unroll] for (int s = 0; s < 10; ++s)
+            DecodedMaterial dmCs = DecodeFf14Material(uv);
+            if (dmCs.IsSkin)
+                csMatScale = 0.0;
+            else if (dmCs.HasValidMatId && !dmCs.IsEnvironment)
+                csMatScale = 0.35;
+        }
+        if (csMatScale > 0.01)
+        {
+            float3 sunV = float3(dot(camera[0].xyz, SunWorldDir), dot(camera[1].xyz, SunWorldDir), dot(camera[2].xyz, SunWorldDir));
+            sunV *= rsqrt(max(dot(sunV, sunV), 1e-8));
+            float ndotl = dot(viewNormal, sunV);
+            if (ndotl > 0.05)
             {
-                float t = ((float)s + 0.35 + 0.5 * jitter) / 10.0;
-                float3 sampleVP = viewPos + sunV * (t * t * rayLen);
-                float2 suv;
-                if (!ProjectViewToUV(sampleVP, suv))
-                    break;
-                float sDepth = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
-                if (sDepth <= 1e-5)
-                    continue;
-                float3 hitVP = ReconstructViewPos(suv, sDepth);
-                float dz = sampleVP.z - hitVP.z; // View-space Z is negative forward; closer surface has larger (less negative) Z
-                // In FF14 right-handed view space, closer = less negative Z, so hitVP.z > sampleVP.z means hit is closer to camera.
-                float blocker = hitVP.z - sampleVP.z;
-                if (blocker > 0.018 && blocker < 0.22)
+                float jitter = Ign(float2(tid.xy));
+                float rayLen = lerp(0.28, 0.65, saturate(dist / 20.0));
+                float occ = 0.0;
+                [unroll] for (int s = 0; s < 10; ++s)
                 {
-                    float fade = saturate(1.0 - t * 0.75) * saturate(1.0 - (blocker - 0.018) / 0.20);
-                    occ = max(occ, fade);
+                    float t = ((float)s + 0.35 + 0.5 * jitter) / 10.0;
+                    float3 sampleVP = viewPos + sunV * (t * t * rayLen);
+                    float2 suv;
+                    if (!ProjectViewToUV(sampleVP, suv))
+                        break;
+                    float sDepth = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
+                    if (sDepth <= 1e-5)
+                        continue;
+                    float3 hitVP = ReconstructViewPos(suv, sDepth);
+                    // In FF14 right-handed view space, closer = less negative Z, so hitVP.z > sampleVP.z means hit is closer to camera.
+                    float blocker = hitVP.z - sampleVP.z;
+                    if (blocker > 0.018 && blocker < 0.22)
+                    {
+                        float fade = saturate(1.0 - t * 0.75) * saturate(1.0 - (blocker - 0.018) / 0.20);
+                        occ = max(occ, fade);
+                    }
                 }
+                float distFade = saturate(1.0 - smoothstep(22.0, 35.0, dist));
+                float shadowFactor = 1.0 - occ * saturate(ContactShadowInt) * csMatScale * distFade * 0.52;
+                lin *= shadowFactor;
             }
-            float distFade = saturate(1.0 - smoothstep(22.0, 35.0, dist));
-            float shadowFactor = 1.0 - occ * saturate(ContactShadowInt) * distFade * 0.52;
-            lin *= shadowFactor;
         }
     }
 
@@ -939,11 +951,13 @@ void main(uint3 tid : SV_DispatchThreadID)
         float skinWeight = (dmCenter.IsSkin ? 1.0 : 0.0) * saturate(1.0 - smoothstep(10.0, 16.0, dist));
         if (skinWeight > 0.02)
         {
-            float2 sssStep = InvFullRes * clamp((14.0 * SsssRadius) / max(dist, 0.8), 1.5, 16.0);
+            float2 sssStep = InvFullRes * clamp((10.0 * SsssRadius) / max(dist, 0.9), 1.5, 10.0);
             static const float2 SssKernel[8] = {
                 float2( 1.00,  0.00), float2(-1.00,  0.00), float2( 0.00,  1.00), float2( 0.00, -1.00),
                 float2( 0.45,  0.45), float2(-0.45,  0.45), float2( 0.45, -0.45), float2(-0.45, -0.45)
             };
+            float3 centerAlb = (HasAlbedoTex > 0.5) ? max(AlbedoTex.SampleLevel(LinearClamp, uv, 0.0).rgb, 0.0) : float3(0.5, 0.5, 0.5);
+            float centerLuma = dot(lin, float3(0.2126, 0.7152, 0.0722));
             float3 sssAccum = lin;
             float sssW = 1.0;
             [unroll] for (int k = 0; k < 8; ++k)
@@ -957,15 +971,27 @@ void main(uint3 tid : SV_DispatchThreadID)
                     continue;
                 float3 sVP = ReconstructViewPos(suv, sd);
                 float depthDiff = abs(sVP.z - viewPos.z);
-                float w = exp(-depthDiff * 38.0) * (k < 4 ? 0.55 : 0.85);
                 float3 sCol = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
-                sssAccum += (sCol * sCol) * w;
+                float3 sLin = sCol * sCol;
+                float sLuma = dot(sLin, float3(0.2126, 0.7152, 0.0722));
+                // Reject painted dark eyeliner / lash shadow / nostrils so asymmetric RGB scattering never bleeds green-gray eye-bags onto cheeks!
+                float darkGuard = smoothstep(centerLuma * 0.52, centerLuma * 0.96 + 1e-4, sLuma);
+                float albGuard = 1.0;
+                if (HasAlbedoTex > 0.5)
+                {
+                    float3 sAlb = max(AlbedoTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
+                    albGuard = exp(-dot(sAlb - centerAlb, sAlb - centerAlb) * 18.0);
+                }
+                float w = exp(-depthDiff * 42.0) * darkGuard * albGuard * (k < 4 ? 0.55 : 0.85);
+                sssAccum += sLin * w;
                 sssW += w;
             }
             float3 diffused = sssAccum / max(sssW, 1e-4);
+            // Subsurface scattering transmits light into shadows; prevent chromatic red-channel depletion on bright skin!
+            float3 safeDiffused = max(diffused, lin * 0.96);
             // Natural creamy-peach skin scattering profile (FF14 already runs base SSS; avoid overly red/sunburned cheeks).
             float3 scatterProfile = float3(0.72, 0.44, 0.26) * saturate(SsssIntensity * 0.65) * skinWeight;
-            float3 sssResult = lerp(lin, diffused, scatterProfile);
+            float3 sssResult = lerp(lin, safeDiffused, scatterProfile);
 
             // Delicate warm-peach translucency along shadow terminators & backlit ears/cheeks/fingers.
             float3 sunV = float3(dot(camera[0].xyz, SunWorldDir), dot(camera[1].xyz, SunWorldDir), dot(camera[2].xyz, SunWorldDir));
