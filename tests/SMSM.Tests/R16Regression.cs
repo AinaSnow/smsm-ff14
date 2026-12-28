@@ -436,8 +436,28 @@ internal static class R16Regression
             var suite6 = new Configuration();
             suite6.InstallOfficialEnvPresetSuite();
             assert(suite6.SavedPresets.ContainsKey("官方·清晨朝霞") && suite6.SavedPresets.ContainsKey("官方·雪境冬日") &&
-                   suite6.PresetForDawn == "官方·清晨朝霞" && suite6.PresetForSnow == "官方·雪境冬日",
-                "r17 Official 6-scene suite installs and binds Dawn and Snow presets alongside Day/Dusk/Night/Rain");
+                   suite6.SavedPresets.ContainsKey("官方·薄雾幽林") &&
+                   suite6.PresetForDawn == "官方·清晨朝霞" && suite6.PresetForSnow == "官方·雪境冬日" &&
+                   suite6.PresetForFog == "官方·薄雾幽林",
+                "r17 Official 7-scene suite installs and binds Dawn, Snow, and Fog presets alongside Day/Dusk/Night/Rain");
+
+            // Verify ApplyDefaultPreset cleanly resets LUT, Studio Rig lights, Halation, and ManualSnowCoverage
+            var dirtyCfg = new Configuration();
+            dirtyCfg.ApplyCinemaPortraitPreset();
+            dirtyCfg.LutEnabled = true;
+            dirtyCfg.BuiltInLutIndex = 3;
+            dirtyCfg.StudioRigEnabled = true;
+            dirtyCfg.RigLight0Enabled = true;
+            dirtyCfg.ManualSnowCoverage = 0.8f;
+            dirtyCfg.ApplyDefaultPreset();
+            assert(!dirtyCfg.LutEnabled && dirtyCfg.BuiltInLutIndex == 0 && !dirtyCfg.StudioRigEnabled &&
+                   !dirtyCfg.RigLight0Enabled && dirtyCfg.ManualSnowCoverage == 0f && dirtyCfg.BloomEnabled && dirtyCfg.FroxelFogEnabled,
+                "r17 ApplyDefaultPreset completely resets LUT/RigLights/ManualSnow and enables crisp airy defaults");
+
+            var freshCfg = new Configuration();
+            freshCfg.ApplyFreshAnimePreset();
+            assert(freshCfg.ColorTemp < 0f && freshCfg.Saturation > 1.05f && freshCfg.Vignette == 0f && freshCfg.FilmGrain == 0f,
+                "r17 ApplyFreshAnimePreset configures clean airy anime look with zero vignette/grain");
 
             var ev6 = new PresetRuleEvaluator();
             var dDawn = ev6.Evaluate(new PresetRuleInputs(
@@ -453,6 +473,14 @@ internal static class R16Regression
                 suite6.SavedPresets, PresetForDawn: suite6.PresetForDawn, IsSnowing: true, PresetForSnow: suite6.PresetForSnow));
             assert(dSnow.Kind == PresetRuleActionKind.ApplyPreset && dSnow.PresetName == "官方·雪境冬日",
                 "r17 PresetRuleEvaluator prioritizes Snow preset during snowy weather");
+
+            var dFog = ev6.Evaluate(new PresetRuleInputs(
+                false, false, "", false, 0, new Dictionary<uint, string>(),
+                true, false, 12.0f, suite6.PresetForDay, suite6.PresetForDusk, suite6.PresetForNight, suite6.PresetForRain,
+                suite6.SavedPresets, PresetForDawn: suite6.PresetForDawn, IsSnowing: false, PresetForSnow: suite6.PresetForSnow,
+                IsFoggy: true, PresetForFog: suite6.PresetForFog));
+            assert(dFog.Kind == PresetRuleActionKind.ApplyPreset && dFog.PresetName == "官方·薄雾幽林",
+                "r17 PresetRuleEvaluator selects Fog preset during Fog weather (#4)");
 
             // 3.12. r17 F11 + F13: RoofTemporalTracker multi-capture-per-frame continuity & 3-tier camera pairing
             {
