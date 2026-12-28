@@ -81,6 +81,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
         public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
         public float SnowAccumulationAmount, SnowSparkleIntensity, FogAutoSkyMatch, RoofUsesPrevCamera;
+        public float HasStabilizedRoof, PadRoof0, PadRoof1, PadRoof2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RoofTemporalParamsCb
+    {
+        public float InvHalfW, InvHalfH, TemporalBlend, HasHistory;
+        public float HasVelocityTex, RoofUsesPrevCamera, Pad0, Pad1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -161,6 +169,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11ComputeShader* _bloomCs;
     private ID3D11ComputeShader* _ssrCs;
     private ID3D11ComputeShader* _ssrTemporalCs;
+    private ID3D11ComputeShader* _roofTemporalCs;
     private ID3D11ComputeShader* _froxelCs;
 
     private ID3D11Buffer* _ssgiParamsCb;
@@ -173,8 +182,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _bloomParamsCb;
     private ID3D11Buffer* _ssrParamsCb;
     private ID3D11Buffer* _ssrTemporalCb;
+    private ID3D11Buffer* _roofTemporalCb;
     private ID3D11Buffer* _filmCb;
     private bool _hasValidSsrHistory;
+    private bool _hasValidRoofHistory;
+    private uint _lastRoofHistoryFrame;
+    private uint _lastRoofHistoryCaptureSeq;
+    private long _lastRoofFrameTimestamp;
+    private long _roofTemporalIdleSinceTimestamp;
     private long _froxelIdleSinceTimestamp;
     private long _preWaterIdleSinceTimestamp;
     private volatile bool _needPreWaterDepth;
@@ -206,6 +221,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool IsBloomReady => _bloomCs != null && _bloomParamsCb != null;
     public bool IsSsrReady => _ssrCs != null && _ssrParamsCb != null;
     public bool IsSsrTemporalReady => _ssrTemporalCs != null && _ssrTemporalCb != null;
+    public bool IsRoofTemporalReady => _roofTemporalCs != null && _roofTemporalCb != null;
     public bool IsFroxelReady => _froxelCs != null && _froxelParamsCb != null;
     public bool HasCapturedGBuffer => _gbuffer.HasCaptured;
     public bool HasLightSnapshot => _gbuffer.HasLightSnapshot;
@@ -266,6 +282,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _bloomCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "bloom_compute.bin"), _log);
         _ssrCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "ssr_compute.bin"), _log);
         _ssrTemporalCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "ssr_temporal.bin"), _log);
+        _roofTemporalCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "roof_temporal.bin"), _log);
         _froxelCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "froxel_fog_compute.bin"), _log);
 
         if (!_targets.Initialize(device) || !CreateConstantBuffers(device))
@@ -275,7 +292,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _profiler.Initialize(device);
 
         IsReady = true;
-        _log.Information($"[SMSM] Unified Compute Pipeline ready (SSGI=true, DoF={IsDofReady}, StudioFX={IsStudioReady}, Bloom={IsBloomReady}, SSR={IsSsrReady}, SsrTemporal={IsSsrTemporalReady}, Froxel={IsFroxelReady}).");
+        _log.Information($"[SMSM] Unified Compute Pipeline ready (SSGI=true, DoF={IsDofReady}, StudioFX={IsStudioReady}, Bloom={IsBloomReady}, SSR={IsSsrReady}, SsrTemporal={IsSsrTemporalReady}, RoofTemporal={IsRoofTemporalReady}, Froxel={IsFroxelReady}).");
         return true;
     }
 
@@ -292,6 +309,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
         lock (_gpuLock)
         {
             _historyTracker.InvalidateAll();
+            _hasValidSsrHistory = false;
+            _hasValidRoofHistory = false;
+            _lastRoofHistoryFrame = 0;
+            _lastRoofHistoryCaptureSeq = 0;
         }
     }
 
@@ -300,6 +321,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
         lock (_gpuLock)
         {
             _gbuffer.InvalidateRoofMap();
+            _hasValidRoofHistory = false;
+            _lastRoofHistoryFrame = 0;
+            _lastRoofHistoryCaptureSeq = 0;
         }
     }
 
@@ -312,6 +336,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _targets.ReleaseFroxelVolume();
                 _froxelIdleSinceTimestamp = 0;
             }
+            if (_targets.HasRoofTemporalTarget)
+            {
+                _targets.ReleaseRoofTemporal();
+                _roofTemporalIdleSinceTimestamp = 0;
+            }
+            _hasValidRoofHistory = false;
+            _lastRoofHistoryFrame = 0;
+            _lastRoofHistoryCaptureSeq = 0;
             if (_gbuffer.HasPreWaterResource)
             {
                 _gbuffer.ReleasePreWaterDepth();
@@ -529,15 +561,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
             ID3D11ComputeShader* savedCs = null;
             ID3D11SamplerState* savedCsSampler = null;
             var savedCsCbs = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
-            var savedCsSrvs = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
-            var clearCsSrvs = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
+            var savedCsSrvs = stackalloc ID3D11ShaderResourceView*[11] { null, null, null, null, null, null, null, null, null, null, null };
+            var clearCsSrvs = stackalloc ID3D11ShaderResourceView*[11] { null, null, null, null, null, null, null, null, null, null, null };
             ID3D11UnorderedAccessView* savedCsUav = null;
             if (anyCompute)
             {
                 context->CSGetShader(&savedCs, null, null);
                 context->CSGetSamplers(0, 1, &savedCsSampler);
                 context->CSGetConstantBuffers(0, 6, savedCsCbs);
-                context->CSGetShaderResources(0, 10, savedCsSrvs);
+                context->CSGetShaderResources(0, 11, savedCsSrvs);
                 context->CSGetUnorderedAccessViews(0, 1, &savedCsUav);
             }
 
@@ -633,11 +665,122 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 }
             }
 
+            // Pass A0b (r17): On-demand Half-Res Temporal Roof-Openness Stabilizer (zero VRAM when snow/probe off).
+            // Eliminates FF14 256x256 RoofMapTex camera-orbit eave flicker while reducing RoofMap fetches 4x!
+            var hasVel = _gbuffer.HasVelocityBuffer && _gbuffer.VelocitySrv != null;
+            var hasPrevDepth = _gbuffer.HasPrevDepthBuffer && _gbuffer.PrevDepthSrv != null;
+            var hasRoofMapForPass = _gbuffer.HasRoofMap;
+            var hasPrevCamForPass = _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
+            var roofUsesPrevCamForPass = hasRoofMapForPass && !_gbuffer.LastToneRoofAfterGBuffer && hasPrevCamForPass;
+            var wantRoofTemporal = runStudio && hasRoofMapForPass && IsRoofTemporalReady &&
+                                   (studioCfg.SnowAccumulationAmount > 0.005f || studioCfg.DebugViewMode is 2 or 3);
+            var roofTemporalRan = false;
+            if (wantRoofTemporal)
+            {
+                var rW = Math.Max(fullW / 2, 1u);
+                var rH = Math.Max(fullH / 2, 1u);
+                if (_targets.EnsureRoofTemporal(rW, rH, out var roofRecreated))
+                {
+                    if (roofRecreated)
+                    {
+                        _hasValidRoofHistory = false;
+                        _lastRoofHistoryFrame = 0;
+                        _lastRoofHistoryCaptureSeq = 0;
+                    }
+                    var useRoofHistory = _hasValidRoofHistory &&
+                                         freshGBuffer &&
+                                         hasPrevCamForPass &&
+                                         _targets.RoofHistorySrv != null &&
+                                         _frameIndex == unchecked(_lastRoofHistoryFrame + 1u) &&
+                                         captureSeq == unchecked(_lastRoofHistoryCaptureSeq + 1u);
+                    var nowTs = Stopwatch.GetTimestamp();
+                    var dtRoof = _lastRoofFrameTimestamp > 0
+                        ? Math.Clamp((float)((nowTs - _lastRoofFrameTimestamp) / (double)Stopwatch.Frequency), 0.001f, 0.1f)
+                        : (1f / 60f);
+                    _lastRoofFrameTimestamp = nowTs;
+                    // FPS-independent ~140ms stabilization window (60fps≈0.89, 120/144fps≈0.93, 30fps≈0.79)
+                    var roofBlend = Math.Clamp(MathF.Exp(-dtRoof / 0.14f), 0.75f, 0.93f);
+
+                    WriteCb(context, _roofTemporalCb, new RoofTemporalParamsCb
+                    {
+                        InvHalfW = 1f / rW,
+                        InvHalfH = 1f / rH,
+                        TemporalBlend = roofBlend,
+                        HasHistory = useRoofHistory ? 1f : 0f,
+                        HasVelocityTex = hasVel ? 1f : 0f,
+                        RoofUsesPrevCamera = roofUsesPrevCamForPass ? 1f : 0f,
+                    });
+                    var rtCbs = stackalloc ID3D11Buffer*[5]
+                    {
+                        _roofTemporalCb,
+                        _gbuffer.CameraSnapshotCb,
+                        (useRoofHistory || roofUsesPrevCamForPass) ? _gbuffer.PrevCameraSnapshotCb : null,
+                        _gbuffer.RoofMatrixSnapshotCb,
+                        _gbuffer.RoofMatParamSnapshotCb,
+                    };
+                    var nullCbs5 = stackalloc ID3D11Buffer*[5] { null, null, null, null, null };
+                    var rtSrvs = stackalloc ID3D11ShaderResourceView*[4]
+                    {
+                        _gbuffer.DepthSrv,
+                        _gbuffer.RoofMapSrv,
+                        _targets.RoofHistorySrv,
+                        hasVel ? _gbuffer.VelocitySrv : _targets.FallbackSrv,
+                    };
+                    var nullSrvs4 = stackalloc ID3D11ShaderResourceView*[4] { null, null, null, null };
+                    var rtUav = _targets.RoofTemporal.Uav;
+
+                    context->CSSetShader(_roofTemporalCs, null, 0);
+                    context->CSSetSamplers(0, 1, &sampler);
+                    context->CSSetConstantBuffers(0, 5, rtCbs);
+                    context->CSSetShaderResources(0, 4, rtSrvs);
+                    context->CSSetUnorderedAccessViews(0, 1, &rtUav, null);
+                    context->Dispatch((rW + 7u) / 8u, (rH + 7u) / 8u, 1);
+
+                    context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                    context->CSSetShaderResources(0, 4, nullSrvs4);
+                    context->CSSetConstantBuffers(0, 5, nullCbs5);
+
+                    if (freshGBuffer && _targets.RoofHistoryTex != null && _targets.RoofTemporal.Tex != null)
+                    {
+                        context->CopyResource((ID3D11Resource*)_targets.RoofHistoryTex, (ID3D11Resource*)_targets.RoofTemporal.Tex);
+                        _hasValidRoofHistory = true;
+                        _lastRoofHistoryFrame = _frameIndex;
+                        _lastRoofHistoryCaptureSeq = captureSeq;
+                    }
+                    else
+                    {
+                        _hasValidRoofHistory = false;
+                        _lastRoofHistoryFrame = 0;
+                        _lastRoofHistoryCaptureSeq = 0;
+                    }
+                    roofTemporalRan = true;
+                }
+            }
+            if (roofTemporalRan)
+            {
+                _roofTemporalIdleSinceTimestamp = 0;
+            }
+            else
+            {
+                _hasValidRoofHistory = false;
+                _lastRoofHistoryFrame = 0;
+                _lastRoofHistoryCaptureSeq = 0;
+                if (_targets.HasRoofTemporalTarget)
+                {
+                    var nowTs = Stopwatch.GetTimestamp();
+                    if (_roofTemporalIdleSinceTimestamp == 0)
+                        _roofTemporalIdleSinceTimestamp = nowTs;
+                    else if ((nowTs - _roofTemporalIdleSinceTimestamp) >= Stopwatch.Frequency)
+                    {
+                        _targets.ReleaseRoofTemporal();
+                        _roofTemporalIdleSinceTimestamp = 0;
+                    }
+                }
+            }
+
             // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows + r14 Skin SSSS + r15 Object Motion Blur + r16 Weather/Froxel) -> t124.
             var sceneForDownstream = hdrSrv;
             var studioRan = false;
-            var hasVel = _gbuffer.HasVelocityBuffer && _gbuffer.VelocitySrv != null;
-            var hasPrevDepth = _gbuffer.HasPrevDepthBuffer && _gbuffer.PrevDepthSrv != null;
             if (runStudio && _targets.EnsureStudio(fullW, fullH))
             {
                 var matSrv = _gbuffer.MaterialSrv;
@@ -645,10 +788,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var hasMat = matSrv != null;
                 var hasSttTable = _gbuffer.HasShaderTypeTable;
                 var hasStt = hasMat && hasSttTable;
-                var hasPrevCam = _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
+                var hasPrevCam = hasPrevCamForPass;
                 var hasObjVel = hasVel && hasPrevCam;
-                var hasRoofMap = _gbuffer.HasRoofMap;
-                var roofUsesPrevCam = hasRoofMap && !_gbuffer.LastToneRoofAfterGBuffer && hasPrevCam;
+                var hasRoofMap = hasRoofMapForPass;
+                var roofUsesPrevCam = roofUsesPrevCamForPass;
                 var waterCompareSrv = _gbuffer.WaterCompareDepthSrv;
                 // F07 + F09: Strictly require same captureSeq AND freshGBuffer (no 2-frame grace reuse)
                 // between PreWaterDepth snapshot and live depth.
@@ -660,7 +803,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     HasShaderTypeTable: hasSttTable,
                     HasRoofMap: hasRoofMap,
                     HasWaterCompareDepth: hasDww).ToBits());
-                UpdateStudioCb(context, studioCfg, fullW, fullH, hasMat, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww, roofUsesPrevCam);
+                UpdateStudioCb(context, studioCfg, fullW, fullH, hasMat, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww, roofUsesPrevCam, roofTemporalRan);
                 var cbs = stackalloc ID3D11Buffer*[6]
                 {
                     _gbuffer.CameraSnapshotCb,
@@ -671,7 +814,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     hasRoofMap ? _gbuffer.RoofMatParamSnapshotCb : null,
                 };
                 var nullCbs6 = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
-                var srvs = stackalloc ID3D11ShaderResourceView*[10]
+                var srvs = stackalloc ID3D11ShaderResourceView*[11]
                 {
                     hdrSrv,
                     _gbuffer.DepthSrv,
@@ -683,19 +826,20 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     froxelRan ? _targets.FroxelSrv : null,
                     hasRoofMap ? _gbuffer.RoofMapSrv : _targets.FallbackSrv,
                     hasDww ? waterCompareSrv : _targets.FallbackSrv,
+                    roofTemporalRan ? _targets.RoofTemporal.Srv : _targets.FallbackSrv,
                 };
-                var nullSrvs10 = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
+                var nullSrvs11 = stackalloc ID3D11ShaderResourceView*[11] { null, null, null, null, null, null, null, null, null, null, null };
                 var uav = _targets.Studio.Uav;
 
                 context->CSSetShader(_studioCs, null, 0);
                 context->CSSetSamplers(0, 1, &sampler);
                 context->CSSetConstantBuffers(0, 6, cbs);
-                context->CSSetShaderResources(0, 10, srvs);
+                context->CSSetShaderResources(0, 11, srvs);
                 context->CSSetUnorderedAccessViews(0, 1, &uav, null);
                 context->Dispatch(fullGroupsX, fullGroupsY, 1);
 
                 context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                context->CSSetShaderResources(0, 10, nullSrvs10);
+                context->CSSetShaderResources(0, 11, nullSrvs11);
                 context->CSSetConstantBuffers(0, 6, nullCbs6);
 
                 var sSrv = _targets.Studio.Srv;
@@ -1043,9 +1187,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 if (anyCompute)
                 {
                     // Restore caller's CS bindings cleanly (clear SRVs before restoring UAVs to avoid DX11 hazard warnings).
-                    context->CSSetShaderResources(0, 10, clearCsSrvs);
+                    context->CSSetShaderResources(0, 11, clearCsSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &savedCsUav, null);
-                    context->CSSetShaderResources(0, 10, savedCsSrvs);
+                    context->CSSetShaderResources(0, 11, savedCsSrvs);
                     context->CSSetConstantBuffers(0, 6, savedCsCbs);
                     context->CSSetSamplers(0, 1, &savedCsSampler);
                     context->CSSetShader(savedCs, null, 0);
@@ -1055,7 +1199,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     if (savedCsUav != null) savedCsUav->Release();
                     for (var i = 0; i < 6; i++)
                         if (savedCsCbs[i] != null) savedCsCbs[i]->Release();
-                    for (var i = 0; i < 10; i++)
+                    for (var i = 0; i < 11; i++)
                         if (savedCsSrvs[i] != null) savedCsSrvs[i]->Release();
                 }
             }
@@ -1135,7 +1279,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         });
     }
 
-    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap, bool hasDepthWithWater, bool roofUsesPrevCamera)
+    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap, bool hasDepthWithWater, bool roofUsesPrevCamera, bool hasStabilizedRoof)
     {
         WriteCb(context, _studioParamsCb, new StudioAtmoParamsCb
         {
@@ -1193,6 +1337,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             SnowSparkleIntensity = Math.Clamp(cfg.SnowSparkleIntensity, 0f, 1f),
             FogAutoSkyMatch = cfg.FogAutoSkyMatch ? 1f : 0f,
             RoofUsesPrevCamera = roofUsesPrevCamera ? 1f : 0f,
+            HasStabilizedRoof = hasStabilizedRoof ? 1f : 0f,
         });
     }
 
@@ -1311,6 +1456,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _bloomParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(BloomParamsCb));
         _ssrParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(SsrParamsCb));
         _ssrTemporalCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(SsrTemporalParamsCb));
+        _roofTemporalCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(RoofTemporalParamsCb));
         _filmCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(FilmGradingCb));
         return _ssgiParamsCb != null && _blurParamsCb != null && _filmCb != null;
     }
@@ -1321,12 +1467,16 @@ public sealed unsafe class SsgiPipeline : IDisposable
         {
             IsReady = false;
             _hasValidSsrHistory = false;
+            _hasValidRoofHistory = false;
+            _lastRoofHistoryFrame = 0;
+            _lastRoofHistoryCaptureSeq = 0;
             _profiler.Dispose();
             _gbuffer.Dispose();
             _historyTracker.InvalidateAll();
             _targets.Dispose();
 
             if (_filmCb != null) { _filmCb->Release(); _filmCb = null; }
+            if (_roofTemporalCb != null) { _roofTemporalCb->Release(); _roofTemporalCb = null; }
             if (_ssrTemporalCb != null) { _ssrTemporalCb->Release(); _ssrTemporalCb = null; }
             if (_ssrParamsCb != null) { _ssrParamsCb->Release(); _ssrParamsCb = null; }
             if (_bloomParamsCb != null) { _bloomParamsCb->Release(); _bloomParamsCb = null; }
@@ -1339,6 +1489,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             if (_ssgiParamsCb != null) { _ssgiParamsCb->Release(); _ssgiParamsCb = null; }
 
             if (_froxelCs != null) { _froxelCs->Release(); _froxelCs = null; }
+            if (_roofTemporalCs != null) { _roofTemporalCs->Release(); _roofTemporalCs = null; }
             if (_ssrTemporalCs != null) { _ssrTemporalCs->Release(); _ssrTemporalCs = null; }
             if (_ssrCs != null) { _ssrCs->Release(); _ssrCs = null; }
             if (_bloomCs != null) { _bloomCs->Release(); _bloomCs = null; }

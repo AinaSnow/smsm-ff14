@@ -61,6 +61,8 @@ cbuffer StudioAtmoParams : register(b1)
     float  SnowSparkleIntensity;   // r17 0..1.0 subtle sunlit micro-crystal snow glint
     float  FogAutoSkyMatch;        // r17 >0.5: match basic height fog to live FF14 horizon sky color
     float  RoofUsesPrevCamera;     // r17 >0.5: weather.shpk ran PreDL (prev frame), reproject via prevCam[0..2]
+    float  HasStabilizedRoof;      // r17 >0.5: half-res temporally stabilized RoofMap bound at t10
+    float3 PadRoof;
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -111,6 +113,7 @@ Texture2D<float4> VelocityTex : register(t6); // FF14 sVelocity.T (prevUV - curU
 Texture3D<float4> FroxelTex         : register(t7); // r16 160x90x64 3D Froxel volumetric fog (rgb=scatter, a=transmittance)
 Texture2D<float4> RoofMapTex        : register(t8); // r16 FF14 native weather.shpk g_RoofSampler.T (3D top-down roof map)
 Texture2D<float4> DepthWithWaterTex : register(t9); // r17 FF14 native character.shpk g_SamplerDepthWithWater (water surface exclusion!)
+Texture2D<float4> StabilizedRoofTex : register(t10); // r17 half-res temporally stabilized RoofMap (r=open, g=edgeFade, b=dist, a=valid)
 SamplerState LinearClamp            : register(s0);
 
 struct DecodedMaterial
@@ -362,6 +365,57 @@ float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
     return SampleFf14RoofOpenPcfWithEdge(viewPosOffset, valid, unusedEdge);
 }
 
+// Fast depth-aware upsample of half-res temporally stabilized RoofMap (t10).
+// 98% of pixels take 1 single bilinear fetch; depth silhouettes fall back to 4-tap depth-weighted gather.
+float SampleStabilizedRoof(float2 uv, float curDist, out bool valid, out float edgeFade)
+{
+    float4 s = StabilizedRoofTex.SampleLevel(LinearClamp, uv, 0.0);
+    if (s.a <= 0.005)
+    {
+        valid = false;
+        edgeFade = 0.0;
+        return 0.0;
+    }
+
+    float distTol = max(curDist * 0.08, 0.35);
+    if (s.a > 0.95 && abs(s.b - curDist) <= distTol)
+    {
+        valid = true;
+        edgeFade = s.g;
+        return s.r;
+    }
+
+    float2 stepUv = InvFullRes * 2.0;
+    static const float2 Offsets[4] = {
+        float2(-0.5, -0.5), float2(0.5, -0.5),
+        float2(-0.5,  0.5), float2(0.5,  0.5)
+    };
+    float openAcc = 0.0;
+    float edgeAcc = 0.0;
+    float wAcc = 0.0;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        float4 t = StabilizedRoofTex.SampleLevel(LinearClamp, saturate(uv + Offsets[i] * stepUv), 0.0);
+        if (t.a > 0.5)
+        {
+            float dErr = abs(t.b - curDist) / max(curDist, 0.5);
+            float w = exp(-dErr * 28.0) * t.a;
+            openAcc += t.r * w;
+            edgeAcc += t.g * w;
+            wAcc += w;
+        }
+    }
+    if (wAcc > 0.05)
+    {
+        valid = true;
+        edgeFade = edgeAcc / wAcc;
+        return openAcc / wAcc;
+    }
+    valid = false;
+    edgeFade = 0.0;
+    return 0.0;
+}
+
 // Helper: one layer of photorealistic gravity-sliding glass teardrops + evaporating wake micro-beads (aspect-corrected!).
 void EvalSlidingDropLayer(float2 uv, float aspect, float2 gridDim, float speed, float seed, float densityThresh, inout float2 refrSum, inout float maskSum, inout float rimDarkSum, inout float specSum)
 {
@@ -594,9 +648,12 @@ void main(uint3 tid : SV_DispatchThreadID)
             float3 vp = ReconstructViewPos(uv, rawDepth);
             float3 upV = float3(camera[0].y, camera[1].y, camera[2].y);
             bool roofValid = false;
-            float roofOpen = (HasRoofMap > 0.5)
-                ? SampleFf14RoofOpenPcf(vp + upV * 1.15, roofValid)
-                : 0.0;
+            float unusedRoofEdge = 0.0;
+            float roofOpen = 0.0;
+            if (HasStabilizedRoof > 0.5)
+                roofOpen = SampleStabilizedRoof(uv, length(vp), roofValid, unusedRoofEdge);
+            else if (HasRoofMap > 0.5)
+                roofOpen = SampleFf14RoofOpenPcf(vp + upV * 1.15, roofValid);
 
             if (DebugMaterialClassify < 2.5)
             {
@@ -737,7 +794,9 @@ void main(uint3 tid : SV_DispatchThreadID)
                     float3 upV = float3(camera[0].y, camera[1].y, camera[2].y);
                     bool roofValid = false;
                     float edgeFade = 0.0;
-                    float nearRoofOpen = SampleFf14RoofOpenPcfWithEdge(viewPos + upV * 1.15, roofValid, edgeFade);
+                    float nearRoofOpen = (HasStabilizedRoof > 0.5)
+                        ? SampleStabilizedRoof(uv, dist, roofValid, edgeFade)
+                        : SampleFf14RoofOpenPcfWithEdge(viewPos + upV * 1.15, roofValid, edgeFade);
 
                     // Seamless far-field continuity outside FF14's ~28m RoofMap box:
                     // Only evaluated when near or beyond the RoofMap edge (edgeFade < 0.99 -> zero near-field cost!).

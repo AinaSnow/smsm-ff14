@@ -463,8 +463,10 @@ internal static class R16Regression
             expectedBindings: ["b0=", "b1=", "t0=", "t1=", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "ssr_compute.bin"), "ssr_compute.bin",
             expectedBindings: ["b0=", "b1=", "b2=", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "u0="]);
+        VerifyComputeShader(assert, Path.Combine(shaderDir, "roof_temporal.bin"), "roof_temporal.bin",
+            expectedBindings: ["b0=", "b1=", "b2=", "b3=RoofMatrixCb", "b4=RoofMatParamCb", "t0=", "t1=RoofMapTex", "t2=PrevRoofTex", "t3=VelocityTex", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "studio_fx_compute.bin"), "studio_fx_compute.bin",
-            expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "t6=", "t7=FroxelTex", "t8=RoofMapTex", "t9=DepthWithWaterTex", "u0="]);
+            expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "t6=", "t7=FroxelTex", "t8=RoofMapTex", "t9=DepthWithWaterTex", "t10=StabilizedRoofTex", "u0="]);
     }
 
     private static void VerifyComputeShader(

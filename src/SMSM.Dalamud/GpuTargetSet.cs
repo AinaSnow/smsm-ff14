@@ -86,6 +86,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private GpuRenderTarget _bloom;
     private GpuRenderTarget _ssr;
     private GpuRenderTarget _ssrTemporal;
+    private GpuRenderTarget _roofTemporal;
 
     private uint _halfWidth;
     private uint _halfHeight;
@@ -96,6 +97,11 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private uint _ssrHistHeight;
     private ID3D11Texture2D* _ssrHistoryTex;
     private ID3D11ShaderResourceView* _ssrHistorySrv;
+
+    private uint _roofHistWidth;
+    private uint _roofHistHeight;
+    private ID3D11Texture2D* _roofHistoryTex;
+    private ID3D11ShaderResourceView* _roofHistorySrv;
 
     private ID3D11SamplerState* _linearClampSampler;
     private ID3D11Texture2D* _fallbackTex;
@@ -121,6 +127,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     public ref readonly GpuRenderTarget Bloom => ref _bloom;
     public ref readonly GpuRenderTarget Ssr => ref _ssr;
     public ref readonly GpuRenderTarget SsrTemporal => ref _ssrTemporal;
+    public ref readonly GpuRenderTarget RoofTemporal => ref _roofTemporal;
 
     public uint HalfWidth => _halfWidth;
     public uint HalfHeight => _halfHeight;
@@ -128,6 +135,9 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     public ID3D11ShaderResourceView* SsgiHistorySrv => _ssgiHistorySrv;
     public ID3D11Texture2D* SsrHistoryTex => _ssrHistoryTex;
     public ID3D11ShaderResourceView* SsrHistorySrv => _ssrHistorySrv;
+    public ID3D11Texture2D* RoofHistoryTex => _roofHistoryTex;
+    public ID3D11ShaderResourceView* RoofHistorySrv => _roofHistorySrv;
+    public bool HasRoofTemporalTarget => _roofTemporal.IsAllocated || _roofHistoryTex != null || _roofHistorySrv != null;
     public ID3D11SamplerState* LinearClampSampler => _linearClampSampler;
     public ID3D11ShaderResourceView* FallbackSrv => _fallbackSrv;
     public ID3D11UnorderedAccessView* FroxelUav => _froxelUav;
@@ -237,6 +247,59 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         _ssrTemporal.Release();
         _ssrHistWidth = 0;
         _ssrHistHeight = 0;
+    }
+
+    public bool EnsureRoofTemporal(uint width, uint height, out bool recreated)
+    {
+        recreated = false;
+        if (_device == null)
+            return false;
+        if (_roofTemporal.IsAllocated && _roofHistoryTex != null && _roofHistorySrv != null &&
+            _roofHistWidth == width && _roofHistHeight == height)
+        {
+            return true;
+        }
+
+        ReleaseRoofTemporal();
+        var histDesc = new D3D11_TEXTURE2D_DESC
+        {
+            Width = width,
+            Height = height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
+        };
+
+        ID3D11Texture2D* hTex = null;
+        ID3D11ShaderResourceView* hSrv = null;
+        if (!_roofTemporal.Ensure(_device, width, height) ||
+            _device->CreateTexture2D(&histDesc, null, &hTex).FAILED || hTex == null ||
+            _device->CreateShaderResourceView((ID3D11Resource*)hTex, null, &hSrv).FAILED || hSrv == null)
+        {
+            if (hSrv != null) hSrv->Release();
+            if (hTex != null) hTex->Release();
+            ReleaseRoofTemporal();
+            return false;
+        }
+
+        _roofHistoryTex = hTex;
+        _roofHistorySrv = hSrv;
+        _roofHistWidth = width;
+        _roofHistHeight = height;
+        recreated = true;
+        return true;
+    }
+
+    public void ReleaseRoofTemporal()
+    {
+        if (_roofHistorySrv != null) { _roofHistorySrv->Release(); _roofHistorySrv = null; }
+        if (_roofHistoryTex != null) { _roofHistoryTex->Release(); _roofHistoryTex = null; }
+        _roofTemporal.Release();
+        _roofHistWidth = 0;
+        _roofHistHeight = 0;
     }
 
     public bool EnsureFroxelVolume()
@@ -573,6 +636,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     {
         ReleaseSsgiHalfRes();
         ReleaseSsrTemporal();
+        ReleaseRoofTemporal();
         ReleaseFroxelVolume();
         _dof.Release();
         _dofSmooth.Release();
