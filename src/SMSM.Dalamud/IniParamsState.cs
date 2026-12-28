@@ -213,7 +213,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 ssgiEnabled ? 1f : 0f,
                 1.0f,
                 1.0f,
-                (float)Math.Clamp(config.SsgiDebugMode, 0, 10)),
+                (float)(config.SsgiDebugMode is 4 or 11 or 12 or 13 ? 4 : Math.Clamp(config.SsgiDebugMode, 0, 10))),
             Row4 = new Vector4(
                 dofCompute.Enabled ? 1f : 0f,
                 0f,

@@ -40,6 +40,69 @@ internal static class R16Regression
         wt.OnTerritoryChanged();
         assert(wt.LiveRainPrecipitation == 0f && wt.LiveRainWetness == 0f,
             "r16 Territory change clears stale precipitation and wetness");
+        assert(wt.CurrentWeatherId == 0 && !wt.IsRaining && !wt.IsSnowing,
+            "R16-F04 Territory change clears stale weather classification (ID/IsRaining/IsSnowing)");
+
+        // R16-F04: Snow zone -> Territory change clears IsSnowing too
+        var snowWt = new WeatherStateTracker();
+        snowWt.Update(15, 0.1f);
+        assert(snowWt.IsSnowing && snowWt.CurrentWeatherId == 15, "R16-F04 Snow zone sets IsSnowing");
+        snowWt.OnTerritoryChanged();
+        assert(!snowWt.IsSnowing && snowWt.CurrentWeatherId == 0, "R16-F04 Territory change clears IsSnowing");
+
+        // R16-F01 & R16-F02: Frame-rate independent timing across 30/60/120/144/240 FPS + zero/negative dt
+        {
+            var zeroWt = new WeatherStateTracker();
+            zeroWt.Update(7, 0f);
+            assert(zeroWt.IsRaining && zeroWt.CurrentWeatherId == 7 && zeroWt.LiveRainPrecipitation == 0f && zeroWt.LiveRainWetness == 0f,
+                "R16-F01 dt=0 updates weather classification without changing intensities");
+
+            zeroWt.Update(7, -0.5f);
+            assert(zeroWt.LiveRainPrecipitation == 0f && zeroWt.LiveRainWetness == 0f,
+                "R16-F01 negative dt leaves intensities unchanged");
+
+            const double expectedWetUp = 1.0 / 0.22;    // ~4.545s
+            const double expectedWetDown = 1.0 / 0.11;  // ~9.091s
+            const double expectedPrecipUp = 1.0 / 0.50; // 2.000s
+            const double expectedPrecipDown = 1.0 / 0.72; // ~1.389s
+
+            foreach (var fps in new[] { 30, 60, 120, 144, 240 })
+            {
+                var dt = 1f / fps;
+                var tol = 2.0 / fps + 0.002;
+                var t = new WeatherStateTracker();
+
+                int pUpTicks = 0, wUpTicks = 0;
+                for (var step = 1; step <= fps * 15; step++)
+                {
+                    t.Update(7, dt);
+                    if (pUpTicks == 0 && t.LiveRainPrecipitation >= 1f) pUpTicks = step;
+                    if (wUpTicks == 0 && t.LiveRainWetness >= 1f) { wUpTicks = step; break; }
+                }
+
+                int pDownTicks = 0, wDownTicks = 0;
+                for (var step = 1; step <= fps * 15; step++)
+                {
+                    t.Update(2, dt);
+                    if (pDownTicks == 0 && t.LiveRainPrecipitation <= 0f) pDownTicks = step;
+                    if (wDownTicks == 0 && t.LiveRainWetness <= 0f) { wDownTicks = step; break; }
+                }
+
+                var wUpSec = wUpTicks / (double)fps;
+                var wDownSec = wDownTicks / (double)fps;
+                var pUpSec = pUpTicks / (double)fps;
+                var pDownSec = pDownTicks / (double)fps;
+
+                assert(Math.Abs(wUpSec - expectedWetUp) <= tol,
+                    $"R16-F02 {fps} FPS dry->wet {wUpSec:F3}s within 2 frames of {expectedWetUp:F3}s");
+                assert(Math.Abs(wDownSec - expectedWetDown) <= tol,
+                    $"R16-F02 {fps} FPS wet->dry {wDownSec:F3}s within 2 frames of {expectedWetDown:F3}s");
+                assert(Math.Abs(pUpSec - expectedPrecipUp) <= tol,
+                    $"R16-F02 {fps} FPS precip rise {pUpSec:F3}s within 2 frames of {expectedPrecipUp:F3}s");
+                assert(Math.Abs(pDownSec - expectedPrecipDown) <= tol,
+                    $"R16-F02 {fps} FPS precip fall {pDownSec:F3}s within 2 frames of {expectedPrecipDown:F3}s");
+            }
+        }
 
         // Sunny manual wetness preview must NOT spawn falling lens raindrops or raindrop splash ripples
         var cfg = new Configuration();

@@ -26,6 +26,9 @@ public sealed class MainWindow : Window
         "[r14 探测] G-Buffer t5 (Albedo)",
         "[r14 探测] G-Buffer t6 (Tangent)",
         "[r15 运动矢量] Motion Vector 速度场可视化",
+        "[r17 覆雪探测] 1. 逐像素 3D 屋顶图露天权重 (白=露天 / 黑=屋檐下 / 洋红=无图或越界)",
+        "[r17 覆雪探测] 2. 覆雪候选遮罩 (白=可积雪 / 黑=已排除 / 洋红=遮挡未知)",
+        "[r17 覆雪探测] 3. 材质 ID 分区 (红=皮肤 / 紫=发丝 / 色块=MatID 区分角色衣物与地形)",
     ];
     private static readonly string[] ProbeChannelLabels = ["RGB", "R 通道", "G 通道", "B 通道", "A 通道"];
     private static readonly string[] StudioAnchorLabels = ["绑定摄像机（经典机顶灯）", "绑定自身角色（拉远镜头不灭）", "绑定当前目标（无目标时绑自身）", "绑定头部/面部（精准人像打光）"];
@@ -1188,6 +1191,7 @@ public sealed class MainWindow : Window
         ImGui.TextDisabled($"扫描：资源 {scan.ResourcesVisited}（ShCd={scan.ShcdVisited}, ShPk={scan.ShpkVisited}），命中 {scan.MatchedShaders}");
         ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo} | ToneExec：Imm={hook.ToneExecImmCount} Def={hook.ToneExecDefCount}");
         ImGui.TextDisabled($"r15 Motion Vector：{hook.Ssgi.VelocityInfo}");
+        ImGui.TextDisabled($"r16/r17 3D 屋顶图：{hook.Ssgi.RoofMapInfo} | 缺帧：{hook.Ssgi.RoofMissedFrames} | 地图：{_plugin.CurrentZoneName} (#{_plugin.CurrentTerritoryId}) | 天气：{_plugin.CurrentWeatherName} (#{_plugin.CurrentWeatherId})");
 
         if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
         {

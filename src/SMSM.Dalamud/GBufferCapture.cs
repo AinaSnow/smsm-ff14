@@ -70,6 +70,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public bool HasVelocityBuffer => _velocitySrv != null && _velocityMissedFrames <= 2;
     public bool HasPrevDepthBuffer => _prevDepthSrv != null && _velocityMissedFrames <= 2;
     public bool HasRoofMap => _roofMapSrv != null && _roofMatrixSnapshotCb != null && _roofMatParamSnapshotCb != null && _roofMissedFrames <= 2;
+    public int RoofMissedFrames => _roofMissedFrames;
     public string VelocityInfo { get; private set; } = "尚未捕获（等待 GlareSource / DoF）";
     public string RoofMapInfo { get; private set; } = "待机（雨雪天气由 weather.shpk 自动激活）";
     public ID3D11ShaderResourceView* MaterialSrv => _probedSlots[4].MatchesFullRes ? _probeSrvs[4] : null;

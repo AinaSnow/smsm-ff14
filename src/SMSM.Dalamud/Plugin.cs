@@ -40,7 +40,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     // Live environment & target tracking telemetry
     public float CurrentEorzeaHour { get; private set; } = 12f;
-    public byte CurrentWeatherId { get; private set; }
+    public byte CurrentWeatherId => _weatherState.CurrentWeatherId;
     public string CurrentWeatherName { get; private set; } = "未知";
     public bool IsRaining => _weatherState.IsRaining;
     public float LiveRainPrecipitation => _weatherState.LiveRainPrecipitation;
@@ -86,6 +86,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private bool _lastPerfThrottled;
     private float _lowFpsTimer;
     private float _recoverFpsTimer;
+    private float _persistentBypassTimer;
     private int _draggingLightIdx = -1;
     private bool _draggingLightMoved;
     private Vector3 _lastSyncedAnchorPos = new(float.NaN);
@@ -209,13 +210,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
         CurrentSceneMode = sceneMode;
 
         var dt = (float)framework.UpdateDelta.TotalSeconds;
+        // R16-F04: Detect territory transitions BEFORE reading weather so stale zone state is cleared first.
+        UpdateCutsceneAndZoneState(dt);
         UpdateEnvironmentState(dt);
         UpdateTrackedTargetDistance();
         UpdateStudioLightTracking();
         UpdateSunScreenProjection();
-        UpdateCutsceneAndZoneState(dt);
         UpdateCameraCutDetection();
         UpdateDynamicPerfGuard(dt);
+        UpdatePersistentBypassResourceReclaim(dt);
         TryApplyEnvAutoPreset();
         var crossfadeStepped = UpdatePresetCrossfade(dt);
 
@@ -269,12 +272,28 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var weatherId = env->ActiveWeather;
         if (weatherId != CurrentWeatherId || CurrentWeatherName == "未知")
         {
-            CurrentWeatherId = weatherId;
             CurrentWeatherName = LookupWeatherName(weatherId);
         }
 
-        // P1-1 + P2-1: Explicit Weather ID classification + decoupled precipitation vs surface wetness.
+        // P1-1 + P2-1 + R16-F01: Explicit Weather ID classification + FPS-independent precipitation vs surface wetness.
         _weatherState.Update(weatherId, dt);
+    }
+
+    private void UpdatePersistentBypassResourceReclaim(float dt)
+    {
+        // R16-F03: Reclaim idle 3D Froxel volume (~7.03 MiB) after 1.0s of persistent global disable (not brief HoldToCompare).
+        var persistentDisabled = !Config.Enabled ||
+                                 (Config.EnableAutoProfiles && CurrentSceneMode == SceneMode.Duty && Config.AutoBypassInDuty);
+        if (persistentDisabled && !HoldToCompareVanilla)
+        {
+            _persistentBypassTimer += Math.Clamp(dt, 0f, 0.25f);
+            if (_persistentBypassTimer >= 1.0f && ShaderHook.IsInitialized)
+                ShaderHook.Ssgi.ReleaseIdleFroxelVolume();
+        }
+        else
+        {
+            _persistentBypassTimer = 0f;
+        }
     }
 
     private string LookupWeatherName(byte weatherId)
@@ -605,6 +624,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             CurrentTerritoryId = terrId;
             CurrentZoneName = LookupZoneName(terrId);
+            CurrentWeatherName = "未知";
             _weatherState.OnTerritoryChanged();
             ShaderHook.Ssgi.InvalidateRoofMap();
         }
@@ -754,7 +774,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
         studioCompute.UseWorldRimDir = Config.StudioRimDirMode != 0;
         studioCompute.WorldRimDir = StudioWorldRimDir;
         studioCompute.SunWorldDir = EorzeaSunWorldDir;
-        studioCompute.DebugMaterialClassify = Config.Enabled && !bypass && Config.SsgiDebugMode == 4;
+        studioCompute.DebugViewMode = (Config.Enabled && !bypass)
+            ? Config.SsgiDebugMode switch
+            {
+                4 => 1,  // r14 Material Classification
+                11 => 2, // r17 Snow Roof Exposure (White=Open, Black=Sheltered, Magenta=Unknown)
+                12 => 3, // r17 Snow Final Mask (White=Snowable, Black=Excluded, Magenta=Unknown)
+                13 => 4, // r17 MatID Buckets (Character Clothes vs Terrain Discovery)
+                _ => 0,
+            }
+            : 0;
         studioCompute.LocalMaskPreview = LocalMaskPreview;
 
         var rigActive = Config.Enabled && !bypass && Config.StudioRigEnabled &&

@@ -116,6 +116,7 @@ struct DecodedMaterial
     float Roughness;
     float Metallic;
     float Wetness;
+    uint  MatId;
 };
 
 DecodedMaterial DecodeFf14Material(float2 uv)
@@ -127,6 +128,7 @@ DecodedMaterial DecodeFf14Material(float2 uv)
     dm.Roughness = 0.85;
     dm.Metallic = 0.0;
     dm.Wetness = 0.0;
+    dm.MatId = 0u;
 
     if (HasMaterialTex <= 0.5)
         return dm;
@@ -140,6 +142,7 @@ DecodedMaterial DecodeFf14Material(float2 uv)
         float normA = NormalTex.SampleLevel(LinearClamp, uv, 0.0).a;
         float idFloat = lerp(normA, mat.r, LightDrawCtrl.x);
         uint matId = min((uint)(idFloat * 255.0 + 0.5), 255u);
+        dm.MatId = matId;
         Ff14ShaderTypeParam st = ShaderTypeTable[matId];
         dm.IsUnlit = (st.ShaderModel == 2u);
         dm.IsHair = (!dm.IsUnlit) && ((st.HasHairAniso > 0.0) || (st.ShaderModel == 1u));
@@ -436,8 +439,11 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 baseSqrt = max(rawSample.rgb, 0.0);
     float3 lin = baseSqrt * baseSqrt;
 
-    // r14 exact material classification visualization (directly decoded from FF14 t2+t3+t4+Depth):
-    // Black/Navy = Sky/Unlit, Pink-Red = True Skin SSS, Violet = Hair, Gold = True Metallic/Smooth SSR, Cyan = Native Wetness, Charcoal = Matte.
+    // Debug visualization modes (zero GPU cost when DebugMaterialClassify <= 0.5):
+    // 1 = r14 Material Classification
+    // 2 = r17 Snow Roof Exposure (per-pixel 3D Roof Map: White=Open, Black=Sheltered, Magenta=NoMap/OutOfBounds)
+    // 3 = r17 Final Snow Candidate Mask (White=Snowable, Black=Excluded, Magenta=Unknown Occlusion)
+    // 4 = r17 MatID Buckets (Skin=Red, Hair=Purple, distinct hues per MatID bucket for character-clothes vs terrain discovery)
     if (DebugMaterialClassify > 0.5)
     {
         if (rawDepth <= 1e-5)
@@ -446,21 +452,80 @@ void main(uint3 tid : SV_DispatchThreadID)
             return;
         }
         DecodedMaterial dm = DecodeFf14Material(uv);
-        if (dm.IsUnlit)
+
+        if (DebugMaterialClassify < 1.5)
         {
-            OutScene[tid.xy] = float4(0.05, 0.06, 0.12, 1.0);
+            if (dm.IsUnlit)
+            {
+                OutScene[tid.xy] = float4(0.05, 0.06, 0.12, 1.0);
+                return;
+            }
+            float smoothM = max(saturate((0.44 - dm.Roughness) / 0.34), dm.Metallic * saturate((0.72 - dm.Roughness) / 0.45));
+            float3 cls = float3(0.11, 0.12, 0.14);
+            cls = lerp(cls, float3(0.96, 0.76, 0.20), saturate(smoothM));
+            cls = lerp(cls, float3(0.16, 0.86, 0.98), dm.Wetness * 0.85);
+            if (dm.IsHair)
+                cls = float3(0.62, 0.38, 0.95);
+            if (dm.IsSkin)
+                cls = float3(1.00, 0.24, 0.44);
+            OutScene[tid.xy] = float4(cls, 1.0);
             return;
         }
-        float smoothM = max(saturate((0.44 - dm.Roughness) / 0.34), dm.Metallic * saturate((0.72 - dm.Roughness) / 0.45));
-        float3 cls = float3(0.11, 0.12, 0.14);
-        cls = lerp(cls, float3(0.96, 0.76, 0.20), saturate(smoothM));
-        cls = lerp(cls, float3(0.16, 0.86, 0.98), dm.Wetness * 0.85);
-        if (dm.IsHair)
-            cls = float3(0.62, 0.38, 0.95);
-        if (dm.IsSkin)
-            cls = float3(1.00, 0.24, 0.44);
-        OutScene[tid.xy] = float4(cls, 1.0);
-        return;
+        else if (DebugMaterialClassify < 3.5)
+        {
+            // Mode 2 (Roof Exposure) & Mode 3 (Snow Candidate Mask):
+            // Lift surface test point +0.35m straight up in world space to avoid roof/ground self-occlusion.
+            float3 vp = ReconstructViewPos(uv, rawDepth);
+            float3 upV = float3(camera[0].y, camera[1].y, camera[2].y);
+            bool roofValid = false;
+            float roofOpen = (HasRoofMap > 0.5)
+                ? SampleFf14RoofOpenAt(vp + upV * 0.35, roofValid)
+                : 0.0;
+
+            if (DebugMaterialClassify < 2.5)
+            {
+                // Mode 2: Raw per-pixel 3D Roof Map openness (White=Open, Black=Sheltered, Magenta=NoMap/OutOfBounds).
+                float3 col = roofValid ? float3(roofOpen, roofOpen, roofOpen) : float3(0.85, 0.14, 0.85);
+                OutScene[tid.xy] = float4(col, 1.0);
+                return;
+            }
+            else
+            {
+                // Mode 3: Final Snow Candidate Mask (White=Snowable, Black=Excluded, Magenta=Unknown Occlusion).
+                float3 wNorm = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
+                float slopeMask = smoothstep(0.42, 0.86, wNorm.y);
+                bool matExcluded = dm.IsUnlit || dm.IsSkin || dm.IsHair || dm.Metallic > 0.60;
+                float cand = matExcluded ? 0.0 : slopeMask;
+
+                if (cand <= 0.01)
+                {
+                    OutScene[tid.xy] = float4(0.04, 0.04, 0.05, 1.0);
+                    return;
+                }
+                if (!roofValid)
+                {
+                    // Unknown roof occlusion on an otherwise snow-eligible surface -> vivid Magenta modulated by slope!
+                    OutScene[tid.xy] = float4(float3(0.88, 0.14, 0.88) * (0.25 + 0.75 * cand), 1.0);
+                    return;
+                }
+                float finalSnow = cand * roofOpen;
+                OutScene[tid.xy] = float4(finalSnow, finalSnow, finalSnow, 1.0);
+                return;
+            }
+        }
+        else
+        {
+            // Mode 4: MatID Bucket Discovery (verify whether character clothes have distinct MatIDs from bg/terrain).
+            if (dm.IsUnlit) { OutScene[tid.xy] = float4(0.04, 0.05, 0.10, 1.0); return; }
+            if (dm.IsSkin)  { OutScene[tid.xy] = float4(1.00, 0.22, 0.35, 1.0); return; }
+            if (dm.IsHair)  { OutScene[tid.xy] = float4(0.68, 0.28, 1.00, 1.0); return; }
+            // Deterministic vivid hue from MatId so character clothes vs terrain/wood/stone stand out immediately.
+            float h = frac((float)dm.MatId * 0.61803398875);
+            float3 rgb = saturate(abs(frac(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+            float shade = 0.35 + 0.65 * (1.0 - dm.Roughness * 0.5);
+            OutScene[tid.xy] = float4(rgb * shade, 1.0);
+            return;
+        }
     }
 
     // True skybox pixels (Reverse-Z == 0): skip character studio lights, apply optional Sky EV mask & horizon haze.

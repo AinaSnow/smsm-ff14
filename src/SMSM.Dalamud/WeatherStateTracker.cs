@@ -42,20 +42,24 @@ public sealed class WeatherStateTracker
         IsRaining = WeatherClassifier.IsRainWeather(weatherId);
         IsSnowing = WeatherClassifier.IsSnowWeather(weatherId);
 
+        // R16-F01: Frame-rate independent integration; dt <= 0 updates classification without changing intensities.
+        if (dt <= 0f || !float.IsFinite(dt))
+            return;
+
         var clampedDt = Math.Clamp(dt, 0f, 0.25f);
 
-        // Active precipitation: rises ~2.0s, drops ~1.4s when rain stops.
+        // Active precipitation: rises ~2.0s (0.50/s), drops ~1.39s (0.72/s) when rain stops.
         var targetPrecip = IsRaining ? 1f : 0f;
         var precipRate = IsRaining ? 0.50f : 0.72f;
-        var precipStep = Math.Clamp(clampedDt * precipRate, 0.002f, 0.15f);
+        var precipStep = Math.Clamp(clampedDt * precipRate, 0f, 0.15f);
         LiveRainPrecipitation = LiveRainPrecipitation < targetPrecip
             ? Math.Min(targetPrecip, LiveRainPrecipitation + precipStep)
             : Math.Max(targetPrecip, LiveRainPrecipitation - precipStep);
 
-        // Surface wetness: builds ~4.5s, evaporates slowly ~9s after rain stops.
+        // Surface wetness: builds ~4.55s (0.22/s), evaporates slowly ~9.09s (0.11/s) after rain stops.
         var targetWet = IsRaining ? 1f : 0f;
         var wetRate = IsRaining ? 0.22f : 0.11f;
-        var wetStep = Math.Clamp(clampedDt * wetRate, 0.002f, 0.08f);
+        var wetStep = Math.Clamp(clampedDt * wetRate, 0f, 0.08f);
         LiveRainWetness = LiveRainWetness < targetWet
             ? Math.Min(targetWet, LiveRainWetness + wetStep)
             : Math.Max(targetWet, LiveRainWetness - wetStep);
@@ -63,6 +67,10 @@ public sealed class WeatherStateTracker
 
     public void OnTerritoryChanged()
     {
+        // R16-F04: Clear both classification and intensities so previous territory weather never leaks across loads.
+        CurrentWeatherId = 0;
+        IsRaining = false;
+        IsSnowing = false;
         LiveRainPrecipitation = 0f;
         LiveRainWetness = 0f;
     }

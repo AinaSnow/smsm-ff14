@@ -173,7 +173,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _ssrTemporalCb;
     private ID3D11Buffer* _filmCb;
     private bool _hasValidSsrHistory;
-    private int _froxelIdleFrames;
+    private long _froxelIdleSinceTimestamp;
     private readonly long _startTimestamp = Stopwatch.GetTimestamp();
 
     private bool _hasFrameworkCameraPose;
@@ -209,6 +209,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool HasVelocityBuffer => _gbuffer.HasVelocityBuffer;
     public string VelocityInfo => _gbuffer.VelocityInfo;
     public bool HasRoofMap => _gbuffer.HasRoofMap;
+    public int RoofMissedFrames => _gbuffer.RoofMissedFrames;
     public string RoofMapInfo => _gbuffer.RoofMapInfo;
     public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
     public bool CapturedPriorityThisFrame => _gbuffer.CapturedPriorityThisFrame;
@@ -289,6 +290,18 @@ public sealed unsafe class SsgiPipeline : IDisposable
         lock (_gpuLock)
         {
             _gbuffer.InvalidateRoofMap();
+        }
+    }
+
+    public void ReleaseIdleFroxelVolume()
+    {
+        lock (_gpuLock)
+        {
+            if (_targets.HasFroxelTarget)
+            {
+                _targets.ReleaseFroxelVolume();
+                _froxelIdleSinceTimestamp = 0;
+            }
         }
     }
 
@@ -476,7 +489,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             // Pass A0 (r16): Single-Pass 160x90x64 3D Froxel Volumetric Fog (Sun Mie + 3 Virtual Studio Lights).
             var elapsedSec = (float)((Stopwatch.GetTimestamp() - _startTimestamp) / (double)Stopwatch.Frequency);
             var froxelRan = false;
-            if (runStudio && !studioCfg.DebugMaterialClassify && studioCfg.FroxelFogEnabled && studioCfg.FroxelDensity > 0.001f &&
+            if (runStudio && studioCfg.DebugViewMode == 0 && studioCfg.FroxelFogEnabled && studioCfg.FroxelDensity > 0.001f &&
                 IsFroxelReady && _targets.EnsureFroxelVolume())
             {
                 WriteCb(context, _froxelParamsCb, new FroxelParamsCb
@@ -510,18 +523,20 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 context->CSSetConstantBuffers(0, 2, nullCbs);
                 froxelRan = true;
             }
-            // P2-3: Automatically reclaim the 7.03 MiB 3D Froxel Texture3D after 60 idle frames (~1s disabled).
+            // R16-F03: Reclaim the 7.03 MiB 3D Froxel Texture3D after 1.0s of elapsed wall-clock idle time (FPS-independent).
             if (froxelRan)
             {
-                _froxelIdleFrames = 0;
+                _froxelIdleSinceTimestamp = 0;
             }
             else if (_targets.HasFroxelTarget)
             {
-                _froxelIdleFrames++;
-                if (_froxelIdleFrames >= 60)
+                var nowTs = Stopwatch.GetTimestamp();
+                if (_froxelIdleSinceTimestamp == 0)
+                    _froxelIdleSinceTimestamp = nowTs;
+                else if ((nowTs - _froxelIdleSinceTimestamp) >= Stopwatch.Frequency)
                 {
                     _targets.ReleaseFroxelVolume();
-                    _froxelIdleFrames = 0;
+                    _froxelIdleSinceTimestamp = 0;
                 }
             }
             _profiler.MarkAfterFroxel(context);
@@ -577,8 +592,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
                 var sSrv = _targets.Studio.Srv;
                 context->PSSetShaderResources(StudioFxSrvSlot, 1, &sSrv);
-                sceneForDownstream = studioCfg.DebugMaterialClassify ? hdrSrv : sSrv;
-                studioRan = !studioCfg.DebugMaterialClassify;
+                var isDebugView = studioCfg.DebugViewMode != 0;
+                sceneForDownstream = isDebugView ? hdrSrv : sSrv;
+                studioRan = !isDebugView;
             }
             else
             {
@@ -1043,7 +1059,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             HasMaterialTex = hasMaterialTex ? 1f : 0f,
             HasAlbedoTex = hasAlbedoTex ? 1f : 0f,
             HasShaderTypeTable = hasShaderTypeTable ? 1f : 0f,
-            DebugMaterialClassify = cfg.DebugMaterialClassify ? 1f : 0f,
+            DebugMaterialClassify = (float)cfg.DebugViewMode,
             LocalMaskEnable = cfg.LocalMaskEnabled ? 1f : 0f,
             LocalMaskPreview = cfg.LocalMaskEnabled && cfg.LocalMaskPreview ? 1f : 0f,
             LocalMaskRadius = Math.Clamp(cfg.LocalMaskRadius, 0.8f, 12f),

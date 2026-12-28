@@ -86,7 +86,7 @@ public struct StudioAtmoSettings
     public bool SsssEnabled;
     public float SsssIntensity;
     public float SsssRadius;
-    public bool DebugMaterialClassify;
+    public int DebugViewMode; // 0=off, 1=r14 Material Classify, 2=r17 Snow Roof Exposure, 3=r17 Snow Final Mask, 4=r17 MatID Buckets
 
     // r14 3D Subject / Background / Sky Local Exposure Mask
     public bool LocalMaskEnabled;
@@ -119,7 +119,7 @@ public struct StudioAtmoSettings
         (ObjectMotionBlurEnabled && ObjectMotionBlurStrength > 0.001f) ||
         LensRainAmount > 0.005f ||
         LocalMaskEnabled ||
-        DebugMaterialClassify ||
+        DebugViewMode != 0 ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;
 }
 
