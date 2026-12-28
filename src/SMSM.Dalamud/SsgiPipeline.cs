@@ -80,7 +80,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float LocalMaskRadius, LocalMaskFeather, LocalSubjectEv, LocalBackgroundEv;
         public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
         public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
-        public float SnowAccumulationAmount, SnowSparkleIntensity, FogAutoSkyMatch, SnowPad1;
+        public float SnowAccumulationAmount, SnowSparkleIntensity, FogAutoSkyMatch, RoofUsesPrevCamera;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -645,8 +645,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var hasMat = matSrv != null;
                 var hasSttTable = _gbuffer.HasShaderTypeTable;
                 var hasStt = hasMat && hasSttTable;
-                var hasObjVel = hasVel && _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
+                var hasPrevCam = _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
+                var hasObjVel = hasVel && hasPrevCam;
                 var hasRoofMap = _gbuffer.HasRoofMap;
+                var roofUsesPrevCam = hasRoofMap && !_gbuffer.LastToneRoofAfterGBuffer && hasPrevCam;
                 var waterCompareSrv = _gbuffer.WaterCompareDepthSrv;
                 // F07 + F09: Strictly require same captureSeq AND freshGBuffer (no 2-frame grace reuse)
                 // between PreWaterDepth snapshot and live depth.
@@ -658,13 +660,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     HasShaderTypeTable: hasSttTable,
                     HasRoofMap: hasRoofMap,
                     HasWaterCompareDepth: hasDww).ToBits());
-                UpdateStudioCb(context, studioCfg, fullW, fullH, hasMat, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww);
+                UpdateStudioCb(context, studioCfg, fullW, fullH, hasMat, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww, roofUsesPrevCam);
                 var cbs = stackalloc ID3D11Buffer*[6]
                 {
                     _gbuffer.CameraSnapshotCb,
                     _studioParamsCb,
                     hasStt ? _gbuffer.LightDrawSnapshotCb : null,
-                    hasObjVel ? _gbuffer.PrevCameraSnapshotCb : null,
+                    (hasObjVel || roofUsesPrevCam) ? _gbuffer.PrevCameraSnapshotCb : null,
                     hasRoofMap ? _gbuffer.RoofMatrixSnapshotCb : null,
                     hasRoofMap ? _gbuffer.RoofMatParamSnapshotCb : null,
                 };
@@ -1133,7 +1135,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         });
     }
 
-    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap, bool hasDepthWithWater)
+    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap, bool hasDepthWithWater, bool roofUsesPrevCamera)
     {
         WriteCb(context, _studioParamsCb, new StudioAtmoParamsCb
         {
@@ -1190,7 +1192,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             SnowAccumulationAmount = Math.Clamp(cfg.SnowAccumulationAmount, 0f, 1.5f),
             SnowSparkleIntensity = Math.Clamp(cfg.SnowSparkleIntensity, 0f, 1f),
             FogAutoSkyMatch = cfg.FogAutoSkyMatch ? 1f : 0f,
-            SnowPad1 = 0f,
+            RoofUsesPrevCamera = roofUsesPrevCamera ? 1f : 0f,
         });
     }
 

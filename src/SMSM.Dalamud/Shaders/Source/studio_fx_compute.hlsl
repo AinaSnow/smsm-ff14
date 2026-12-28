@@ -60,7 +60,7 @@ cbuffer StudioAtmoParams : register(b1)
     float  SnowAccumulationAmount; // r17 0..1.5 4-pillar hardware-masked thin snow coverage
     float  SnowSparkleIntensity;   // r17 0..1.0 subtle sunlit micro-crystal snow glint
     float  FogAutoSkyMatch;        // r17 >0.5: match basic height fog to live FF14 horizon sky color
-    float  SnowPad1;
+    float  RoofUsesPrevCamera;     // r17 >0.5: weather.shpk ran PreDL (prev frame), reproject via prevCam[0..2]
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -301,7 +301,14 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out fl
 {
     valid = false;
     edgeFade = 0.0;
-    float4 camV = float4(viewPosOffset, 1.0);
+    float3 wpWarp = ViewToWorldPos(viewPosOffset);
+    float3 roofViewPos = viewPosOffset;
+    if (RoofUsesPrevCamera > 0.5)
+    {
+        float4 wp4 = float4(wpWarp, 1.0);
+        roofViewPos = float3(dot(prevCam[0], wp4), dot(prevCam[1], wp4), dot(prevCam[2], wp4));
+    }
+    float4 camV = float4(roofViewPos, 1.0);
     float4 rc = float4(
         dot(RoofMatrix[0], camV),
         dot(RoofMatrix[1], camV),
@@ -320,7 +327,6 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out fl
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
     // Gentle world-space organic domain warp (±0.9 RoofMap texels, ~11cm) locked to world XZ
-    float3 wpWarp = ViewToWorldPos(viewPosOffset);
     float2 driftWarp = float2(
         ValueNoise2W(wpWarp.xz * 1.15 + float2(3.7, 9.1)) - 0.5,
         ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / 256.0);

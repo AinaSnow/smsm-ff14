@@ -52,6 +52,8 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private volatile bool _hasLightDrawSnapshot;
     private volatile bool _velocityCapturedThisFrame;
     private volatile bool _roofCapturedThisFrame;
+    private volatile bool _roofCapturedAfterGBuffer;
+    private volatile bool _lastToneRoofAfterGBuffer;
     private int _missedFrames;
     private int _velocityMissedFrames;
     private int _roofMissedFrames = 10;
@@ -83,6 +85,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public bool HasVelocityBuffer => _velocitySrv != null && _velocityMissedFrames <= 2;
     public bool HasPrevDepthBuffer => _prevDepthSrv != null && _velocityMissedFrames <= 2;
     public bool HasRoofMap => _roofMapSrv != null && _roofMatrixSnapshotCb != null && _roofMatParamSnapshotCb != null && _roofMissedFrames <= 2;
+    public bool LastToneRoofAfterGBuffer => _lastToneRoofAfterGBuffer;
     public int RoofMissedFrames => _roofMissedFrames;
     public string VelocityInfo { get; private set; } = "尚未捕获（等待 GlareSource / DoF）";
     public string RoofMapInfo { get; private set; } = "待机（由 weather.shpk 自动激活）";
@@ -253,7 +256,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
             _roofMissedFrames = 0;
         else if (_roofMissedFrames < 10)
             _roofMissedFrames++;
+        _lastToneRoofAfterGBuffer = _roofCapturedAfterGBuffer;
         _roofCapturedThisFrame = false;
+        _roofCapturedAfterGBuffer = false;
 
         // 2-frame grace window absorbs high-FPS / multi-context frame boundary jitter without flicker.
         canUse3D = (freshGBuffer || _missedFrames <= 2) && HasCaptured;
@@ -346,7 +351,11 @@ internal sealed unsafe class GBufferCapture : IDisposable
 
     public void TryCaptureRoofMap(ID3D11DeviceContext* context, uint roofSrvSlot, uint matCbSlot, uint vsRoofMatrixSlot)
     {
-        if (_device == null || _roofCapturedThisFrame)
+        if (_device == null)
+            return;
+        // Allow a Post-GBuffer (Frame N main scene) weather.shpk draw to supersede an earlier Pre-GBuffer draw!
+        var afterGBuffer = _capturedThisFrame;
+        if (_roofCapturedAfterGBuffer || (_roofCapturedThisFrame && !afterGBuffer))
             return;
 
         ID3D11ShaderResourceView* roofSrv = null;
@@ -388,8 +397,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
             _roofMapSrv = roofSrv;
 
             _roofCapturedThisFrame = true;
+            _roofCapturedAfterGBuffer = afterGBuffer;
             _roofMissedFrames = 0;
-            RoofMapInfo = $"{rw}x{rh} {rFmt.ToString().Replace("DXGI_FORMAT_", "")} [weather.shpk t{roofSrvSlot}/cb{vsRoofMatrixSlot}]";
+            RoofMapInfo = $"{rw}x{rh} {rFmt.ToString().Replace("DXGI_FORMAT_", "")} [weather.shpk t{roofSrvSlot}/cb{vsRoofMatrixSlot} {(afterGBuffer ? "PostDL" : "PreDL")}]";
         }
         finally
         {
@@ -437,6 +447,8 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public void InvalidateRoofMap()
     {
         _roofCapturedThisFrame = false;
+        _roofCapturedAfterGBuffer = false;
+        _lastToneRoofAfterGBuffer = false;
         _roofMissedFrames = 10;
         _preWaterTracker.Invalidate();
         if (_roofMapSrv != null) { _roofMapSrv->Release(); _roofMapSrv = null; }
