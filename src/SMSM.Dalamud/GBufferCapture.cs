@@ -184,7 +184,8 @@ internal sealed unsafe class GBufferCapture : IDisposable
 
             context->CopyResource((ID3D11Resource*)_cameraSnapshotCb, (ID3D11Resource*)camCb);
 
-            ReleaseCapturedSrvs();
+            if (_depthSrv != null) { _depthSrv->Release(); _depthSrv = null; }
+            if (_normalSrv != null) { _normalSrv->Release(); _normalSrv = null; }
             depth->AddRef();
             normal->AddRef();
             _depthSrv = depth;
@@ -193,11 +194,12 @@ internal sealed unsafe class GBufferCapture : IDisposable
             var nextSeq = unchecked(_captureSeq + 1u);
             if (nextSeq == 0) nextSeq = 1u;
 
+            var capturedFullMaterial = false;
             if (isPriorityLighting)
             {
                 TryCaptureLightCb(context);
                 TryCaptureLightDrawCb(context);
-                ProbeMaterialSlots(context, dw, dh);
+                capturedFullMaterial = ProbeMaterialSlots(context, dw, dh);
             }
 
             // F06 + F07: Only copy pre-water depth when explicitly requested during priority lighting,
@@ -216,7 +218,8 @@ internal sealed unsafe class GBufferCapture : IDisposable
 
             _capturedThisFrame = true;
             _captureSeq = nextSeq;
-            if (isPriorityLighting)
+            // Only lock out later priority lighting draws once a full material + shader-type pass has been captured.
+            if (isPriorityLighting && capturedFullMaterial)
                 _capturedPriorityThisFrame = true;
             CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(isPriorityLighting ? "[DL]" : "[Auto]")}";
         }
@@ -536,7 +539,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
         return true;
     }
 
-    private void ProbeMaterialSlots(ID3D11DeviceContext* context, uint fullW, uint fullH)
+    private bool ProbeMaterialSlots(ID3D11DeviceContext* context, uint fullW, uint fullH)
     {
         var raw = stackalloc ID3D11ShaderResourceView*[ProbeSlotCount];
         for (var i = 0; i < ProbeSlotCount; i++)
@@ -545,6 +548,27 @@ internal sealed unsafe class GBufferCapture : IDisposable
         context->PSGetShaderResources(0, ProbeSlotCount, raw);
         try
         {
+            // Verify whether this lighting variant actually binds full-res Material (t4) so shadow/ambient-only
+            // variants never wipe out valid Material/ShaderTypeTable slots mid-frame!
+            var hasFullResMat = raw[4] != null &&
+                                GpuTargetSet.TryGetSrvInfo(raw[4], out var mw, out var mh, out _) &&
+                                mw == fullW && mh == fullH;
+            var hasStt = raw[2] != null && !GpuTargetSet.TryGetSrvInfo(raw[2], out _, out _, out _);
+
+            var hasMatchingExistingMat = HasMaterialBuffer && _probedSlots[4].Width == fullW && _probedSlots[4].Height == fullH;
+            if (!hasFullResMat && hasMatchingExistingMat)
+                return false;
+
+            if (_shaderTypeParamSrv != null) { _shaderTypeParamSrv->Release(); _shaderTypeParamSrv = null; }
+            for (var i = 0; i < ProbeSlotCount; i++)
+            {
+                if (_probeSrvs[i] != null)
+                {
+                    _probeSrvs[i]->Release();
+                    _probeSrvs[i] = null;
+                }
+            }
+
             lock (_probeInfoLock)
             {
                 for (var i = 0; i < ProbeSlotCount; i++)
@@ -579,6 +603,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
                     }
                 }
             }
+            return hasFullResMat && hasStt;
         }
         finally
         {

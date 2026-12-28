@@ -252,8 +252,8 @@ float EvalCrystalLayer(float3 pos, float3 halfV, float scale)
     uint h2 = PcgHash3(cell + int3(31, 17, 53));
     float nx = ((h2 & 1023u) * (1.0 / 1023.0) - 0.5) * 1.1;
     float nz = (((h2 >> 10u) & 1023u) * (1.0 / 1023.0) - 0.5) * 1.1;
-    float3 crystalN = normalize(float3(nx, 0.82, nz));
-    float glint = pow(saturate(dot(crystalN, halfV)), 28.0);
+    float3 crystalN = normalize(float3(nx, 0.86, nz));
+    float glint = pow(saturate(dot(crystalN, halfV)), 14.0);
     return dotShape * glint;
 }
 
@@ -801,9 +801,8 @@ void main(uint3 tid : SV_DispatchThreadID)
 
                         // Keep dark cobblestone cracks & narrow joints slightly exposed under thin snow for crisp depth
                         float creviceKeep = smoothstep(0.012, 0.11, albLuma + 0.055 * cov);
-                        // Feather eave transition organically with world-space micro-drift so roof edges look wind-blown, never blocky
-                        float featheredRoof = smoothstep(0.08, 0.92, effectiveRoofOpen + (macroDrift - 0.5) * 0.18 * (1.0 - abs(effectiveRoofOpen * 2.0 - 1.0)));
-                        float snowWeight = saturate(slopeMask * featheredRoof * driftBias * creviceKeep * boost * 0.76);
+                        // Single smooth curve (avoid double-smoothstep edge steepening that amplifies 1-texel camera yaw jitter)
+                        float snowWeight = saturate(slopeMask * effectiveRoofOpen * driftBias * creviceKeep * boost * 0.76);
 
                         if (snowWeight > 0.005)
                         {
@@ -834,8 +833,8 @@ void main(uint3 tid : SV_DispatchThreadID)
                                 float g1 = EvalCrystalLayer(worldPos, halfV, 68.0);
                                 float g2 = EvalCrystalLayer(rotPos + float3(11.3, 4.7, 23.9), halfV, 96.0);
                                 float sparkle = saturate(g1 + g2 * 0.85) * saturate(1.0 - smoothstep(5.5, 14.0, dist));
-                                float litBoost = saturate(scalarIrrad * 1.35 + 0.12);
-                                snowLit += float3(0.95, 0.98, 1.0) * (sparkle * SnowSparkleIntensity * litBoost * 1.35);
+                                float litBoost = saturate(scalarIrrad * 1.25 + 0.10);
+                                snowLit += float3(0.95, 0.98, 1.0) * (sparkle * SnowSparkleIntensity * litBoost * 0.72);
                             }
 
                             lin = lerp(lin, snowLit, snowWeight);
