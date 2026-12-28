@@ -277,7 +277,7 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out fl
         return 0.0;
 
     float edgeDist = min(min(rCoord.x, 1.0 - rCoord.x), min(rCoord.y, 1.0 - rCoord.y));
-    edgeFade = smoothstep(0.015, 0.14, edgeDist);
+    edgeFade = smoothstep(0.010, 0.080, edgeDist);
 
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
@@ -687,10 +687,10 @@ void main(uint3 tid : SV_DispatchThreadID)
                         float farOpen = smoothstep(0.50, 0.88, wNormSnow.y) / max(slopeMask, 0.01);
                         farOpen = saturate(farOpen);
 
-                        // 3-tap upward screen-space overhead blocker check catches distant bridges, archways & overhangs
-                        // without letting unrelated foreground poles/characters cast false dry cutouts on distant hills.
-                        static const float UpHeights[3] = { 2.0, 5.0, 9.5 };
-                        [unroll] for (int uh = 0; uh < 3; ++uh)
+                        // 4-tap normal-aware upward screen-space canopy/roof detector catches distant covered bridges,
+                        // awnings & archways without mistaking vertical background walls or foreground poles for roofs!
+                        static const float UpHeights[4] = { 2.2, 4.2, 6.8, 10.0 };
+                        [unroll] for (int uh = 0; uh < 4; ++uh)
                         {
                             float3 probeVP = viewPos + upV * UpHeights[uh];
                             float2 puv;
@@ -700,11 +700,18 @@ void main(uint3 tid : SV_DispatchThreadID)
                                 if (pd > 1e-5)
                                 {
                                     float3 hitVP = ReconstructViewPos(puv, pd);
-                                    float blocker = hitVP.z - probeVP.z; // >0 means solid geometry closer than probe point
-                                    if (blocker > 0.35 && blocker < 9.0)
+                                    float dz = hitVP.z - probeVP.z; // >0 closer than probe, ~0 directly overhead, <0 behind
+                                    if (dz > -3.5 && dz < 6.0)
                                     {
-                                        float occW = smoothstep(0.35, 1.6, blocker) * (1.0 - smoothstep(6.0, 9.0, blocker));
-                                        farOpen *= (1.0 - occW * 0.72);
+                                        float3 hitN = normalize(NormalTex.SampleLevel(LinearClamp, puv, 0.0).xyz - 0.5 + 1e-6);
+                                        // 1) Literal ceiling / canopy underside directly overhead (hitN.y < -0.10):
+                                        float isUnderside = smoothstep(-0.06, -0.28, hitN.y) *
+                                                            smoothstep(-3.5, -1.2, dz) * (1.0 - smoothstep(3.5, 6.0, dz));
+                                        // 2) Overhanging roof / bridge deck strictly closer than the ground below it:
+                                        float isCloserOverhang = smoothstep(0.18, 1.2, dz) * (1.0 - smoothstep(4.2, 6.0, dz)) *
+                                                                 smoothstep(0.15, 0.40, abs(hitN.y));
+                                        float roofHit = max(isUnderside, isCloserOverhang * 0.85);
+                                        farOpen *= (1.0 - roofHit * 0.92);
                                     }
                                 }
                             }
