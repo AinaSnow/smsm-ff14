@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Dalamud.Plugin.Services;
@@ -77,7 +78,25 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float SsssIntensity, SsssRadius, HasMaterialTex, HasAlbedoTex;
         public float HasShaderTypeTable, DebugMaterialClassify, LocalMaskEnable, LocalMaskPreview;
         public float LocalMaskRadius, LocalMaskFeather, LocalSubjectEv, LocalBackgroundEv;
-        public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, PadM;
+        public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
+        public float LensRainAmount, FroxelEnable, HasRoofMap, PadR0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FroxelParamsCb
+    {
+        public float InvFroxelX, InvFroxelY, DepthSlices, ElapsedTime;
+        public Vector3 FogColor;
+        public float Density;
+        public Vector3 SunWorldDir;
+        public float Anisotropy;
+        public float HeightFalloff, LightScatter, NoiseFlow, MaxOpacity;
+        public Vector4 RigLight0PosRad;
+        public Vector4 RigLight0ColInt;
+        public Vector4 RigLight1PosRad;
+        public Vector4 RigLight1ColInt;
+        public Vector4 RigLight2PosRad;
+        public Vector4 RigLight2ColInt;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -110,7 +129,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float InvHalfW, InvHalfH, Wetness, MaxDistance;
         public float Thickness, GroundOnly, FresnelPower, PuddleScale;
         public float MaterialAware, DryMaterialStrength, HasMaterialTex, HasAlbedoTex;
-        public float AutoRainRoofAware, HasShaderTypeTable, Pad1, Pad2;
+        public float AutoRainRoofAware, HasShaderTypeTable, ElapsedTime, RippleStrength;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -140,6 +159,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11ComputeShader* _bloomCs;
     private ID3D11ComputeShader* _ssrCs;
     private ID3D11ComputeShader* _ssrTemporalCs;
+    private ID3D11ComputeShader* _froxelCs;
 
     private ID3D11Buffer* _ssgiParamsCb;
     private ID3D11Buffer* _blurParamsCb;
@@ -147,11 +167,13 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _dofParamsCb;
     private ID3D11Buffer* _dofTentCb;
     private ID3D11Buffer* _studioParamsCb;
+    private ID3D11Buffer* _froxelParamsCb;
     private ID3D11Buffer* _bloomParamsCb;
     private ID3D11Buffer* _ssrParamsCb;
     private ID3D11Buffer* _ssrTemporalCb;
     private ID3D11Buffer* _filmCb;
     private bool _hasValidSsrHistory;
+    private readonly long _startTimestamp = Stopwatch.GetTimestamp();
 
     private bool _hasFrameworkCameraPose;
     private CameraPoseSample _lastFrameworkCameraPose;
@@ -178,12 +200,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool IsBloomReady => _bloomCs != null && _bloomParamsCb != null;
     public bool IsSsrReady => _ssrCs != null && _ssrParamsCb != null;
     public bool IsSsrTemporalReady => _ssrTemporalCs != null && _ssrTemporalCb != null;
+    public bool IsFroxelReady => _froxelCs != null && _froxelParamsCb != null;
     public bool HasCapturedGBuffer => _gbuffer.HasCaptured;
     public bool HasLightSnapshot => _gbuffer.HasLightSnapshot;
     public bool HasMaterialBuffer => _gbuffer.HasMaterialBuffer;
     public bool HasAlbedoBuffer => _gbuffer.HasAlbedoBuffer;
     public bool HasVelocityBuffer => _gbuffer.HasVelocityBuffer;
     public string VelocityInfo => _gbuffer.VelocityInfo;
+    public bool HasRoofMap => _gbuffer.HasRoofMap;
+    public string RoofMapInfo => _gbuffer.RoofMapInfo;
     public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
     public bool CapturedPriorityThisFrame => _gbuffer.CapturedPriorityThisFrame;
     public uint HalfWidth => _targets.HalfWidth;
@@ -229,6 +254,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _bloomCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "bloom_compute.bin"), _log);
         _ssrCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "ssr_compute.bin"), _log);
         _ssrTemporalCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "ssr_temporal.bin"), _log);
+        _froxelCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "froxel_fog_compute.bin"), _log);
 
         if (!_targets.Initialize(device) || !CreateConstantBuffers(device))
             return false;
@@ -237,7 +263,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _profiler.Initialize(device);
 
         IsReady = true;
-        _log.Information($"[SMSM] Unified Compute Pipeline ready (SSGI=true, DoF={IsDofReady}, StudioFX={IsStudioReady}, Bloom={IsBloomReady}, SSR={IsSsrReady}, SsrTemporal={IsSsrTemporalReady}).");
+        _log.Information($"[SMSM] Unified Compute Pipeline ready (SSGI=true, DoF={IsDofReady}, StudioFX={IsStudioReady}, Bloom={IsBloomReady}, SSR={IsSsrReady}, SsrTemporal={IsSsrTemporalReady}, Froxel={IsFroxelReady}).");
         return true;
     }
 
@@ -334,6 +360,19 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
+    public void CaptureRoofMapOnRenderThread(ID3D11DeviceContext* context, uint roofSrvSlot, uint matCbSlot, uint vsRoofMatrixSlot)
+    {
+        if (!IsReady)
+            return;
+
+        lock (_gpuLock)
+        {
+            if (!IsReady)
+                return;
+            _gbuffer.TryCaptureRoofMap(context, roofSrvSlot, matCbSlot, vsRoofMatrixSlot);
+        }
+    }
+
     public void ExecuteAndBindOnRenderThread(ID3D11DeviceContext* context, bool isImmediateContext = true)
     {
         lock (_gpuLock)
@@ -406,7 +445,45 @@ public sealed unsafe class SsgiPipeline : IDisposable
             var fullGroupsX = (fullW + 7u) / 8u;
             var fullGroupsY = (fullH + 7u) / 8u;
 
-            // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows + r14 Skin SSSS + r15 Object Motion Blur) & 3D Depth/Height Fog -> t124.
+            // Pass A0 (r16): Single-Pass 160x90x64 3D Froxel Volumetric Fog (Sun Mie + 3 Virtual Studio Lights).
+            var elapsedSec = (float)((Stopwatch.GetTimestamp() - _startTimestamp) / (double)Stopwatch.Frequency);
+            var froxelRan = false;
+            if (runStudio && !studioCfg.DebugMaterialClassify && studioCfg.FroxelFogEnabled && studioCfg.FroxelDensity > 0.001f &&
+                IsFroxelReady && _targets.EnsureFroxelVolume())
+            {
+                WriteCb(context, _froxelParamsCb, new FroxelParamsCb
+                {
+                    InvFroxelX = 1f / GpuTargetSet.FroxelW,
+                    InvFroxelY = 1f / GpuTargetSet.FroxelH,
+                    DepthSlices = GpuTargetSet.FroxelD,
+                    ElapsedTime = elapsedSec,
+                    FogColor = studioCfg.FogColor,
+                    Density = Math.Clamp(studioCfg.FroxelDensity, 0f, 1.5f),
+                    SunWorldDir = studioCfg.SunWorldDir,
+                    Anisotropy = Math.Clamp(studioCfg.FroxelAnisotropy, 0.1f, 0.90f),
+                    HeightFalloff = Math.Clamp(studioCfg.FogHeightFalloff, 0f, 1f),
+                    LightScatter = Math.Clamp(studioCfg.FroxelLightScatter, 0f, 2f),
+                    NoiseFlow = Math.Clamp(studioCfg.FroxelNoiseFlow, 0f, 1f),
+                    MaxOpacity = Math.Clamp(studioCfg.FogMaxOpacity, 0.05f, 0.90f),
+                    RigLight0PosRad = studioCfg.RigLight0PosRad,
+                    RigLight0ColInt = studioCfg.RigLight0ColInt,
+                    RigLight1PosRad = studioCfg.RigLight1PosRad,
+                    RigLight1ColInt = studioCfg.RigLight1ColInt,
+                    RigLight2PosRad = studioCfg.RigLight2PosRad,
+                    RigLight2ColInt = studioCfg.RigLight2ColInt,
+                });
+                var fCbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _froxelParamsCb };
+                var fUav = _targets.FroxelUav;
+                context->CSSetShader(_froxelCs, null, 0);
+                context->CSSetConstantBuffers(0, 2, fCbs);
+                context->CSSetUnorderedAccessViews(0, 1, &fUav, null);
+                context->Dispatch((GpuTargetSet.FroxelW + 7u) / 8u, (GpuTargetSet.FroxelH + 7u) / 8u, 1);
+                context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                context->CSSetConstantBuffers(0, 2, nullCbs);
+                froxelRan = true;
+            }
+
+            // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows + r14 Skin SSSS + r15 Object Motion Blur + r16 Weather/Froxel) -> t124.
             var sceneForDownstream = hdrSrv;
             var studioRan = false;
             var hasVel = _gbuffer.HasVelocityBuffer && _gbuffer.VelocitySrv != null;
@@ -417,16 +494,19 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var albSrv = _gbuffer.AlbedoSrv;
                 var hasStt = matSrv != null && _gbuffer.HasShaderTypeTable;
                 var hasObjVel = hasVel && _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
-                UpdateStudioCb(context, studioCfg, fullW, fullH, matSrv != null, albSrv != null, hasStt, hasObjVel);
-                var cbs = stackalloc ID3D11Buffer*[4]
+                var hasRoofMap = _gbuffer.HasRoofMap;
+                UpdateStudioCb(context, studioCfg, fullW, fullH, matSrv != null, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap);
+                var cbs = stackalloc ID3D11Buffer*[6]
                 {
                     _gbuffer.CameraSnapshotCb,
                     _studioParamsCb,
                     hasStt ? _gbuffer.LightDrawSnapshotCb : null,
                     hasObjVel ? _gbuffer.PrevCameraSnapshotCb : null,
+                    hasRoofMap ? _gbuffer.RoofMatrixSnapshotCb : null,
+                    hasRoofMap ? _gbuffer.RoofMatParamSnapshotCb : null,
                 };
-                var nullCbs4 = stackalloc ID3D11Buffer*[4] { null, null, null, null };
-                var srvs = stackalloc ID3D11ShaderResourceView*[7]
+                var nullCbs6 = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
+                var srvs = stackalloc ID3D11ShaderResourceView*[9]
                 {
                     hdrSrv,
                     _gbuffer.DepthSrv,
@@ -435,20 +515,22 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     albSrv != null ? albSrv : _targets.FallbackSrv,
                     hasStt ? _gbuffer.ShaderTypeParamSrv : null,
                     hasObjVel ? _gbuffer.VelocitySrv : _targets.FallbackSrv,
+                    froxelRan ? _targets.FroxelSrv : null,
+                    hasRoofMap ? _gbuffer.RoofMapSrv : _targets.FallbackSrv,
                 };
-                var nullSrvs7 = stackalloc ID3D11ShaderResourceView*[7] { null, null, null, null, null, null, null };
+                var nullSrvs9 = stackalloc ID3D11ShaderResourceView*[9] { null, null, null, null, null, null, null, null, null };
                 var uav = _targets.Studio.Uav;
 
                 context->CSSetShader(_studioCs, null, 0);
                 context->CSSetSamplers(0, 1, &sampler);
-                context->CSSetConstantBuffers(0, 4, cbs);
-                context->CSSetShaderResources(0, 7, srvs);
+                context->CSSetConstantBuffers(0, 6, cbs);
+                context->CSSetShaderResources(0, 9, srvs);
                 context->CSSetUnorderedAccessViews(0, 1, &uav, null);
                 context->Dispatch(fullGroupsX, fullGroupsY, 1);
 
                 context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                context->CSSetShaderResources(0, 7, nullSrvs7);
-                context->CSSetConstantBuffers(0, 4, nullCbs4);
+                context->CSSetShaderResources(0, 9, nullSrvs9);
+                context->CSSetConstantBuffers(0, 6, nullCbs6);
 
                 var sSrv = _targets.Studio.Srv;
                 context->PSSetShaderResources(StudioFxSrvSlot, 1, &sSrv);
@@ -605,7 +687,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     var matSrv = _gbuffer.MaterialSrv;
                     var albSrv = _gbuffer.AlbedoSrv;
                     var hasStt = matSrv != null && _gbuffer.HasShaderTypeTable;
-                    UpdateSsrCb(context, ssrCfg, sW, sH, matSrv != null, albSrv != null, hasStt);
+                    UpdateSsrCb(context, ssrCfg, sW, sH, matSrv != null, albSrv != null, hasStt, elapsedSec);
                     var sCbs = stackalloc ID3D11Buffer*[3]
                     {
                         _gbuffer.CameraSnapshotCb,
@@ -647,11 +729,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
                                             freshGBuffer &&
                                             _historyTracker.HasValidPrevCamera &&
                                             _targets.SsrHistorySrv != null;
+                        // Preserve lively animated raindrop ripples by capping temporal smear during active rain.
+                        var effSsrTemporal = (ssrCfg.Wetness > 0.1f && ssrCfg.RippleStrength > 0.05f)
+                            ? Math.Min(Math.Clamp(ssrCfg.TemporalBlend, 0f, 0.92f), 0.42f)
+                            : Math.Clamp(ssrCfg.TemporalBlend, 0f, 0.92f);
                         WriteCb(context, _ssrTemporalCb, new SsrTemporalParamsCb
                         {
                             InvHalfW = 1f / sW,
                             InvHalfH = 1f / sH,
-                            TemporalBlend = Math.Clamp(ssrCfg.TemporalBlend, 0f, 0.92f),
+                            TemporalBlend = effSsrTemporal,
                             HasHistory = useSsrHistory ? 1f : 0f,
                             HasVelocityTex = hasVel ? 1f : 0f,
                             HasPrevDepthTex = hasPrevDepth ? 1f : 0f,
@@ -831,7 +917,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
-    private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable)
+    private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, float elapsedSec)
     {
         WriteCb(context, _ssrParamsCb, new SsrParamsCb
         {
@@ -849,10 +935,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
             HasAlbedoTex = hasAlbedoTex ? 1f : 0f,
             AutoRainRoofAware = cfg.AutoRainRoofAware ? 1f : 0f,
             HasShaderTypeTable = hasShaderTypeTable ? 1f : 0f,
+            ElapsedTime = elapsedSec,
+            RippleStrength = Math.Clamp(cfg.RippleStrength, 0f, 1.5f),
         });
     }
 
-    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex)
+    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap)
     {
         WriteCb(context, _studioParamsCb, new StudioAtmoParamsCb
         {
@@ -901,6 +989,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
             LocalSkyEv = Math.Clamp(cfg.LocalSkyExposure, -1.5f, 1.5f),
             ObjectMotionBlur = cfg.ObjectMotionBlurEnabled ? Math.Clamp(cfg.ObjectMotionBlurStrength, 0f, 1.5f) : 0f,
             HasVelocityTex = hasVelocityTex ? 1f : 0f,
+            ElapsedTime = elapsedSec,
+            LensRainAmount = Math.Clamp(cfg.LensRainAmount, 0f, 1.5f),
+            FroxelEnable = froxelActive ? 1f : 0f,
+            HasRoofMap = hasRoofMap ? 1f : 0f,
         });
     }
 
@@ -1015,6 +1107,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         _dofParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(CinemaDofParamsCb));
         _dofTentCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(BlurParamsCb));
         _studioParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(StudioAtmoParamsCb));
+        _froxelParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(FroxelParamsCb));
         _bloomParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(BloomParamsCb));
         _ssrParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(SsrParamsCb));
         _ssrTemporalCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(SsrTemporalParamsCb));
@@ -1038,12 +1131,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
             if (_ssrParamsCb != null) { _ssrParamsCb->Release(); _ssrParamsCb = null; }
             if (_bloomParamsCb != null) { _bloomParamsCb->Release(); _bloomParamsCb = null; }
             if (_studioParamsCb != null) { _studioParamsCb->Release(); _studioParamsCb = null; }
+            if (_froxelParamsCb != null) { _froxelParamsCb->Release(); _froxelParamsCb = null; }
             if (_dofTentCb != null) { _dofTentCb->Release(); _dofTentCb = null; }
             if (_dofParamsCb != null) { _dofParamsCb->Release(); _dofParamsCb = null; }
             if (_motionParamsCb != null) { _motionParamsCb->Release(); _motionParamsCb = null; }
             if (_blurParamsCb != null) { _blurParamsCb->Release(); _blurParamsCb = null; }
             if (_ssgiParamsCb != null) { _ssgiParamsCb->Release(); _ssgiParamsCb = null; }
 
+            if (_froxelCs != null) { _froxelCs->Release(); _froxelCs = null; }
             if (_ssrTemporalCs != null) { _ssrTemporalCs->Release(); _ssrTemporalCs = null; }
             if (_ssrCs != null) { _ssrCs->Release(); _ssrCs = null; }
             if (_bloomCs != null) { _bloomCs->Release(); _bloomCs = null; }

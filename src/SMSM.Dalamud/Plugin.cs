@@ -270,12 +270,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
             IsRaining = info.Wet;
         }
 
-        // Smoothly transition rain puddle wetness over ~2.5s.
+        // Smoothly transition rain puddle wetness (buildup ~4.5s, evaporation ~9s).
         var targetWet = IsRaining ? 1f : 0f;
-        var step = Math.Clamp(dt * 0.4f, 0.005f, 0.1f);
+        var wetRate = IsRaining ? 0.22f : 0.11f;
+        var wetStep = Math.Clamp(dt * wetRate, 0.002f, 0.08f);
         LiveRainWetness = LiveRainWetness < targetWet
-            ? Math.Min(targetWet, LiveRainWetness + step)
-            : Math.Max(targetWet, LiveRainWetness - step);
+            ? Math.Min(targetWet, LiveRainWetness + wetStep)
+            : Math.Max(targetWet, LiveRainWetness - wetStep);
     }
 
     private (string Name, bool Wet) LookupWeather(byte weatherId)
@@ -804,6 +805,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.SsssEnabled = false;
             studioCompute.LocalMaskEnabled = false;
             studioCompute.ObjectMotionBlurEnabled = false;
+            studioCompute.FroxelFogEnabled = false;
+            studioCompute.LensRainAmount = 0f;
         }
 
         if (HoldToCompareVanilla)
@@ -818,6 +821,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.SsssEnabled = false;
             studioCompute.LocalMaskEnabled = false;
             studioCompute.ObjectMotionBlurEnabled = false;
+            studioCompute.FroxelFogEnabled = false;
+            studioCompute.LensRainAmount = 0f;
             studioCompute.RigLight0ColInt = Vector4.Zero;
             studioCompute.RigLight1ColInt = Vector4.Zero;
             studioCompute.RigLight2ColInt = Vector4.Zero;

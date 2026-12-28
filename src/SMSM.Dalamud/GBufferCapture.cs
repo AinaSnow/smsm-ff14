@@ -33,6 +33,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private ID3D11ShaderResourceView* _shaderTypeParamSrv;
     private ID3D11ShaderResourceView* _velocitySrv;
     private ID3D11ShaderResourceView* _prevDepthSrv;
+    private ID3D11ShaderResourceView* _roofMapSrv;
+    private ID3D11Buffer* _roofMatrixSnapshotCb;
+    private ID3D11Buffer* _roofMatParamSnapshotCb;
     private uint _cameraSnapshotSize;
     private uint _lightSnapshotSize;
     private uint _lightDrawSnapshotSize;
@@ -42,8 +45,10 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private volatile bool _hasLightSnapshot;
     private volatile bool _hasLightDrawSnapshot;
     private volatile bool _velocityCapturedThisFrame;
+    private volatile bool _roofCapturedThisFrame;
     private int _missedFrames;
     private int _velocityMissedFrames;
+    private int _roofMissedFrames = 10;
     private uint _captureSeq;
 
     public ID3D11ShaderResourceView* DepthSrv => _depthSrv;
@@ -55,13 +60,18 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public ID3D11ShaderResourceView* ShaderTypeParamSrv => _shaderTypeParamSrv;
     public ID3D11ShaderResourceView* VelocitySrv => _velocitySrv;
     public ID3D11ShaderResourceView* PrevDepthSrv => _prevDepthSrv;
+    public ID3D11ShaderResourceView* RoofMapSrv => _roofMapSrv;
+    public ID3D11Buffer* RoofMatrixSnapshotCb => _roofMatrixSnapshotCb;
+    public ID3D11Buffer* RoofMatParamSnapshotCb => _roofMatParamSnapshotCb;
 
     public bool HasCaptured => _depthSrv != null && _normalSrv != null && _cameraSnapshotCb != null;
     public bool HasLightSnapshot => _hasLightSnapshot && _lightSnapshotCb != null;
     public bool HasShaderTypeTable => _shaderTypeParamSrv != null && _hasLightDrawSnapshot && _lightDrawSnapshotCb != null;
     public bool HasVelocityBuffer => _velocitySrv != null && _velocityMissedFrames <= 2;
     public bool HasPrevDepthBuffer => _prevDepthSrv != null && _velocityMissedFrames <= 2;
+    public bool HasRoofMap => _roofMapSrv != null && _roofMatrixSnapshotCb != null && _roofMatParamSnapshotCb != null && _roofMissedFrames <= 2;
     public string VelocityInfo { get; private set; } = "尚未捕获（等待 GlareSource / DoF）";
+    public string RoofMapInfo { get; private set; } = "待机（雨雪天气由 weather.shpk 自动激活）";
     public ID3D11ShaderResourceView* MaterialSrv => _probedSlots[4].MatchesFullRes ? _probeSrvs[4] : null;
     public ID3D11ShaderResourceView* AlbedoSrv => _probedSlots[5].MatchesFullRes ? _probeSrvs[5] : null;
     public bool HasMaterialBuffer => MaterialSrv != null;
@@ -203,8 +213,97 @@ internal sealed unsafe class GBufferCapture : IDisposable
             _velocityMissedFrames++;
         _velocityCapturedThisFrame = false;
 
+        if (_roofCapturedThisFrame)
+            _roofMissedFrames = 0;
+        else if (_roofMissedFrames < 10)
+            _roofMissedFrames++;
+        _roofCapturedThisFrame = false;
+
         // 2-frame grace window absorbs high-FPS / multi-context frame boundary jitter without flicker.
         canUse3D = (freshGBuffer || _missedFrames <= 2) && HasCaptured;
+    }
+
+    public void TryCaptureRoofMap(ID3D11DeviceContext* context, uint roofSrvSlot, uint matCbSlot, uint vsRoofMatrixSlot)
+    {
+        if (_device == null || _roofCapturedThisFrame)
+            return;
+
+        ID3D11ShaderResourceView* roofSrv = null;
+        ID3D11Buffer* roofMatCb = null;
+        ID3D11Buffer* roofMatParamCb = null;
+        context->PSGetShaderResources(roofSrvSlot, 1, &roofSrv);
+        context->VSGetConstantBuffers(vsRoofMatrixSlot, 1, &roofMatCb);
+        context->PSGetConstantBuffers(matCbSlot, 1, &roofMatParamCb);
+
+        try
+        {
+            if (roofSrv == null || roofMatCb == null || roofMatParamCb == null)
+                return;
+
+            if (!GpuTargetSet.TryGetSrvInfo(roofSrv, out var rw, out var rh, out var rFmt) || rw < 64 || rh < 64)
+                return;
+
+            D3D11_BUFFER_DESC mDesc, pDesc;
+            roofMatCb->GetDesc(&mDesc);
+            roofMatParamCb->GetDesc(&pDesc);
+            if (mDesc.ByteWidth != 64 || pDesc.ByteWidth != 64)
+                return;
+
+            if (!EnsureRoofSnapshotBuffers())
+                return;
+
+            context->CopyResource((ID3D11Resource*)_roofMatrixSnapshotCb, (ID3D11Resource*)roofMatCb);
+            context->CopyResource((ID3D11Resource*)_roofMatParamSnapshotCb, (ID3D11Resource*)roofMatParamCb);
+
+            if (_roofMapSrv != null) { _roofMapSrv->Release(); _roofMapSrv = null; }
+            roofSrv->AddRef();
+            _roofMapSrv = roofSrv;
+
+            _roofCapturedThisFrame = true;
+            _roofMissedFrames = 0;
+            RoofMapInfo = $"{rw}x{rh} {rFmt.ToString().Replace("DXGI_FORMAT_", "")} [weather.shpk t{roofSrvSlot}/cb{vsRoofMatrixSlot}]";
+        }
+        finally
+        {
+            if (roofSrv != null) roofSrv->Release();
+            if (roofMatCb != null) roofMatCb->Release();
+            if (roofMatParamCb != null) roofMatParamCb->Release();
+        }
+    }
+
+    private bool EnsureRoofSnapshotBuffers()
+    {
+        if (_roofMatrixSnapshotCb != null && _roofMatParamSnapshotCb != null)
+            return true;
+
+        var desc = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = 64,
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
+        };
+        if (_roofMatrixSnapshotCb == null)
+        {
+            ID3D11Buffer* buf = null;
+            if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
+                return false;
+            _roofMatrixSnapshotCb = buf;
+        }
+        if (_roofMatParamSnapshotCb == null)
+        {
+            ID3D11Buffer* buf = null;
+            if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
+                return false;
+            _roofMatParamSnapshotCb = buf;
+        }
+        return true;
+    }
+
+    private void ReleaseRoofResources()
+    {
+        if (_roofMapSrv != null) { _roofMapSrv->Release(); _roofMapSrv = null; }
+        if (_roofMatrixSnapshotCb != null) { _roofMatrixSnapshotCb->Release(); _roofMatrixSnapshotCb = null; }
+        if (_roofMatParamSnapshotCb != null) { _roofMatParamSnapshotCb->Release(); _roofMatParamSnapshotCb = null; }
     }
 
     public void TryCaptureVelocity(ID3D11DeviceContext* context, uint velSlot, int prevDepthSlot, string source)
@@ -500,10 +599,13 @@ internal sealed unsafe class GBufferCapture : IDisposable
         _capturedThisFrame = false;
         _capturedPriorityThisFrame = false;
         _velocityCapturedThisFrame = false;
+        _roofCapturedThisFrame = false;
         _missedFrames = 0;
         _velocityMissedFrames = 0;
+        _roofMissedFrames = 10;
         ReleaseCapturedSrvs();
         ReleaseVelocitySrvs();
+        ReleaseRoofResources();
         ReleaseCameraBuffers();
         ReleaseLightBuffer();
         ReleaseLightDrawBuffer();

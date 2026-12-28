@@ -103,6 +103,9 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     private readonly ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
     private readonly ConcurrentDictionary<nint, (uint VelSlot, int PrevDepthSlot, string Source)> _velocityShaderMap = new();
     private readonly ConcurrentDictionary<nint, (uint VelSlot, int PrevDepthSlot, string Source)> _contextVelocityPending = new();
+    private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot)> _weatherRoofPsMap = new();
+    private readonly ConcurrentDictionary<nint, uint> _weatherRoofVsSlotMap = new();
+    private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot)> _contextRoofPending = new();
 
     private ID3D11Device* _device;
     private ID3D11DeviceContext* _immediateContext;
@@ -283,6 +286,20 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         return added;
     }
 
+    public bool RegisterWeatherRoofPixelShader(nint originalDx11Pointer, uint roofSrvSlot, uint matCbSlot)
+    {
+        if (originalDx11Pointer == 0)
+            return false;
+        return _weatherRoofPsMap.TryAdd(originalDx11Pointer, (roofSrvSlot, matCbSlot));
+    }
+
+    public bool RegisterWeatherRoofVertexShader(nint originalDx11Pointer, uint vsRoofMatrixSlot)
+    {
+        if (originalDx11Pointer == 0)
+            return false;
+        return _weatherRoofVsSlotMap.TryAdd(originalDx11Pointer, vsRoofMatrixSlot);
+    }
+
     private void TrackVelocityShader(ID3D11DeviceContext* context, ID3D11PixelShader* pPixelShader)
     {
         if (_shuttingDown || _bypassAll || context == null)
@@ -290,20 +307,49 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
 
         var ctxKey = (nint)context;
         _contextVelocityPending.TryRemove(ctxKey, out _);
-        if (pPixelShader != null && _velocityShaderMap.TryGetValue((nint)pPixelShader, out var info))
+        _contextRoofPending.TryRemove(ctxKey, out _);
+        if (pPixelShader != null)
         {
-            EnsureDrawHooksForContext(context);
-            _contextVelocityPending[ctxKey] = info;
+            var ptr = (nint)pPixelShader;
+            if (_velocityShaderMap.TryGetValue(ptr, out var info))
+            {
+                EnsureDrawHooksForContext(context);
+                _contextVelocityPending[ctxKey] = info;
+            }
+            else if (_weatherRoofPsMap.TryGetValue(ptr, out var roofInfo))
+            {
+                EnsureDrawHooksForContext(context);
+                _contextRoofPending[ctxKey] = roofInfo;
+            }
         }
     }
 
     private void TryCaptureVelocityOnBeforeDraw(ID3D11DeviceContext* context)
     {
-        if (_shuttingDown || _bypassAll || context == null || _contextVelocityPending.IsEmpty)
+        if (_shuttingDown || _bypassAll || context == null)
             return;
 
-        if (_contextVelocityPending.TryRemove((nint)context, out var info))
+        var ctxKey = (nint)context;
+        if (!_contextVelocityPending.IsEmpty && _contextVelocityPending.TryRemove(ctxKey, out var info))
             Ssgi.CaptureVelocityOnRenderThread(context, info.VelSlot, info.PrevDepthSlot, info.Source);
+
+        if (!_contextRoofPending.IsEmpty && _contextRoofPending.TryRemove(ctxKey, out var roofInfo))
+        {
+            ID3D11VertexShader* curVs = null;
+            context->VSGetShader(&curVs, null, null);
+            if (curVs != null)
+            {
+                try
+                {
+                    if (_weatherRoofVsSlotMap.TryGetValue((nint)curVs, out var vsSlot))
+                        Ssgi.CaptureRoofMapOnRenderThread(context, roofInfo.RoofSrvSlot, roofInfo.MatCbSlot, vsSlot);
+                }
+                finally
+                {
+                    curVs->Release();
+                }
+            }
+        }
     }
 
     public void ResetHitCounters()

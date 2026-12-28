@@ -102,6 +102,10 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             ChromaticAb = Math.Clamp(config.BokehChromaticAberration, 0f, 1f),
         };
 
+        var effectiveWetness = config.SsrAutoRainWetness
+            ? Math.Max(liveRainWetness, config.SsrManualWetness)
+            : config.SsrManualWetness;
+
         studioCompute = new StudioAtmoSettings
         {
             FillEnabled = active && studioAllowed && config.StudioFillEnabled,
@@ -133,6 +137,14 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             LocalSkyExposure = Math.Clamp(config.LocalSkyExposure, -1.5f, 1.5f),
             ObjectMotionBlurEnabled = active && config.ObjectMotionBlurEnabled && sceneMode != SceneMode.GPose,
             ObjectMotionBlurStrength = Math.Clamp(config.ObjectMotionBlurStrength, 0f, 1.5f),
+            LensRainAmount = (active && config.LensRaindropsEnabled && sceneMode != SceneMode.Duty)
+                ? Math.Clamp(effectiveWetness * config.LensRaindropStrength, 0f, 1.5f)
+                : 0f,
+            FroxelFogEnabled = active && config.FroxelFogEnabled && sceneMode != SceneMode.Duty,
+            FroxelDensity = Math.Clamp(config.FroxelDensity, 0f, 1.5f),
+            FroxelAnisotropy = Math.Clamp(config.FroxelAnisotropy, 0.1f, 0.90f),
+            FroxelLightScatter = Math.Clamp(config.FroxelLightScatter, 0f, 2.0f),
+            FroxelNoiseFlow = Math.Clamp(config.FroxelNoiseFlow, 0f, 1f),
         };
 
         bloomCompute = new BloomSettings
@@ -149,10 +161,6 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             GodRayColor = config.GodRayColor,
         };
 
-        var effectiveWetness = config.SsrAutoRainWetness
-            ? Math.Max(liveRainWetness, config.SsrManualWetness)
-            : config.SsrManualWetness;
-
         ssrCompute = new SsrSettings
         {
             Enabled = active && config.SsrEnabled && sceneMode != SceneMode.Duty,
@@ -166,6 +174,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             DryMaterialStrength = Math.Clamp(config.SsrDryStrength, 0f, 1.5f),
             AutoRainRoofAware = config.SsrAutoRainWetness && config.SsrManualWetness < 0.01f && liveRainWetness > 0.05f,
             TemporalBlend = config.SsrTemporalEnabled ? Math.Clamp(config.SsrTemporalBlend, 0f, 0.92f) : 0f,
+            RippleStrength = config.RainRipplesEnabled ? Math.Clamp(config.RainRippleStrength, 0f, 1.5f) : 0f,
         };
 
         filmGrading = new FilmGradingSettings

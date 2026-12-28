@@ -105,6 +105,14 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private ID3D11Texture3D* _lutTex;
     private ID3D11ShaderResourceView* _lutSrv;
 
+    // r16 160x90x64 3D Froxel Volumetric Fog Texture3D (lazily allocated ONLY when Froxel Fog is enabled).
+    public const uint FroxelW = 160;
+    public const uint FroxelH = 90;
+    public const uint FroxelD = 64;
+    private ID3D11Texture3D* _froxelTex;
+    private ID3D11UnorderedAccessView* _froxelUav;
+    private ID3D11ShaderResourceView* _froxelSrv;
+
     public ref readonly GpuRenderTarget Studio => ref _studio;
     public ref readonly GpuRenderTarget Dof => ref _dof;
     public ref readonly GpuRenderTarget DofSmooth => ref _dofSmooth;
@@ -122,6 +130,9 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     public ID3D11ShaderResourceView* SsrHistorySrv => _ssrHistorySrv;
     public ID3D11SamplerState* LinearClampSampler => _linearClampSampler;
     public ID3D11ShaderResourceView* FallbackSrv => _fallbackSrv;
+    public ID3D11UnorderedAccessView* FroxelUav => _froxelUav;
+    public ID3D11ShaderResourceView* FroxelSrv => _froxelSrv;
+    public bool HasFroxelTarget => _froxelTex != null && _froxelUav != null && _froxelSrv != null;
 
     public string LoadedLutName { get; private set; } = "未加载";
     public bool HasLoadedLut => _lutSrv != null;
@@ -226,6 +237,54 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         _ssrTemporal.Release();
         _ssrHistWidth = 0;
         _ssrHistHeight = 0;
+    }
+
+    public bool EnsureFroxelVolume()
+    {
+        if (HasFroxelTarget)
+            return true;
+        if (_device == null)
+            return false;
+
+        ReleaseFroxelVolume();
+        var desc = new D3D11_TEXTURE3D_DESC
+        {
+            Width = FroxelW,
+            Height = FroxelH,
+            Depth = FroxelD,
+            MipLevels = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
+        };
+        ID3D11Texture3D* tex = null;
+        if (_device->CreateTexture3D(&desc, null, &tex).FAILED || tex == null)
+            return false;
+        _froxelTex = tex;
+
+        ID3D11UnorderedAccessView* uav = null;
+        if (_device->CreateUnorderedAccessView((ID3D11Resource*)tex, null, &uav).FAILED || uav == null)
+        {
+            ReleaseFroxelVolume();
+            return false;
+        }
+        _froxelUav = uav;
+
+        ID3D11ShaderResourceView* srv = null;
+        if (_device->CreateShaderResourceView((ID3D11Resource*)tex, null, &srv).FAILED || srv == null)
+        {
+            ReleaseFroxelVolume();
+            return false;
+        }
+        _froxelSrv = srv;
+        return true;
+    }
+
+    public void ReleaseFroxelVolume()
+    {
+        if (_froxelSrv != null) { _froxelSrv->Release(); _froxelSrv = null; }
+        if (_froxelUav != null) { _froxelUav->Release(); _froxelUav = null; }
+        if (_froxelTex != null) { _froxelTex->Release(); _froxelTex = null; }
     }
 
     public bool EnsureDof(uint width, uint height)
@@ -514,6 +573,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     {
         ReleaseSsgiHalfRes();
         ReleaseSsrTemporal();
+        ReleaseFroxelVolume();
         _dof.Release();
         _dofSmooth.Release();
         _studio.Release();

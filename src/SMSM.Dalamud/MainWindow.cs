@@ -608,12 +608,26 @@ public sealed class MainWindow : Window
             }
         }
 
-        // 3D Depth Atmosphere Fog
-        if (ImGui.CollapsingHeader("3D 深度大气雾 / 空间纵深"))
+        // 3D Depth Atmosphere Fog & r16 3D Froxel Volumetric Fog
+        if (ImGui.CollapsingHeader("3D 深度大气雾 / r16 Froxel 3D 体素体积雾"))
         {
+            var froxelOn = config.FroxelFogEnabled;
+            if (ImGui.Checkbox("r16 启用 160×90×64 3D Froxel 体素体积雾（太阳散射 + 三盏摄影灯立体光晕）", ref froxelOn)) { config.FroxelFogEnabled = froxelOn; changed = true; }
+            if (config.FroxelFogEnabled)
+            {
+                var fxd = config.FroxelDensity;
+                if (ImGui.SliderFloat("体素雾浓度", ref fxd, 0.05f, 1.5f, "%.2f")) { config.FroxelDensity = fxd; changed = true; }
+                var fxa = config.FroxelAnisotropy;
+                if (ImGui.SliderFloat("太阳前向散射锐度 (Mie)", ref fxa, 0.10f, 0.88f, "%.2f")) { config.FroxelAnisotropy = fxa; changed = true; }
+                var fxl = config.FroxelLightScatter;
+                if (ImGui.SliderFloat("光源体素散射强度 (太阳+L1~L3)", ref fxl, 0f, 2.0f, "%.2f")) { config.FroxelLightScatter = fxl; changed = true; }
+                var fxn = config.FroxelNoiseFlow;
+                if (ImGui.SliderFloat("流动云雾 3D 扰动", ref fxn, 0f, 1.0f, "%.2f")) { config.FroxelNoiseFlow = fxn; changed = true; }
+            }
+
             var fogOn = config.FogEnabled;
-            if (ImGui.Checkbox("启用 3D 深度高度雾", ref fogOn)) { config.FogEnabled = fogOn; changed = true; }
-            if (config.FogEnabled)
+            if (ImGui.Checkbox("启用基础 3D 深度高度雾（副本/降档时自动作为体素雾回退）", ref fogOn)) { config.FogEnabled = fogOn; changed = true; }
+            if (config.FogEnabled || config.FroxelFogEnabled)
             {
                 if (ImGui.SmallButton("清晨薄雾"))
                 {
@@ -699,6 +713,23 @@ public sealed class MainWindow : Window
                 if (ImGui.SliderFloat("命中厚度 (m)", ref thick, 0.25f, 2.0f, "%.2f m")) { config.SsrThickness = thick; changed = true; }
                 var fp = config.SsrFresnelPower;
                 if (ImGui.SliderFloat("菲涅尔掠角锐度", ref fp, 1.5f, 5.5f, "%.1f")) { config.SsrFresnelPower = fp; changed = true; }
+
+                ImGui.Spacing();
+                var ripOn = config.RainRipplesEnabled;
+                if (ImGui.Checkbox("r16 动态雨滴水洼涟漪（含檐下溅水增强，屋檐内自动停止）", ref ripOn)) { config.RainRipplesEnabled = ripOn; changed = true; }
+                if (config.RainRipplesEnabled)
+                {
+                    var ripStr = config.RainRippleStrength;
+                    if (ImGui.SliderFloat("雨滴涟漪强度", ref ripStr, 0.1f, 1.5f, "%.2f")) { config.RainRippleStrength = ripStr; changed = true; }
+                }
+                var lensOn = config.LensRaindropsEnabled;
+                if (ImGui.Checkbox("r16 屋檐感知镜头滑落雨滴（直连 FF14 3D 顶视屋顶图，进屋/屋檐下秒停）", ref lensOn)) { config.LensRaindropsEnabled = lensOn; changed = true; }
+                if (config.LensRaindropsEnabled)
+                {
+                    ImGui.TextDisabled($"3D 屋顶图：{hook.Ssgi.RoofMapInfo}");
+                    var lensStr = config.LensRaindropStrength;
+                    if (ImGui.SliderFloat("镜头雨滴折射强度", ref lensStr, 0.1f, 1.5f, "%.2f")) { config.LensRaindropStrength = lensStr; changed = true; }
+                }
             }
         }
 

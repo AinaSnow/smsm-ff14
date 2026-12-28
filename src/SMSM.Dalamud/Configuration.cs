@@ -186,10 +186,23 @@ public sealed class Configuration : IPluginConfiguration
     public bool ObjectMotionBlurEnabled { get; set; } = false;
     public float ObjectMotionBlurStrength { get; set; } = 0.75f;
 
+    // r16 Dynamic Realistic Rain (Puddle Ripples + 3D Roof-Aware Sliding Lens Raindrops)
+    public bool RainRipplesEnabled { get; set; } = true;
+    public float RainRippleStrength { get; set; } = 0.75f;
+    public bool LensRaindropsEnabled { get; set; } = false;
+    public float LensRaindropStrength { get; set; } = 0.65f;
+
+    // r16 160x90x64 3D Froxel Volumetric Fog (Sun Mie + 3 Virtual Studio Rig Lights scattering)
+    public bool FroxelFogEnabled { get; set; } = false;
+    public float FroxelDensity { get; set; } = 0.45f;
+    public float FroxelAnisotropy { get; set; } = 0.68f;
+    public float FroxelLightScatter { get; set; } = 0.85f;
+    public float FroxelNoiseFlow { get; set; } = 0.45f;
+
     // r14 Screen-Space Skin Subsurface Scattering (SSSS, driven by FF14 G-Buffer t4.b)
     public bool SsssEnabled { get; set; } = true;
-    public float SsssIntensity { get; set; } = 0.55f;
-    public float SsssRadius { get; set; } = 1.15f;
+    public float SsssIntensity { get; set; } = 0.40f;
+    public float SsssRadius { get; set; } = 1.10f;
 
     // r14 3D Local Subject / Background / Sky Exposure Mask (backlit portrait lifesaver)
     public bool LocalMaskEnabled { get; set; } = false;
@@ -267,9 +280,18 @@ public sealed class Configuration : IPluginConfiguration
         SsrTemporalBlend = 0.80f;
         ObjectMotionBlurEnabled = false;
         ObjectMotionBlurStrength = 0.75f;
+        RainRipplesEnabled = true;
+        RainRippleStrength = 0.75f;
+        LensRaindropsEnabled = false;
+        LensRaindropStrength = 0.65f;
+        FroxelFogEnabled = false;
+        FroxelDensity = 0.45f;
+        FroxelAnisotropy = 0.68f;
+        FroxelLightScatter = 0.85f;
+        FroxelNoiseFlow = 0.45f;
         SsssEnabled = true;
-        SsssIntensity = 0.55f;
-        SsssRadius = 1.15f;
+        SsssIntensity = 0.40f;
+        SsssRadius = 1.10f;
         LocalMaskEnabled = false;
         LocalMaskRadius = 2.6f;
         LocalMaskFeather = 1.2f;
@@ -295,6 +317,8 @@ public sealed class Configuration : IPluginConfiguration
         ComputeDofEnabled = false;
         SsrEnabled = false;
         SsssEnabled = false;
+        FroxelFogEnabled = false;
+        LensRaindropsEnabled = false;
     }
 
     public void ApplyCinemaPortraitPreset()
@@ -316,8 +340,8 @@ public sealed class Configuration : IPluginConfiguration
         Vignette = 0.25f;
         SplitStrength = 0.25f;
         SsssEnabled = true;
-        SsssIntensity = 0.75f;
-        SsssRadius = 1.30f;
+        SsssIntensity = 0.52f;
+        SsssRadius = 1.20f;
     }
 
     /// <summary>
@@ -335,7 +359,7 @@ public sealed class Configuration : IPluginConfiguration
         day.ApplyDefaultPreset();
         day.SsgiEnabled = true; day.SsgiBounceIntensity = 0.80f; day.SsgiAoIntensity = 0.65f;
         day.ContactShadowEnabled = true; day.ContactShadowIntensity = 0.42f;
-        day.SsssEnabled = true; day.SsssIntensity = 0.55f; day.SsssRadius = 1.15f;
+        day.SsssEnabled = true; day.SsssIntensity = 0.40f; day.SsssRadius = 1.10f;
         day.GodRayEnabled = true; day.GodRayIntensity = 0.50f; day.GodRayColor = new Vector3(1.0f, 0.88f, 0.68f);
         day.FogEnabled = true; day.FogDensity = 0.08f; day.FogStartDist = 28f; day.FogMaxOpacity = 0.18f;
         day.FogColor = new Vector3(0.68f, 0.78f, 0.90f); day.FogHeightFalloff = 0.75f;
@@ -352,7 +376,7 @@ public sealed class Configuration : IPluginConfiguration
         dusk.ApplyDefaultPreset();
         dusk.SsgiEnabled = true; dusk.SsgiBounceIntensity = 0.95f; dusk.SsgiAoIntensity = 0.68f;
         dusk.ContactShadowEnabled = true; dusk.ContactShadowIntensity = 0.45f;
-        dusk.SsssEnabled = true; dusk.SsssIntensity = 0.68f; dusk.SsssRadius = 1.25f;
+        dusk.SsssEnabled = true; dusk.SsssIntensity = 0.48f; dusk.SsssRadius = 1.15f;
         dusk.GodRayEnabled = true; dusk.GodRayIntensity = 0.82f; dusk.GodRayColor = new Vector3(1.0f, 0.78f, 0.48f);
         dusk.FogEnabled = true; dusk.FogDensity = 0.12f; dusk.FogStartDist = 24f; dusk.FogMaxOpacity = 0.24f;
         dusk.FogColor = new Vector3(0.92f, 0.66f, 0.42f); dusk.FogHeightFalloff = 0.70f;
@@ -369,7 +393,7 @@ public sealed class Configuration : IPluginConfiguration
         night.ApplyDefaultPreset();
         night.SsgiEnabled = true; night.SsgiBounceIntensity = 1.10f; night.SsgiAoIntensity = 0.72f;
         night.ContactShadowEnabled = true; night.ContactShadowIntensity = 0.45f;
-        night.SsssEnabled = true; night.SsssIntensity = 0.55f; night.SsssRadius = 1.15f;
+        night.SsssEnabled = true; night.SsssIntensity = 0.38f; night.SsssRadius = 1.10f;
         night.GodRayEnabled = true; night.GodRayIntensity = 0.45f; night.GodRayColor = new Vector3(0.72f, 0.84f, 1.0f);
         night.FogEnabled = true; night.FogDensity = 0.12f; night.FogStartDist = 22f; night.FogMaxOpacity = 0.22f;
         night.FogColor = new Vector3(0.18f, 0.28f, 0.48f); night.FogHeightFalloff = 0.72f;
@@ -386,7 +410,7 @@ public sealed class Configuration : IPluginConfiguration
         rain.ApplyDefaultPreset();
         rain.SsgiEnabled = true; rain.SsgiBounceIntensity = 0.90f; rain.SsgiAoIntensity = 0.75f;
         rain.ContactShadowEnabled = true; rain.ContactShadowIntensity = 0.48f;
-        rain.SsssEnabled = true; rain.SsssIntensity = 0.50f; rain.SsssRadius = 1.10f;
+        rain.SsssEnabled = true; rain.SsssIntensity = 0.36f; rain.SsssRadius = 1.05f;
         rain.GodRayEnabled = false;
         rain.FogEnabled = true; rain.FogDensity = 0.14f; rain.FogStartDist = 20f; rain.FogMaxOpacity = 0.24f;
         rain.FogColor = new Vector3(0.42f, 0.50f, 0.62f); rain.FogHeightFalloff = 0.68f;

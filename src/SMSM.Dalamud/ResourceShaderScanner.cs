@@ -244,6 +244,48 @@ public sealed unsafe class ResourceShaderScanner
         if (psCount <= 0)
             return;
 
+        // r16: passively observe FF14's native 3D top-down Roof Map (g_RoofSampler.T + g_RoofMatrix) from weather.shpk!
+        if (fileName.Equals("shader/sm5/shpk/weather.shpk", StringComparison.OrdinalIgnoreCase))
+        {
+            var roofPsCount = 0;
+            for (var i = 0; i < psCount; i++)
+            {
+                var wps = pkg->PixelShaders.Vector[i].Value;
+                if (wps == null || wps->DirectXObject == null)
+                    continue;
+                (uint srvSlot, uint matSlot) = i switch
+                {
+                    0 or 2 or 4 or 8 => (0u, 1u),
+                    1 or 3 or 5 or 9 => (1u, 2u),
+                    6 or 10 => (1u, 1u),
+                    7 or 11 => (2u, 2u),
+                    _ => (0u, 1u),
+                };
+                if (hook.RegisterWeatherRoofPixelShader((nint)wps->DirectXObject, srvSlot, matSlot))
+                    roofPsCount++;
+            }
+
+            var vsCount = (int)pkg->VertexShaders.Vector.LongCount;
+            var roofVsCount = 0;
+            for (var v = 0; v < vsCount; v++)
+            {
+                var wvs = pkg->VertexShaders.Vector[v].Value;
+                if (wvs == null || wvs->DirectXObject == null)
+                    continue;
+                var vsRoofSlot = v switch
+                {
+                    0 => 2u,
+                    1 or 2 or 4 or 5 => 3u,
+                    _ => 4u,
+                };
+                if (hook.RegisterWeatherRoofVertexShader((nint)wvs->DirectXObject, vsRoofSlot))
+                    roofVsCount++;
+            }
+            if (roofPsCount > 0 || roofVsCount > 0)
+                _log.Information($"[SMSM] Registered r16 native 3D Roof Map observer (weather.shpk: ps={roofPsCount}, vs={roofVsCount})");
+            return;
+        }
+
         // Record unique deferred-lighting pixel shader candidate pointers (inventory only; counted separately from replacement matches).
         // Runtime G-Buffer capture is triggered by replaced "shadows" shaders and the universal OnBeforeDraw fallback.
         if (fileName.Contains("lighting", StringComparison.OrdinalIgnoreCase) ||

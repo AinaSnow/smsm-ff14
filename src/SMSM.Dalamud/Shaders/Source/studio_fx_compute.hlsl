@@ -3,7 +3,7 @@
 
 cbuffer Camera : register(b0)
 {
-    float4 camera[22]; // 0..2 = View, 3..5 = InvView, 14..17 = InvProj, 18..21 = Proj
+    float4 camera[60]; // 0..2=View, 3..5=InvView, 14..17=InvProj, 18..21=Proj, 48..51=CurClipToPrevClip, 58=TaaJitter
 }
 
 cbuffer StudioAtmoParams : register(b1)
@@ -52,7 +52,11 @@ cbuffer StudioAtmoParams : register(b1)
     float  LocalSkyEv;        // -1.5..+1.5 EV exposure for sky
     float  ObjectMotionBlur;  // r15 0..1.5 cinematic per-object motion blur (net velocity = sVelocity - camVelocity)
     float  HasVelocityTex;    // >0.5 when FF14 native sVelocity.T (t6) + PrevCamera (b3) are bound
-    float  PadM;
+    float  ElapsedTime;       // r16 smooth clock (seconds) for sliding lens raindrops
+    float  LensRainAmount;    // r16 0..1.5 roof-aware sliding raindrops on lens outer edges
+    float  FroxelEnable;      // r16 >0.5 when 160x90x64 3D Froxel volumetric fog Texture3D is bound at t7
+    float  HasRoofMap;        // r16 >0.5 when FF14 native weather.shpk 3D Roof Map (t8 + b4 + b5) is bound
+    float  PadR0;
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -63,6 +67,16 @@ cbuffer LightDrawParam : register(b2)
 cbuffer PrevCamera : register(b3)
 {
     float4 prevCam[22];   // 0..2 = PrevView, 18..21 = PrevProj (for subtracting pure camera motion!)
+}
+
+cbuffer RoofMatrixCb : register(b4)
+{
+    float4 RoofMatrix[4]; // FF14 weather.shpk g_RoofMatrix (View Space -> Top-Down Roof Clip Space)
+}
+
+cbuffer RoofMatParamCb : register(b5)
+{
+    float4 RoofMatParam[4]; // FF14 weather.shpk g_MaterialParam (row 3 .xy selects active roof channels)
 }
 
 struct Ff14ShaderTypeParam
@@ -90,6 +104,8 @@ Texture2D<float4> MaterialTex : register(t3); // FF14 g_SamplerGBuffer1 (r=matId
 Texture2D<float4> AlbedoTex   : register(t4); // FF14 g_SamplerGBuffer2 (rgb=unlit albedo)
 StructuredBuffer<Ff14ShaderTypeParam> ShaderTypeTable : register(t5); // FF14 t2 g_ShaderTypeParameter (stride 128B)
 Texture2D<float4> VelocityTex : register(t6); // FF14 sVelocity.T (prevUV - curUV, camera + object)
+Texture3D<float4> FroxelTex   : register(t7); // r16 160x90x64 3D Froxel volumetric fog (rgb=scatter, a=transmittance)
+Texture2D<float4> RoofMapTex  : register(t8); // r16 FF14 native weather.shpk g_RoofSampler.T (3D top-down roof map)
 SamplerState LinearClamp      : register(s0);
 
 struct DecodedMaterial
@@ -183,6 +199,213 @@ float Ign(float2 p)
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
 
+float Hash21W(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float ValueNoise2W(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return lerp(
+        lerp(Hash21W(i), Hash21W(i + float2(1, 0)), f.x),
+        lerp(Hash21W(i + float2(0, 1)), Hash21W(i + float2(1, 1)), f.x),
+        f.y);
+}
+
+// Helper: evaluate one point in FF14's native 3D top-down Roof Map (weather.shpk).
+float SampleFf14RoofOpenAt(float3 viewPosOffset)
+{
+    float4 camV = float4(viewPosOffset, 1.0);
+    float4 rc = float4(
+        dot(RoofMatrix[0], camV),
+        dot(RoofMatrix[1], camV),
+        dot(RoofMatrix[2], camV),
+        dot(RoofMatrix[3], camV));
+    if (abs(rc.w) <= 1e-5)
+        return 1.0;
+
+    float3 rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
+    if (!all(rCoord.xy > 0.005) || !all(rCoord.xy < 0.995))
+        return 1.0;
+
+    float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, rCoord.xy, 0.0).xy, 1e-4, 0.9999);
+    // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
+    float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
+    float2 chW = RoofMatParam[3].xy;
+    float roofH = (dot(chW, chW) > 1e-4) ? dot(chW, decR) : decR.x;
+    return smoothstep(-0.004, 0.006, roofH - rCoord.z);
+}
+
+// Helper: one layer of photorealistic gravity-sliding glass teardrops + evaporating wake micro-beads (aspect-corrected!).
+void EvalSlidingDropLayer(float2 uv, float aspect, float2 gridDim, float speed, float seed, float densityThresh, inout float2 refrSum, inout float maskSum, inout float rimDarkSum, inout float specSum)
+{
+    float2 aUv = float2(uv.x * aspect, uv.y);
+    float2 st = aUv * gridDim;
+    float colId = floor(st.x);
+    float colH = Hash21W(float2(colId + seed * 17.3, 13.7 + seed * 5.1));
+    if (colH < densityThresh)
+        return;
+
+    // Intermittent stop-start gravity slip (real water clings to glass, builds weight, then slides down!).
+    float tBase = ElapsedTime * speed * (0.65 + 0.65 * frac(colH * 7.3)) + colH * 37.0;
+    float tSlide = tBase + sin(tBase * 2.1 + colH * 9.0) * 0.34;
+    st.y -= tSlide;
+
+    float2 cell = floor(st);
+    float2 local = frac(st) - 0.5;
+    float cellH = Hash21W(cell + float2(seed * 41.7, 19.3));
+    if (cellH < 0.45)
+        return;
+
+    // Gentle organic sinuous track as the drop meanders down the glass.
+    float wTrack = (frac(cellH * 11.7) - 0.5) * 0.44 + sin((aUv.y * 14.0 + cellH * 20.0)) * 0.075 * sin(aUv.y * 31.0 + colH * 9.0);
+    float dropY = sin(tBase * 2.1 + cellH * 13.0) * 0.24;
+
+    // Crisp liquid-meniscus teardrop silhouette (razor-sharp water edge, NEVER a blurry smudge cloud!).
+    float2 dMain = float2(local.x - wTrack, (local.y - dropY) * 1.38);
+    float rBase = lerp(0.11, 0.17, frac(cellH * 5.9));
+    float neckTaper = 1.0 + saturate(-dMain.y * 2.4) * 0.58;
+    float2 dShape = float2(dMain.x * neckTaper, dMain.y);
+    float rDrop = length(dShape);
+    // Razor-sharp 1-2px anti-aliased surface tension edge (0.86..1.0 instead of blurry 0.48..1.0!).
+    float mainMask = smoothstep(rBase, rBase * 0.85, rDrop);
+    if (mainMask > 0.001)
+    {
+        float2 n2 = dShape / max(rBase, 0.02);
+        float rn = saturate(length(n2));
+        float domeZ = sqrt(max(1.0 - rn * rn, 0.02));
+        // Tight local optical refraction (~10-16px max, NEVER pulling distant NPCs 80px away!).
+        refrSum += n2 * domeZ * mainMask * 0.011;
+        maskSum = max(maskSum, mainMask);
+        // Real water surface-tension meniscus ring (subtle dark rim right at outer edge + crisp wet highlight!).
+        float meniscus = smoothstep(0.62, 0.96, rn) * mainMask;
+        rimDarkSum = max(rimDarkSum, meniscus * 0.30);
+        float3 n3 = normalize(float3(-n2.x, -n2.y, domeZ));
+        float upperSpec = pow(saturate(dot(n3, normalize(float3(0.32, 0.62, 0.72)))), 28.0);
+        float lowerCaustic = pow(saturate(n2.y * 1.15), 2.5) * meniscus;
+        specSum += (upperSpec * 0.75 + lowerCaustic * 0.45) * mainMask;
+    }
+
+    // Tiny crisp evaporating trailing micro-beads left in the wet wake ABOVE the sliding teardrop.
+    if (local.y < dropY)
+    {
+        float trailFade = saturate(1.0 - (dropY - local.y) * 2.3);
+        float2 trCell = float2(local.x - wTrack, frac((local.y - dropY) * 5.2) - 0.5);
+        float trIdx = floor((local.y - dropY) * 5.2);
+        float trH = Hash21W(cell + float2(trIdx * 7.1, seed * 29.3));
+        if (trH > 0.36 && trailFade > 0.08)
+        {
+            float trR = lerp(0.038, 0.062, frac(trH * 4.3)) * trailFade;
+            float2 dTr = float2(trCell.x, trCell.y * 0.20 * 5.2);
+            float trLen = length(dTr);
+            float trM = smoothstep(trR, trR * 0.78, trLen);
+            if (trM > 0.001)
+            {
+                float2 tn = dTr / max(trR, 0.01);
+                refrSum += tn * trM * 0.005;
+                maskSum = max(maskSum, trM * 0.90);
+                rimDarkSum = max(rimDarkSum, smoothstep(0.65, 0.96, length(tn)) * trM * 0.22);
+                specSum += pow(saturate(dot(normalize(float3(-tn.x, -tn.y, 0.65)), normalize(float3(0.32, 0.62, 0.72)))), 22.0) * trM * 0.55;
+            }
+        }
+    }
+}
+
+// r16 True 3D Roof-Aware Optical Lens Raindrops (9-tap spatial roof fade + crisp meniscus glass teardrops).
+float3 ApplyLensRaindrops(float3 curLin, float2 uv, float amount)
+{
+    float roofOpen = 1.0;
+    if (HasRoofMap > 0.5)
+    {
+        // 9-tap 3D spatial Gaussian around the camera lens (±1.4m): smoothly fades droplets as you walk indoors/under eaves!
+        static const float Offsets[3] = { -1.4, 0.0, 1.4 };
+        static const float Weights[3] = { 0.25, 0.50, 0.25 };
+        float openAcc = 0.0;
+        [unroll] for (int ix = 0; ix < 3; ++ix)
+        {
+            [unroll] for (int iz = 0; iz < 3; ++iz)
+            {
+                float w = Weights[ix] * Weights[iz];
+                openAcc += SampleFf14RoofOpenAt(float3(Offsets[ix], 0.25, Offsets[iz])) * w;
+            }
+        }
+        roofOpen = smoothstep(0.05, 0.95, openAcc);
+    }
+    else
+    {
+        // Sunny manual-preview fallback when weather.shpk is inactive: upper-screen overhead depth check.
+        float dTop = max(DepthTex.SampleLevel(LinearClamp, float2(0.5, 0.06), 0.0).x,
+                     max(DepthTex.SampleLevel(LinearClamp, float2(0.28, 0.08), 0.0).x,
+                         DepthTex.SampleLevel(LinearClamp, float2(0.72, 0.08), 0.0).x));
+        roofOpen = 1.0 - smoothstep(0.012, 0.032, dTop);
+    }
+
+    // Keep center gameplay & character 100% spotless; crisp glass beads only along outer lens edges.
+    float edgeMask = smoothstep(0.38, 0.78, length((uv - 0.5) * float2(1.42, 1.0)));
+    float effAmt = saturate(amount) * roofOpen * edgeMask;
+    if (effAmt <= 0.01)
+        return curLin;
+
+    float aspect = InvFullRes.y / max(InvFullRes.x, 1e-6);
+    float2 refrSum = float2(0.0, 0.0);
+    float maskSum = 0.0;
+    float rimDarkSum = 0.0;
+    float specSum = 0.0;
+
+    // Layer 0: crisp medium sliding teardrops with tiny evaporating micro-trail.
+    EvalSlidingDropLayer(uv, aspect, float2(10.5, 5.8), 0.22, 1.0, 0.42, refrSum, maskSum, rimDarkSum, specSum);
+    // Layer 1: smaller fine sliding drops.
+    EvalSlidingDropLayer(uv + float2(0.13, 0.27), aspect, float2(17.5, 9.6), 0.16, 2.0, 0.48, refrSum, maskSum, rimDarkSum, specSum);
+
+    // Layer 2: tiny crisp glistening rain mist beads near outer glass corners.
+    {
+        float2 mSt = float2(uv.x * aspect, uv.y) * float2(28.0, 28.0);
+        float2 mCell = floor(mSt);
+        float2 mF = frac(mSt) - 0.5;
+        float mh = Hash21W(mCell + float2(73.1, 19.7));
+        if (mh > 0.68)
+        {
+            float life = sin(ElapsedTime * (0.45 + 0.35 * frac(mh * 5.1)) + mh * 29.0);
+            float mVis = smoothstep(0.15, 0.75, life);
+            float2 jitter = (float2(frac(mh * 13.7), frac(mh * 29.3)) - 0.5) * 0.55;
+            float2 dm = mF - jitter;
+            float mr = lerp(0.07, 0.13, frac(mh * 9.1)) * mVis;
+            float mLen = length(dm);
+            float mMask = smoothstep(mr, mr * 0.78, mLen) * mVis;
+            if (mMask > 0.001)
+            {
+                float2 mn = dm / max(mr, 0.01);
+                refrSum += mn * mMask * 0.005;
+                maskSum = max(maskSum, mMask * 0.85);
+                rimDarkSum = max(rimDarkSum, smoothstep(0.65, 0.96, length(mn)) * mMask * 0.20);
+                specSum += pow(saturate(dot(normalize(float3(-mn.x, -mn.y, 0.68)), normalize(float3(0.32, 0.62, 0.72)))), 22.0) * mMask * 0.48;
+            }
+        }
+    }
+
+    if (maskSum > 0.002)
+    {
+        // Clamp local refraction tightly (<= 0.013 UV) so droplets NEVER pull distant characters into a blurry ghost!
+        float2 clampedRefr = refrSum * saturate(amount);
+        float rLen = length(clampedRefr);
+        if (rLen > 0.013)
+            clampedRefr *= (0.013 / rLen);
+        float2 refrUv = saturate(uv - clampedRefr * roofOpen);
+        float3 refrRaw = max(HdrSceneTex.SampleLevel(LinearClamp, refrUv, 0.0).rgb, 0.0);
+        float3 refrLin = refrRaw * refrRaw;
+        float refrLuma = dot(refrLin, float3(0.2126, 0.7152, 0.0722));
+        float3 glassCol = refrLin * (1.0 - rimDarkSum * effAmt)
+                        + float3(0.82, 0.91, 1.0) * (specSum * effAmt * (0.045 + refrLuma * 0.42));
+        curLin = lerp(curLin, glassCol, saturate(maskSum * roofOpen * edgeMask));
+    }
+    return curLin;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
@@ -235,7 +458,14 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (LocalMaskPreview > 0.5)
                 lin = lerp(lin, float3(0.95, 0.78, 0.25), 0.35);
         }
-        if (FogEnable > 0.5 && FogDensity > 0.001)
+        if (FroxelEnable > 0.5)
+        {
+            float4 fx = FroxelTex.SampleLevel(LinearClamp, float3(uv, 0.985), 0.0);
+            float horizonBand = smoothstep(0.24, 0.62, uv.y);
+            float fxTrans = lerp(1.0, fx.a, horizonBand);
+            lin = lin * fxTrans + fx.rgb * horizonBand;
+        }
+        else if (FogEnable > 0.5 && FogDensity > 0.001)
         {
             float horizonBand = smoothstep(0.28, 0.62, uv.y);
             float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
@@ -243,6 +473,8 @@ void main(uint3 tid : SV_DispatchThreadID)
             float3 fogLin = FogColor * FogColor * 0.28;
             lin = lerp(lin, fogLin, skyFogAmt);
         }
+        if (LensRainAmount > 0.01)
+            lin = ApplyLensRaindrops(lin, uv, LensRainAmount);
         OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), 1.0);
         return;
     }
@@ -392,22 +624,22 @@ void main(uint3 tid : SV_DispatchThreadID)
                 sssW += w;
             }
             float3 diffused = sssAccum / max(sssW, 1e-4);
-            // Physical skin RGB scattering profile: crimson penetrates deepest, green medium, blue stays sharp.
-            float3 scatterProfile = float3(0.85, 0.32, 0.16) * saturate(SsssIntensity * 0.72) * skinWeight;
+            // Natural creamy-peach skin scattering profile (FF14 already runs base SSS; avoid overly red/sunburned cheeks).
+            float3 scatterProfile = float3(0.72, 0.44, 0.26) * saturate(SsssIntensity * 0.65) * skinWeight;
             float3 sssResult = lerp(lin, diffused, scatterProfile);
 
-            // Subtle warm translucent glow along shadow terminators & backlit ears/cheeks/fingers.
+            // Delicate warm-peach translucency along shadow terminators & backlit ears/cheeks/fingers.
             float3 sunV = float3(dot(camera[0].xyz, SunWorldDir), dot(camera[1].xyz, SunWorldDir), dot(camera[2].xyz, SunWorldDir));
             sunV *= rsqrt(max(dot(sunV, sunV), 1e-8));
             float ndotl = dot(viewNormal, sunV);
-            float terminator = exp(-pow((ndotl - 0.05) * 2.8, 2.0));
+            float terminator = exp(-pow((ndotl - 0.05) * 3.0, 2.0));
             float backWrap = pow(saturate(dot(-viewDir, sunV)), 3.0) * pow(saturate(1.0 - abs(dot(viewNormal, viewDir))), 1.5);
             float3 albedoTint = (HasAlbedoTex > 0.5)
                 ? max(AlbedoTex.SampleLevel(LinearClamp, uv, 0.0).rgb, 0.08)
                 : saturate(baseSqrt * 1.1);
-            float3 warmScatter = float3(1.0, 0.28, 0.14) * (albedoTint * albedoTint);
+            float3 warmScatter = float3(1.0, 0.56, 0.38) * (albedoTint * albedoTint);
             float lum = dot(lin, float3(0.2126, 0.7152, 0.0722));
-            sssResult += warmScatter * ((terminator * 0.16 + backWrap * 0.35) * SsssIntensity * skinWeight * (0.25 + 0.75 * saturate(lum * 1.5)));
+            sssResult += warmScatter * ((terminator * 0.065 + backWrap * 0.18) * SsssIntensity * skinWeight * (0.25 + 0.75 * saturate(lum * 1.5)));
             lin = max(sssResult, 0.0);
         }
     }
@@ -429,42 +661,43 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    // 2.9 r15 Cinematic Per-Object Motion Blur (subtract camera motion from FF14 native sVelocity -> zero 3D nausea!).
-    // Spinning the camera produces zero blur; sprinting, sword swings & spells trail crisply with depth protection.
+    // 2.9 r15 Cinematic Per-Object Motion Blur (uses FF14's BIT-EXACT camera[48..51] + camera[58].xy from ScreenSpaceVelocity!).
+    // Spinning camera in place produces ZERO blur; only genuine moving limbs/skirts/weapons trail smoothly!
     if (ObjectMotionBlur > 0.001 && HasVelocityTex > 0.5)
     {
         float2 totalVel = VelocityTex.SampleLevel(LinearClamp, uv, 0.0).xy;
         if (!any(isnan(totalVel)) && !any(isinf(totalVel)) && dot(totalVel, totalVel) < 0.25)
         {
-            // Compute pure static-world camera velocity at this exact 3D worldPos.
-            float4 w4 = float4(worldPos, 1.0);
-            float3 pvp = float3(dot(prevCam[0], w4), dot(prevCam[1], w4), dot(prevCam[2], w4));
-            float4 p4 = float4(pvp, 1.0);
-            float pw = dot(prevCam[21], p4);
-            if (pw > 1e-4)
+            // Exact ScreenSpaceVelocity.shcd formula: curClip -> prevClip via camera[48..51] + camera[58].xy TAA jitter!
+            float4 clipCur = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(rawDepth, 1e-5), 1.0);
+            float pw = dot(camera[51], clipCur);
+            if (abs(pw) > 1e-4)
             {
-                float2 pndc = float2(dot(prevCam[18], p4), dot(prevCam[19], p4)) / pw;
-                float2 prevCamUV = float2(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
-                float2 camVel = prevCamUV - uv;
-                float2 objVel = totalVel - camVel;
+                float2 pndc = float2(dot(camera[48], clipCur), dot(camera[49], clipCur)) / pw;
+                float2 exactCamVel = ((pndc - clipCur.xy) + camera[58].xy) * float2(0.5, -0.5);
+                float2 objVel = totalVel - exactCamVel;
+                float camSpeed = length(exactCamVel);
+                // Dynamic deadzone cancels tiny skinned-mesh vs depth-buffer residuals during rapid camera whip/spin!
+                float deadzone = 0.0025 + camSpeed * 0.30;
                 float speed = length(objVel);
-                if (speed > 0.0018)
+                if (speed > deadzone)
                 {
-                    float blurScale = clamp(speed * ObjectMotionBlur * 1.15, 0.0, 0.032) / speed;
+                    float effSpeed = speed - deadzone;
+                    float blurScale = clamp(effSpeed * ObjectMotionBlur * 1.15, 0.0, 0.026) / speed;
                     float2 dir = objVel * blurScale;
-                    float jitter = (Ign(float2(tid.xy)) - 0.5) * 0.35;
-                    float3 blurAccum = lin * 1.6;
-                    float blurW = 1.6;
-                    [unroll] for (int mb = -3; mb <= 3; ++mb)
+                    float jitter = Ign(float2(tid.xy)) - 0.5;
+                    float3 blurAccum = lin * 2.0;
+                    float blurW = 2.0;
+                    [unroll] for (int mb = -5; mb <= 5; ++mb)
                     {
                         if (mb == 0) continue;
-                        float fracStep = ((float)mb + jitter) / 3.0;
+                        float fracStep = ((float)mb + jitter) / 5.0;
                         float2 suv = saturate(uv + dir * fracStep);
                         float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
-                        // Allow moving foreground object to streak smoothly without pulling distant static background over it.
-                        float depthOk = saturate(1.0 - smoothstep(0.0, 0.04, abs(sd - rawDepth) / max(rawDepth, 0.0005)) * 0.65);
+                        // Strict depth equality prevents bright character clothes from bleeding outward onto dark backgrounds!
+                        float depthOk = 1.0 - smoothstep(0.002, 0.018, abs(sd - rawDepth) / max(rawDepth, 0.0005));
                         float3 sRaw = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
-                        float w = (1.0 - abs(fracStep) * 0.45) * depthOk;
+                        float w = (1.0 - abs(fracStep) * 0.55) * depthOk;
                         blurAccum += (sRaw * sRaw) * w;
                         blurW += w;
                     }
@@ -474,8 +707,15 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    // 3. 3D Depth & Height Atmosphere Fog (exponential distance fog with vertical fade).
-    if (FogEnable > 0.5 && FogDensity > 0.001)
+    // 3. 3D Volumetric Fog: prefer r16 160x90x64 3D Froxel Texture3D when enabled, else classic exponential height fog.
+    if (FroxelEnable > 0.5)
+    {
+        // Exponential slice inverse: log2(dist / 0.5) / log2(240.0), where log2(240.0) = 7.9068906.
+        float sliceU = saturate(log2(max(dist, 0.5) * 2.0) * (1.0 / 7.9068906));
+        float4 fx = FroxelTex.SampleLevel(LinearClamp, float3(uv, sliceU), 0.0);
+        lin = lin * fx.a + fx.rgb;
+    }
+    else if (FogEnable > 0.5 && FogDensity > 0.001)
     {
         float dAfterStart = max(dist - FogStartDist, 0.0);
         float expFog = 1.0 - exp(-dAfterStart * FogDensity * 0.014);
@@ -486,6 +726,10 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 fogLin = FogColor * FogColor * 0.28;
         lin = lerp(lin, fogLin, fogAmt);
     }
+
+    // 4. r16 Roof-Aware Lens Raindrops (applied before ToneMapping & UI so HUD stays 100% clean).
+    if (LensRainAmount > 0.01)
+        lin = ApplyLensRaindrops(lin, uv, LensRainAmount);
 
     OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), 1.0);
 }

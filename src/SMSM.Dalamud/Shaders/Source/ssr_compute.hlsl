@@ -24,7 +24,8 @@ cbuffer SsrParams : register(b1)
     float  HasAlbedoTex;         // >0.5 when FF14 t5 AlbedoTex is bound at t4
     float  AutoRainRoofAware;    // >0.5 = modulate automatic rain puddles with FF14 native roof-occluded wetness (t4.a)
     float  HasShaderTypeTable;   // >0.5 = FF14 t2 g_ShaderTypeParameter + cb3 g_LightDrawParam bound
-    float2 Pad;
+    float  ElapsedTime;          // r16 smooth animation clock (seconds) for live raindrop ripples
+    float  RippleStrength;       // r16 0..1.5 animated concentric raindrop puddle ripples + eave splash zone
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -109,10 +110,44 @@ float ValueNoise(float2 p)
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
-float PuddleNoise(float2 worldXZ)
+float PuddleNoise(float2 worldXZ, float wetness)
 {
-    float n = ValueNoise(worldXZ * 0.22) * 0.65 + ValueNoise(worldXZ * 0.65) * 0.35;
-    return smoothstep(0.36, 0.68, n);
+    // Multi-frequency depression noise: stone cracks & low pockets fill first, then expand into linked puddles in heavy rain.
+    float n = ValueNoise(worldXZ * 0.20) * 0.58 + ValueNoise(worldXZ * 0.58) * 0.28 + ValueNoise(worldXZ * 1.45) * 0.14;
+    float fillShift = lerp(0.14, -0.10, saturate(wetness));
+    return smoothstep(0.38 + fillShift, 0.62 + fillShift, n);
+}
+
+// r16 Animated Concentric Raindrop Ripples in world XZ space (2 staggered organic drop grids).
+float2 ComputeRainRippleNormal(float2 worldXZ, float t, float splashBoost, out float ringCrest)
+{
+    float2 grad = float2(0.0, 0.0);
+    ringCrest = 0.0;
+    [unroll] for (int layer = 0; layer < 2; ++layer)
+    {
+        float scale = (layer == 0) ? 1.55 : 2.55;
+        float speed = ((layer == 0) ? 1.15 : 1.55) * lerp(1.0, 1.30, splashBoost);
+        float2 p = worldXZ * scale + float2(layer * 17.3, layer * 31.7);
+        float2 cell = floor(p);
+        float2 local = frac(p) - 0.5;
+
+        float h1 = Hash21(cell + layer * 43.1);
+        float h2 = Hash21(cell * 1.73 + 9.2 + layer * 19.7);
+        float2 dropCenter = (float2(h1, h2) - 0.5) * 0.50;
+        float phase = frac(t * speed + h1 * 7.13 + h2 * 3.71);
+
+        float2 dVec = local - dropCenter;
+        float dist = length(dVec);
+        float radius = phase * 0.48;
+        float ringDist = dist - radius;
+        // Crisp expanding concentric wave wide enough to read cleanly at half-res without aliasing.
+        float envelope = exp(-ringDist * ringDist * 78.0) * (1.0 - phase) * smoothstep(0.0, 0.06, phase);
+        float wave = sin(ringDist * 36.0) * envelope;
+        float lw = (layer == 0 ? 1.0 : 0.78);
+        grad += (dVec / max(dist, 0.005)) * wave * lw;
+        ringCrest += max(wave, 0.0) * lw;
+    }
+    return grad;
 }
 
 float InterleavedGradientNoise(float2 pos)
@@ -187,7 +222,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    float surfaceMask = (GroundOnly > 0.5) ? smoothstep(0.84, 0.95, worldNormal.y) : 1.0;
+    // Real rain puddles only pool on level/flat ground (slope < ~15°), never on sloped flowerbeds or hills!
+    float surfaceMask = (GroundOnly > 0.5) ? smoothstep(0.91, 0.975, worldNormal.y) : 1.0;
 
     // 1. Dry material reflections (PBR energy-conserving: true metals & very smooth marble/water/lacquer; subtle satin on wood).
     float dryMask = 0.0;
@@ -215,7 +251,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             wetBase = max(wetBase, nativeWet * surfaceMask * 0.85);
         }
-        wetBase *= (1.0 - skinOrHairMask) * (1.0 - grassReject * 0.88);
+        // Porous matte soil / flowerbeds / foliage (roughness > 0.84) absorb water instead of forming floating mirror puddles.
+        float porousReject = smoothstep(0.83, 0.94, roughness);
+        wetBase *= (1.0 - skinOrHairMask) * (1.0 - grassReject * 0.92) * (1.0 - porousReject * 0.85);
     }
 
     if (max(dryMask, wetBase) <= 0.005)
@@ -227,13 +265,31 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 viewPos = ReconstructViewPos(uv, centerDepth);
     float3 worldPos = ViewToWorldPos(viewPos);
 
-    // World-locked organic puddles: glossy mirror-like water pools on top of rain-soaked stone.
-    float puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz) : 1.0;
-    float wetBlend = wetBase * lerp(0.25, 1.0, puddle);
+    // World-locked organic puddles: depressions & stone cracks fill first, linking into mirror pools in heavy rain.
+    float puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz, saturate(Wetness)) : 1.0;
+    float wetBlend = wetBase * lerp(0.22, 1.0, puddle);
 
     // Flatten surface normal inside rain puddles, but preserve exact geometry normals on dry curved metal/armor!
     float flattenAmt = saturate(wetBlend * puddle * 0.90);
     float3 reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), flattenAmt));
+
+    // r16 Animated Raindrop Ripples inside outdoor puddles (amplified right along eave shelter edges for eave splash!).
+    float rippleCrestGlow = 0.0;
+    if (RippleStrength > 0.01 && wetBlend > 0.06 && worldNormal.y > 0.75)
+    {
+        float openSkyRain = useMat ? saturate(nativeWet * 1.15) : saturate(Wetness);
+        // Eave transition band (0.15 < nativeWet < 0.75) gets extra heavy splashing drips!
+        float eaveSplash = useMat ? (smoothstep(0.12, 0.38, nativeWet) * smoothstep(0.85, 0.48, nativeWet)) : 0.0;
+        float ripAmp = saturate(RippleStrength) * openSkyRain * saturate(wetBlend * 1.5) * (0.14 + 0.12 * eaveSplash);
+        if (ripAmp > 0.001)
+        {
+            float ringCrest = 0.0;
+            float2 ripGrad = ComputeRainRippleNormal(worldPos.xz, ElapsedTime, eaveSplash, ringCrest);
+            reflWorldNormal = normalize(reflWorldNormal + float3(ripGrad.x, 0.0, ripGrad.y) * ripAmp);
+            float distFade = saturate(1.0 - length(viewPos) / 28.0);
+            rippleCrestGlow = ringCrest * saturate(RippleStrength) * openSkyRain * wetBlend * puddle * distFade * (0.28 + 0.35 * eaveSplash);
+        }
+    }
     float3 viewNormal = normalize(float3(
         dot(camera[0].xyz, reflWorldNormal),
         dot(camera[1].xyz, reflWorldNormal),
@@ -352,9 +408,15 @@ void main(uint3 tid : SV_DispatchThreadID)
         prevPos = rayPos;
     }
 
-    // Combine wet puddle & dry material reflection weights cleanly.
+    // Combine wet puddle & dry material reflection weights cleanly + crisp sky-glint raindrop ripple rings.
     float combinedReflect = max(wetBlend, dryMask * 0.48);
     float finalBlend = saturate(hitFound * fresnel * combinedReflect * camFacingFade);
+    if (rippleCrestGlow > 0.002)
+    {
+        float3 skyRippleTint = lerp(float3(0.45, 0.56, 0.72), max(hitColor, float3(0.35, 0.45, 0.60)), saturate(hitFound));
+        hitColor = lerp(hitColor, skyRippleTint * 1.45, saturate(rippleCrestGlow * 0.85));
+        finalBlend = saturate(max(finalBlend, rippleCrestGlow * 0.52));
+    }
     if (any(isnan(hitColor)) || any(isinf(hitColor)) || isnan(finalBlend) || isinf(finalBlend))
     {
         hitColor = 0.0;

@@ -101,13 +101,23 @@ public struct StudioAtmoSettings
     public bool ObjectMotionBlurEnabled;
     public float ObjectMotionBlurStrength;
 
+    // r16 3D Roof-Aware Lens Raindrops & 160x90x64 3D Froxel Volumetric Fog
+    public float LensRainAmount;
+    public bool FroxelFogEnabled;
+    public float FroxelDensity;
+    public float FroxelAnisotropy;
+    public float FroxelLightScatter;
+    public float FroxelNoiseFlow;
+
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
         (FogEnabled && FogDensity > 0.001f) ||
+        (FroxelFogEnabled && FroxelDensity > 0.001f) ||
         (ContactShadowEnabled && ContactShadowIntensity > 0.001f) ||
         (SsssEnabled && SsssIntensity > 0.001f) ||
         (ObjectMotionBlurEnabled && ObjectMotionBlurStrength > 0.001f) ||
+        LensRainAmount > 0.005f ||
         LocalMaskEnabled ||
         DebugMaterialClassify ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;
@@ -148,6 +158,7 @@ public struct SsrSettings
     public float DryMaterialStrength;
     public bool AutoRainRoofAware;
     public float TemporalBlend;
+    public float RippleStrength;
 
     public readonly bool AnyActive =>
         Enabled && Strength > 0.001f &&
