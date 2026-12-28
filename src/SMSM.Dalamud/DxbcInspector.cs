@@ -617,6 +617,132 @@ public static class DxbcInspector
         }
     }
 
+    /// <summary>
+    /// Extracts the first valid DXBC container (PS or CS) from an FF14 .shcd file for read-only probing.
+    /// </summary>
+    public static bool TryExtractFirstDxbc(ReadOnlySpan<byte> fileData, out ReadOnlySpan<byte> dxbc, out string stageTag)
+    {
+        dxbc = ReadOnlySpan<byte>.Empty;
+        stageTag = string.Empty;
+        for (var offset = 0; offset <= fileData.Length - 32; offset++)
+        {
+            if (fileData[offset] != (byte)'D' ||
+                fileData[offset + 1] != (byte)'X' ||
+                fileData[offset + 2] != (byte)'B' ||
+                fileData[offset + 3] != (byte)'C')
+            {
+                continue;
+            }
+
+            var length = BinaryPrimitives.ReadUInt32LittleEndian(fileData.Slice(offset + 24, 4));
+            var chunkCount = BinaryPrimitives.ReadUInt32LittleEndian(fileData.Slice(offset + 28, 4));
+            if (length < 32 || length > (uint)(fileData.Length - offset) || chunkCount > (length - 32) / 4)
+                continue;
+
+            var stage = -1;
+            for (var i = 0; i < chunkCount; i++)
+            {
+                var chunkOffset = BinaryPrimitives.ReadUInt32LittleEndian(fileData.Slice(offset + 32 + i * 4, 4));
+                if (chunkOffset > length - 8)
+                {
+                    stage = -2;
+                    break;
+                }
+                var start = offset + (int)chunkOffset;
+                var size = BinaryPrimitives.ReadUInt32LittleEndian(fileData.Slice(start + 4, 4));
+                if (size > length - chunkOffset - 8)
+                {
+                    stage = -2;
+                    break;
+                }
+                var isShdrOrShex =
+                    fileData[start] == (byte)'S' &&
+                    fileData[start + 1] == (byte)'H' &&
+                    ((fileData[start + 2] == (byte)'D' && fileData[start + 3] == (byte)'R') ||
+                     (fileData[start + 2] == (byte)'E' && fileData[start + 3] == (byte)'X'));
+                if (isShdrOrShex && size >= 8)
+                {
+                    stage = (int)(BinaryPrimitives.ReadUInt32LittleEndian(fileData.Slice(start + 8, 4)) >> 16);
+                    break;
+                }
+            }
+
+            if (stage < 0)
+                continue;
+
+            stageTag = stage switch { 0 => "PS", 1 => "VS", 5 => "CS", _ => $"S{stage}" };
+            dxbc = fileData.Slice(offset, (int)length);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Extracts human-readable DXBC RDEF resource binding summaries (e.g. "t0=g_SamplerDepth", "b1=g_CameraParameter")
+    /// for read-only shader probing (r15 Motion Vector / TAA / FSR / DLSS discovery).
+    /// </summary>
+    public static List<string> ExtractNamedBindings(ReadOnlySpan<byte> dxbc)
+    {
+        var result = new List<string>();
+        if (dxbc.Length < 36 ||
+            dxbc[0] != (byte)'D' || dxbc[1] != (byte)'X' || dxbc[2] != (byte)'B' || dxbc[3] != (byte)'C')
+        {
+            return result;
+        }
+
+        var chunkCount = BinaryPrimitives.ReadUInt32LittleEndian(dxbc.Slice(28, 4));
+        if (chunkCount > 64)
+            return result;
+
+        for (uint i = 0; i < chunkCount; i++)
+        {
+            var offPos = (int)(32 + i * 4);
+            if (offPos + 4 > dxbc.Length)
+                break;
+
+            var chunkOffset = BinaryPrimitives.ReadUInt32LittleEndian(dxbc.Slice(offPos, 4));
+            if (chunkOffset + 8 > (uint)dxbc.Length)
+                continue;
+
+            var c = (int)chunkOffset;
+            if (dxbc[c] != (byte)'R' || dxbc[c + 1] != (byte)'D' || dxbc[c + 2] != (byte)'E' || dxbc[c + 3] != (byte)'F')
+                continue;
+
+            var chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(dxbc.Slice(c + 4, 4));
+            if (c + 8 + chunkSize > (uint)dxbc.Length || chunkSize < 28)
+                break;
+
+            var rdef = dxbc.Slice(c + 8, (int)chunkSize);
+            var bindCount = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(8, 4));
+            var bindOffset = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(12, 4));
+            if (bindCount == 0 || bindOffset >= (uint)rdef.Length)
+                break;
+
+            for (uint b = 0; b < bindCount && b < 64; b++)
+            {
+                var off = (int)(bindOffset + b * 32u);
+                if (off + 32 > rdef.Length)
+                    break;
+                var nameOff = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off, 4));
+                var resType = (int)BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off + 4, 4));
+                var bindPoint = BinaryPrimitives.ReadUInt32LittleEndian(rdef.Slice(off + 20, 4));
+                var name = ReadNullTermAscii(rdef, nameOff);
+                if (resType == 3) // skip samplers to keep probe output compact
+                    continue;
+                var prefix = resType switch
+                {
+                    0 => "b",
+                    2 or 5 or 7 => "t",
+                    4 or 6 or 8 => "u",
+                    _ => "r",
+                };
+                result.Add($"{prefix}{bindPoint}={name}");
+            }
+            break;
+        }
+        return result;
+    }
+
     private static bool ParseRdef(
         ReadOnlySpan<byte> rdef,
         List<DxbcResourceBinding> cbs,

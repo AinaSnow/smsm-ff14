@@ -17,11 +17,20 @@ cbuffer PrevCamera : register(b2)
     float4 prevCam[22]; // 0..2 = View, 18..21 = Proj
 }
 
-Texture2D<float4> RawSsgiTex  : register(t0);
-Texture2D<float4> DepthTex    : register(t1);
-Texture2D<float4> NormalTex   : register(t2);
-Texture2D<float4> PrevSsgiTex : register(t3);
-SamplerState LinearClamp      : register(s0);
+cbuffer MotionParams : register(b3)
+{
+    float HasVelocityTex;   // >0.5 when FF14 native sVelocity.T (prevUV - curUV) is bound at t4
+    float HasPrevDepthTex;  // >0.5 when FF14 native sDepthPrev.T is bound at t5
+    float2 PadMotion;
+}
+
+Texture2D<float4> RawSsgiTex   : register(t0);
+Texture2D<float4> DepthTex     : register(t1);
+Texture2D<float4> NormalTex    : register(t2);
+Texture2D<float4> PrevSsgiTex  : register(t3);
+Texture2D<float4> VelocityTex  : register(t4); // FF14 sVelocity.T (prevUV - curUV)
+Texture2D<float4> PrevDepthTex : register(t5); // FF14 sDepthPrev.T
+SamplerState LinearClamp       : register(s0);
 
 RWTexture2D<float4> OutBlur   : register(u0);
 
@@ -110,22 +119,49 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float4 curVal = weightSum > 1e-5 ? (accum / weightSum) : RawSsgiTex.SampleLevel(LinearClamp, uv, 0.0);
 
-    // Temporal Reprojection with soft neighborhood clamping (silky smooth static GI, zero character trails).
+    // Temporal Reprojection with FF14 native per-object Motion Vector (prevUV = uv + vel) + soft neighborhood clamping.
+    // Falls back cleanly to camera-matrix reprojection if native velocity is unavailable on a frame.
     if (HasHistory > 0.5 && TemporalBlend > 0.01)
     {
-        float3 worldPos = ReconstructCurWorldPos(uv, centerDepth);
-        float2 prevUV;
-        if (ProjectToPrevUV(worldPos, prevUV))
+        float2 prevUV = uv;
+        bool validReproj = false;
+        if (HasVelocityTex > 0.5)
         {
-            float4 prevVal = PrevSsgiTex.SampleLevel(LinearClamp, prevUV, 0.0);
-            if (!any(isnan(prevVal)) && !any(isinf(prevVal)))
+            float2 vel = VelocityTex.SampleLevel(LinearClamp, uv, 0.0).xy;
+            if (!any(isnan(vel)) && !any(isinf(vel)) && dot(vel, vel) < 0.25)
             {
-                float4 pad = max((maxNbr - minNbr) * 0.25, float4(0.03, 0.03, 0.03, 0.06));
-                float4 clampedPrev = clamp(prevVal, minNbr - pad, maxNbr + pad);
-                // Reduce temporal weight slightly if history diverged strongly (moving object disocclusion).
-                float diff = length(prevVal.rgb - clampedPrev.rgb) + abs(prevVal.a - clampedPrev.a);
-                float alpha = saturate(TemporalBlend) * saturate(1.0 - diff * 2.0);
-                curVal = lerp(curVal, clampedPrev, alpha);
+                prevUV = uv + vel;
+                validReproj = all(prevUV > 0.002) && all(prevUV < 0.998);
+            }
+        }
+        if (!validReproj)
+        {
+            float3 worldPos = ReconstructCurWorldPos(uv, centerDepth);
+            validReproj = ProjectToPrevUV(worldPos, prevUV);
+        }
+
+        if (validReproj)
+        {
+            float disoccWeight = 1.0;
+            if (HasPrevDepthTex > 0.5)
+            {
+                float prevD = PrevDepthTex.SampleLevel(LinearClamp, prevUV, 0.0).x;
+                float relD = abs(prevD - centerDepth) / max(centerDepth, 0.0005);
+                disoccWeight = saturate(1.0 - smoothstep(0.06, 0.20, relD));
+            }
+
+            if (disoccWeight > 0.02)
+            {
+                float4 prevVal = PrevSsgiTex.SampleLevel(LinearClamp, prevUV, 0.0);
+                if (!any(isnan(prevVal)) && !any(isinf(prevVal)))
+                {
+                    float4 pad = max((maxNbr - minNbr) * 0.25, float4(0.03, 0.03, 0.03, 0.06));
+                    float4 clampedPrev = clamp(prevVal, minNbr - pad, maxNbr + pad);
+                    // Reduce temporal weight if history diverged strongly (moving object disocclusion).
+                    float diff = length(prevVal.rgb - clampedPrev.rgb) + abs(prevVal.a - clampedPrev.a);
+                    float alpha = saturate(TemporalBlend) * disoccWeight * saturate(1.0 - diff * 2.0);
+                    curVal = lerp(curVal, clampedPrev, alpha);
+                }
             }
         }
     }

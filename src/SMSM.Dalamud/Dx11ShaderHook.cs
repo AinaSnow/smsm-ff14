@@ -101,6 +101,8 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     // Audit note (S03): currently recorded as unique candidate inventory only (not consumed in HandlePSSetShader/OnBeforeDraw;
     // live G-Buffer capture is driven by replaced "shadows" shaders via _contextPending=1 and the universal OnBeforeDraw fallback).
     private readonly ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
+    private readonly ConcurrentDictionary<nint, (uint VelSlot, int PrevDepthSlot, string Source)> _velocityShaderMap = new();
+    private readonly ConcurrentDictionary<nint, (uint VelSlot, int PrevDepthSlot, string Source)> _contextVelocityPending = new();
 
     private ID3D11Device* _device;
     private ID3D11DeviceContext* _immediateContext;
@@ -268,6 +270,40 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
             return false;
 
         return _gbufferTriggerPointers.TryAdd(originalDx11Pointer, 1);
+    }
+
+    public bool RegisterVelocityShaderPointer(nint originalDx11Pointer, uint velSlot, int prevDepthSlot, string source)
+    {
+        if (originalDx11Pointer == 0)
+            return false;
+
+        var added = _velocityShaderMap.TryAdd(originalDx11Pointer, (velSlot, prevDepthSlot, source));
+        if (added)
+            _log.Information($"[SMSM] Registered r15 velocity observer: {source} (t{velSlot}) -> 0x{originalDx11Pointer:X}");
+        return added;
+    }
+
+    private void TrackVelocityShader(ID3D11DeviceContext* context, ID3D11PixelShader* pPixelShader)
+    {
+        if (_shuttingDown || _bypassAll || context == null)
+            return;
+
+        var ctxKey = (nint)context;
+        _contextVelocityPending.TryRemove(ctxKey, out _);
+        if (pPixelShader != null && _velocityShaderMap.TryGetValue((nint)pPixelShader, out var info))
+        {
+            EnsureDrawHooksForContext(context);
+            _contextVelocityPending[ctxKey] = info;
+        }
+    }
+
+    private void TryCaptureVelocityOnBeforeDraw(ID3D11DeviceContext* context)
+    {
+        if (_shuttingDown || _bypassAll || context == null || _contextVelocityPending.IsEmpty)
+            return;
+
+        if (_contextVelocityPending.TryRemove((nint)context, out var info))
+            Ssgi.CaptureVelocityOnRenderThread(context, info.VelSlot, info.PrevDepthSlot, info.Source);
     }
 
     public void ResetHitCounters()
@@ -469,7 +505,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawIndexedDelegate>(a12, (ctx, ic, sil, bvl) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { OnBeforeDraw(ctx); h!.Original(ctx, ic, sil, bvl); }
+                    try { TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); h!.Original(ctx, ic, sil, bvl); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -484,7 +520,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawDelegate>(a13, (ctx, vc, svl) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { OnBeforeDraw(ctx); h!.Original(ctx, vc, svl); }
+                    try { TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); h!.Original(ctx, vc, svl); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -499,7 +535,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawIndexedInstancedDelegate>(a20, (ctx, icpi, ic, sil, bvl, sinst) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { OnBeforeDraw(ctx); h!.Original(ctx, icpi, ic, sil, bvl, sinst); }
+                    try { TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); h!.Original(ctx, icpi, ic, sil, bvl, sinst); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -514,7 +550,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawInstancedDelegate>(a21, (ctx, vcpi, ic, svl, sinst) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { OnBeforeDraw(ctx); h!.Original(ctx, vcpi, ic, svl, sinst); }
+                    try { TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); h!.Original(ctx, vcpi, ic, svl, sinst); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -558,6 +594,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         ID3D11ClassInstance** ppClassInstances,
         uint numClassInstances)
     {
+        TrackVelocityShader(context, pPixelShader);
         HandlePSSetShader(context, pPixelShader, ppClassInstances, numClassInstances, _psSetShaderHook!.Original);
     }
 
@@ -567,6 +604,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         ID3D11ClassInstance** ppClassInstances,
         uint numClassInstances)
     {
+        TrackVelocityShader(context, pPixelShader);
         HandlePSSetShader(context, pPixelShader, ppClassInstances, numClassInstances, _defPsSetShaderHook!.Original);
     }
 
@@ -677,6 +715,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _drawIndexedHook!.Original(context, indexCount, startIndexLocation, baseVertexLocation);
         }
@@ -691,6 +730,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _drawHook!.Original(context, vertexCount, startVertexLocation);
         }
@@ -711,6 +751,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _drawIndexedInstancedHook!.Original(context, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
         }
@@ -730,6 +771,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _drawInstancedHook!.Original(context, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
         }
@@ -744,6 +786,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _defDrawIndexedHook!.Original(context, indexCount, startIndexLocation, baseVertexLocation);
         }
@@ -758,6 +801,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _defDrawHook!.Original(context, vertexCount, startVertexLocation);
         }

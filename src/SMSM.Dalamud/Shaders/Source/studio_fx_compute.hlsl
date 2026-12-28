@@ -50,12 +50,19 @@ cbuffer StudioAtmoParams : register(b1)
     float  LocalSubjectEv;    // -1.5..+1.5 EV exposure for subject
     float  LocalBackgroundEv; // -1.5..+1.5 EV exposure for background
     float  LocalSkyEv;        // -1.5..+1.5 EV exposure for sky
-    float3 PadM;
+    float  ObjectMotionBlur;  // r15 0..1.5 cinematic per-object motion blur (net velocity = sVelocity - camVelocity)
+    float  HasVelocityTex;    // >0.5 when FF14 native sVelocity.T (t6) + PrevCamera (b3) are bound
+    float  PadM;
 }
 
 cbuffer LightDrawParam : register(b2)
 {
     float4 LightDrawCtrl; // .x selects t3.a vs t4.r for MaterialShaderTypeID
+}
+
+cbuffer PrevCamera : register(b3)
+{
+    float4 prevCam[22];   // 0..2 = PrevView, 18..21 = PrevProj (for subtracting pure camera motion!)
 }
 
 struct Ff14ShaderTypeParam
@@ -82,6 +89,7 @@ Texture2D<float4> NormalTex   : register(t2);
 Texture2D<float4> MaterialTex : register(t3); // FF14 g_SamplerGBuffer1 (r=matIdB, g=roughness, b=shared Metal/SSS, a=wetness)
 Texture2D<float4> AlbedoTex   : register(t4); // FF14 g_SamplerGBuffer2 (rgb=unlit albedo)
 StructuredBuffer<Ff14ShaderTypeParam> ShaderTypeTable : register(t5); // FF14 t2 g_ShaderTypeParameter (stride 128B)
+Texture2D<float4> VelocityTex : register(t6); // FF14 sVelocity.T (prevUV - curUV, camera + object)
 SamplerState LinearClamp      : register(s0);
 
 struct DecodedMaterial
@@ -418,6 +426,51 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             float3 previewTint = lerp(float3(0.15, 0.35, 0.90), float3(0.18, 0.92, 0.42), subjectMask);
             lin = lerp(lin, previewTint, 0.32);
+        }
+    }
+
+    // 2.9 r15 Cinematic Per-Object Motion Blur (subtract camera motion from FF14 native sVelocity -> zero 3D nausea!).
+    // Spinning the camera produces zero blur; sprinting, sword swings & spells trail crisply with depth protection.
+    if (ObjectMotionBlur > 0.001 && HasVelocityTex > 0.5)
+    {
+        float2 totalVel = VelocityTex.SampleLevel(LinearClamp, uv, 0.0).xy;
+        if (!any(isnan(totalVel)) && !any(isinf(totalVel)) && dot(totalVel, totalVel) < 0.25)
+        {
+            // Compute pure static-world camera velocity at this exact 3D worldPos.
+            float4 w4 = float4(worldPos, 1.0);
+            float3 pvp = float3(dot(prevCam[0], w4), dot(prevCam[1], w4), dot(prevCam[2], w4));
+            float4 p4 = float4(pvp, 1.0);
+            float pw = dot(prevCam[21], p4);
+            if (pw > 1e-4)
+            {
+                float2 pndc = float2(dot(prevCam[18], p4), dot(prevCam[19], p4)) / pw;
+                float2 prevCamUV = float2(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
+                float2 camVel = prevCamUV - uv;
+                float2 objVel = totalVel - camVel;
+                float speed = length(objVel);
+                if (speed > 0.0018)
+                {
+                    float blurScale = clamp(speed * ObjectMotionBlur * 1.15, 0.0, 0.032) / speed;
+                    float2 dir = objVel * blurScale;
+                    float jitter = (Ign(float2(tid.xy)) - 0.5) * 0.35;
+                    float3 blurAccum = lin * 1.6;
+                    float blurW = 1.6;
+                    [unroll] for (int mb = -3; mb <= 3; ++mb)
+                    {
+                        if (mb == 0) continue;
+                        float fracStep = ((float)mb + jitter) / 3.0;
+                        float2 suv = saturate(uv + dir * fracStep);
+                        float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
+                        // Allow moving foreground object to streak smoothly without pulling distant static background over it.
+                        float depthOk = saturate(1.0 - smoothstep(0.0, 0.04, abs(sd - rawDepth) / max(rawDepth, 0.0005)) * 0.65);
+                        float3 sRaw = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
+                        float w = (1.0 - abs(fracStep) * 0.45) * depthOk;
+                        blurAccum += (sRaw * sRaw) * w;
+                        blurW += w;
+                    }
+                    lin = blurAccum / max(blurW, 1e-4);
+                }
+            }
         }
     }
 

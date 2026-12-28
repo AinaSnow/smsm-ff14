@@ -97,12 +97,17 @@ public struct StudioAtmoSettings
     public float LocalBackgroundExposure;
     public float LocalSkyExposure;
 
+    // r15 Cinematic Per-Object Motion Blur (net object velocity = sVelocity - cameraVelocity)
+    public bool ObjectMotionBlurEnabled;
+    public float ObjectMotionBlurStrength;
+
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
         (FogEnabled && FogDensity > 0.001f) ||
         (ContactShadowEnabled && ContactShadowIntensity > 0.001f) ||
         (SsssEnabled && SsssIntensity > 0.001f) ||
+        (ObjectMotionBlurEnabled && ObjectMotionBlurStrength > 0.001f) ||
         LocalMaskEnabled ||
         DebugMaterialClassify ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;
@@ -142,6 +147,7 @@ public struct SsrSettings
     public bool MaterialAware;
     public float DryMaterialStrength;
     public bool AutoRainRoofAware;
+    public float TemporalBlend;
 
     public readonly bool AnyActive =>
         Enabled && Strength > 0.001f &&

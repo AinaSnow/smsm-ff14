@@ -85,11 +85,17 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private GpuRenderTarget _ssgiBlur;
     private GpuRenderTarget _bloom;
     private GpuRenderTarget _ssr;
+    private GpuRenderTarget _ssrTemporal;
 
     private uint _halfWidth;
     private uint _halfHeight;
     private ID3D11Texture2D* _ssgiHistoryTex;
     private ID3D11ShaderResourceView* _ssgiHistorySrv;
+
+    private uint _ssrHistWidth;
+    private uint _ssrHistHeight;
+    private ID3D11Texture2D* _ssrHistoryTex;
+    private ID3D11ShaderResourceView* _ssrHistorySrv;
 
     private ID3D11SamplerState* _linearClampSampler;
     private ID3D11Texture2D* _fallbackTex;
@@ -106,11 +112,14 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     public ref readonly GpuRenderTarget SsgiBlur => ref _ssgiBlur;
     public ref readonly GpuRenderTarget Bloom => ref _bloom;
     public ref readonly GpuRenderTarget Ssr => ref _ssr;
+    public ref readonly GpuRenderTarget SsrTemporal => ref _ssrTemporal;
 
     public uint HalfWidth => _halfWidth;
     public uint HalfHeight => _halfHeight;
     public ID3D11Texture2D* SsgiHistoryTex => _ssgiHistoryTex;
     public ID3D11ShaderResourceView* SsgiHistorySrv => _ssgiHistorySrv;
+    public ID3D11Texture2D* SsrHistoryTex => _ssrHistoryTex;
+    public ID3D11ShaderResourceView* SsrHistorySrv => _ssrHistorySrv;
     public ID3D11SamplerState* LinearClampSampler => _linearClampSampler;
     public ID3D11ShaderResourceView* FallbackSrv => _fallbackSrv;
 
@@ -165,6 +174,59 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     public bool EnsureStudio(uint width, uint height) => _device != null && _studio.Ensure(_device, width, height);
     public bool EnsureBloom(uint width, uint height) => _device != null && _bloom.Ensure(_device, width, height);
     public bool EnsureSsr(uint width, uint height) => _device != null && _ssr.Ensure(_device, width, height);
+
+    public bool EnsureSsrTemporal(uint width, uint height, out bool recreated)
+    {
+        recreated = false;
+        if (_device == null)
+            return false;
+        if (_ssrTemporal.IsAllocated && _ssrHistoryTex != null && _ssrHistorySrv != null &&
+            _ssrHistWidth == width && _ssrHistHeight == height)
+        {
+            return true;
+        }
+
+        ReleaseSsrTemporal();
+        var histDesc = new D3D11_TEXTURE2D_DESC
+        {
+            Width = width,
+            Height = height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
+        };
+
+        ID3D11Texture2D* hTex = null;
+        ID3D11ShaderResourceView* hSrv = null;
+        if (!_ssrTemporal.Ensure(_device, width, height) ||
+            _device->CreateTexture2D(&histDesc, null, &hTex).FAILED || hTex == null ||
+            _device->CreateShaderResourceView((ID3D11Resource*)hTex, null, &hSrv).FAILED || hSrv == null)
+        {
+            if (hSrv != null) hSrv->Release();
+            if (hTex != null) hTex->Release();
+            ReleaseSsrTemporal();
+            return false;
+        }
+
+        _ssrHistoryTex = hTex;
+        _ssrHistorySrv = hSrv;
+        _ssrHistWidth = width;
+        _ssrHistHeight = height;
+        recreated = true;
+        return true;
+    }
+
+    public void ReleaseSsrTemporal()
+    {
+        if (_ssrHistorySrv != null) { _ssrHistorySrv->Release(); _ssrHistorySrv = null; }
+        if (_ssrHistoryTex != null) { _ssrHistoryTex->Release(); _ssrHistoryTex = null; }
+        _ssrTemporal.Release();
+        _ssrHistWidth = 0;
+        _ssrHistHeight = 0;
+    }
 
     public bool EnsureDof(uint width, uint height)
     {
@@ -451,6 +513,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     public void Dispose()
     {
         ReleaseSsgiHalfRes();
+        ReleaseSsrTemporal();
         _dof.Release();
         _dofSmooth.Release();
         _studio.Release();

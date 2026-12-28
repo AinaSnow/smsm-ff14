@@ -791,6 +791,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             7 => 4, // t4 Material
             8 => 5, // t5 Albedo
             9 => 6, // t6 Tangent
+            10 => 99, // r15 native Motion Vector (sVelocity.T)
             _ => 0,
         };
         filmGrading.ProbeChannelMode = Math.Clamp(ProbeChannelMode, 0, 4);
@@ -802,6 +803,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.ContactShadowEnabled = false;
             studioCompute.SsssEnabled = false;
             studioCompute.LocalMaskEnabled = false;
+            studioCompute.ObjectMotionBlurEnabled = false;
         }
 
         if (HoldToCompareVanilla)
@@ -815,6 +817,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.ContactShadowEnabled = false;
             studioCompute.SsssEnabled = false;
             studioCompute.LocalMaskEnabled = false;
+            studioCompute.ObjectMotionBlurEnabled = false;
             studioCompute.RigLight0ColInt = Vector4.Zero;
             studioCompute.RigLight1ColInt = Vector4.Zero;
             studioCompute.RigLight2ColInt = Vector4.Zero;

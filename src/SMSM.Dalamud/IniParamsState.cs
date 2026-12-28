@@ -131,6 +131,8 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             LocalSubjectExposure = Math.Clamp(config.LocalSubjectExposure, -1.5f, 1.5f),
             LocalBackgroundExposure = Math.Clamp(config.LocalBackgroundExposure, -1.5f, 1.5f),
             LocalSkyExposure = Math.Clamp(config.LocalSkyExposure, -1.5f, 1.5f),
+            ObjectMotionBlurEnabled = active && config.ObjectMotionBlurEnabled && sceneMode != SceneMode.GPose,
+            ObjectMotionBlurStrength = Math.Clamp(config.ObjectMotionBlurStrength, 0f, 1.5f),
         };
 
         bloomCompute = new BloomSettings
@@ -163,6 +165,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             MaterialAware = config.SsrMaterialAware,
             DryMaterialStrength = Math.Clamp(config.SsrDryStrength, 0f, 1.5f),
             AutoRainRoofAware = config.SsrAutoRainWetness && config.SsrManualWetness < 0.01f && liveRainWetness > 0.05f,
+            TemporalBlend = config.SsrTemporalEnabled ? Math.Clamp(config.SsrTemporalBlend, 0f, 0.92f) : 0f,
         };
 
         filmGrading = new FilmGradingSettings
@@ -197,7 +200,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 ssgiEnabled ? 1f : 0f,
                 1.0f,
                 1.0f,
-                (float)Math.Clamp(config.SsgiDebugMode, 0, 9)),
+                (float)Math.Clamp(config.SsgiDebugMode, 0, 10)),
             Row4 = new Vector4(
                 dofCompute.Enabled ? 1f : 0f,
                 0f,

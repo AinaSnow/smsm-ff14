@@ -168,10 +168,12 @@ public sealed class Configuration : IPluginConfiguration
     public bool SplitCompareEnabled { get; set; } = false;
     public float SplitCompareX { get; set; } = 0.50f;
 
-    // Feature 1: Compute SSR & r14 Material-Aware / Rain Wet Reflections
+    // Feature 1: Compute SSR & r14/r15 Material-Aware / Temporal / Rain Wet Reflections
     public bool SsrEnabled { get; set; } = false;
     public bool SsrMaterialAware { get; set; } = true;
     public float SsrDryStrength { get; set; } = 0.65f;
+    public bool SsrTemporalEnabled { get; set; } = true;
+    public float SsrTemporalBlend { get; set; } = 0.80f;
     public bool SsrAutoRainWetness { get; set; } = true;
     public float SsrManualWetness { get; set; } = 0.0f;
     public float SsrStrength { get; set; } = 0.75f;
@@ -179,6 +181,10 @@ public sealed class Configuration : IPluginConfiguration
     public float SsrThickness { get; set; } = 0.75f;
     public bool SsrGroundOnly { get; set; } = true;
     public float SsrFresnelPower { get; set; } = 3.0f;
+
+    // r15 Cinematic Per-Object Motion Blur (uses FF14 native sVelocity minus camera motion -> zero 3D nausea!)
+    public bool ObjectMotionBlurEnabled { get; set; } = false;
+    public float ObjectMotionBlurStrength { get; set; } = 0.75f;
 
     // r14 Screen-Space Skin Subsurface Scattering (SSSS, driven by FF14 G-Buffer t4.b)
     public bool SsssEnabled { get; set; } = true;
@@ -257,6 +263,10 @@ public sealed class Configuration : IPluginConfiguration
         BloomEnabled = false;
         SsrMaterialAware = true;
         SsrDryStrength = 0.65f;
+        SsrTemporalEnabled = true;
+        SsrTemporalBlend = 0.80f;
+        ObjectMotionBlurEnabled = false;
+        ObjectMotionBlurStrength = 0.75f;
         SsssEnabled = true;
         SsssIntensity = 0.55f;
         SsssRadius = 1.15f;

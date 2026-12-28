@@ -17,7 +17,7 @@ public readonly record struct GBufferSlotInfo(
 /// </summary>
 internal sealed unsafe class GBufferCapture : IDisposable
 {
-    public const int ProbeSlotCount = 8;
+    public const int ProbeSlotCount = 12;
 
     private ID3D11Device* _device;
     private ID3D11ShaderResourceView* _depthSrv;
@@ -31,6 +31,8 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private ID3D11Buffer* _lightSnapshotCb;
     private ID3D11Buffer* _lightDrawSnapshotCb;
     private ID3D11ShaderResourceView* _shaderTypeParamSrv;
+    private ID3D11ShaderResourceView* _velocitySrv;
+    private ID3D11ShaderResourceView* _prevDepthSrv;
     private uint _cameraSnapshotSize;
     private uint _lightSnapshotSize;
     private uint _lightDrawSnapshotSize;
@@ -39,7 +41,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private volatile bool _capturedPriorityThisFrame;
     private volatile bool _hasLightSnapshot;
     private volatile bool _hasLightDrawSnapshot;
+    private volatile bool _velocityCapturedThisFrame;
     private int _missedFrames;
+    private int _velocityMissedFrames;
     private uint _captureSeq;
 
     public ID3D11ShaderResourceView* DepthSrv => _depthSrv;
@@ -49,10 +53,15 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public ID3D11Buffer* LightSnapshotCb => _lightSnapshotCb;
     public ID3D11Buffer* LightDrawSnapshotCb => _lightDrawSnapshotCb;
     public ID3D11ShaderResourceView* ShaderTypeParamSrv => _shaderTypeParamSrv;
+    public ID3D11ShaderResourceView* VelocitySrv => _velocitySrv;
+    public ID3D11ShaderResourceView* PrevDepthSrv => _prevDepthSrv;
 
     public bool HasCaptured => _depthSrv != null && _normalSrv != null && _cameraSnapshotCb != null;
     public bool HasLightSnapshot => _hasLightSnapshot && _lightSnapshotCb != null;
     public bool HasShaderTypeTable => _shaderTypeParamSrv != null && _hasLightDrawSnapshot && _lightDrawSnapshotCb != null;
+    public bool HasVelocityBuffer => _velocitySrv != null && _velocityMissedFrames <= 2;
+    public bool HasPrevDepthBuffer => _prevDepthSrv != null && _velocityMissedFrames <= 2;
+    public string VelocityInfo { get; private set; } = "尚未捕获（等待 GlareSource / DoF）";
     public ID3D11ShaderResourceView* MaterialSrv => _probedSlots[4].MatchesFullRes ? _probeSrvs[4] : null;
     public ID3D11ShaderResourceView* AlbedoSrv => _probedSlots[5].MatchesFullRes ? _probeSrvs[5] : null;
     public bool HasMaterialBuffer => MaterialSrv != null;
@@ -188,8 +197,56 @@ internal sealed unsafe class GBufferCapture : IDisposable
         else if (_missedFrames < 10)
             _missedFrames++;
 
+        if (_velocityCapturedThisFrame)
+            _velocityMissedFrames = 0;
+        else if (_velocityMissedFrames < 10)
+            _velocityMissedFrames++;
+        _velocityCapturedThisFrame = false;
+
         // 2-frame grace window absorbs high-FPS / multi-context frame boundary jitter without flicker.
         canUse3D = (freshGBuffer || _missedFrames <= 2) && HasCaptured;
+    }
+
+    public void TryCaptureVelocity(ID3D11DeviceContext* context, uint velSlot, int prevDepthSlot, string source)
+    {
+        if (_device == null || _velocityCapturedThisFrame)
+            return;
+
+        ID3D11ShaderResourceView* vel = null;
+        ID3D11ShaderResourceView* prevDepth = null;
+        context->PSGetShaderResources(velSlot, 1, &vel);
+        if (vel == null)
+            return;
+
+        try
+        {
+            if (!GpuTargetSet.TryGetSrvInfo(vel, out var vw, out var vh, out var vFmt) || vw < 320 || vh < 180)
+                return;
+
+            // Only accept 2-channel / float velocity-compatible textures (typically R16G16_FLOAT).
+            if (GpuTargetSet.IsDepthFormat(vFmt))
+                return;
+
+            if (prevDepthSlot >= 0)
+                context->PSGetShaderResources((uint)prevDepthSlot, 1, &prevDepth);
+
+            ReleaseVelocitySrvs();
+            vel->AddRef();
+            _velocitySrv = vel;
+            if (prevDepth != null && GpuTargetSet.TryGetSrvInfo(prevDepth, out var pdw, out var pdh, out _) && pdw >= 320 && pdh >= 180)
+            {
+                prevDepth->AddRef();
+                _prevDepthSrv = prevDepth;
+            }
+            _velocityCapturedThisFrame = true;
+            _velocityMissedFrames = 0;
+            VelocityInfo = $"{vw}x{vh} {vFmt.ToString().Replace("DXGI_FORMAT_", "")} [{source}:t{velSlot}]";
+        }
+        finally
+        {
+            vel->Release();
+            if (prevDepth != null) prevDepth->Release();
+        }
     }
 
     public void SnapshotPrevCamera(
@@ -432,12 +489,21 @@ internal sealed unsafe class GBufferCapture : IDisposable
         _cameraSnapshotSize = 0;
     }
 
+    private void ReleaseVelocitySrvs()
+    {
+        if (_velocitySrv != null) { _velocitySrv->Release(); _velocitySrv = null; }
+        if (_prevDepthSrv != null) { _prevDepthSrv->Release(); _prevDepthSrv = null; }
+    }
+
     public void Dispose()
     {
         _capturedThisFrame = false;
         _capturedPriorityThisFrame = false;
+        _velocityCapturedThisFrame = false;
         _missedFrames = 0;
+        _velocityMissedFrames = 0;
         ReleaseCapturedSrvs();
+        ReleaseVelocitySrvs();
         ReleaseCameraBuffers();
         ReleaseLightBuffer();
         ReleaseLightDrawBuffer();

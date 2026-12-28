@@ -1,9 +1,16 @@
+using System.Text;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 using FFXIVClientStructs.FFXIV.Client.System.Resource;
 using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
 
 namespace SMSM.Dalamud;
+
+public readonly record struct MotionShaderProbeEntry(
+    string Path,
+    string HashHex,
+    string BindingsSummary,
+    bool HasVelocitySignal);
 
 /// <summary>
 /// Summary of a ResourceGraph shader scan (S03).
@@ -34,6 +41,17 @@ public sealed unsafe class ResourceShaderScanner
 
     public ScanSummary LastSummary { get; private set; }
     public string LastFallbackNote { get; private set; } = string.Empty;
+    public IReadOnlyList<MotionShaderProbeEntry> MotionProbeHits => _motionProbeHits;
+    private readonly List<MotionShaderProbeEntry> _motionProbeHits = new();
+
+    public string FormatMotionProbeReport()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"SMSM r15 Motion Vector / PostEffect Shader Probe (hits={_motionProbeHits.Count})");
+        foreach (var hit in _motionProbeHits)
+            sb.AppendLine($"  {(hit.HasVelocitySignal ? "[VEL] " : "")}{hit.Path} ({hit.HashHex}) :: {hit.BindingsSummary}");
+        return sb.ToString().TrimEnd();
+    }
 
     public ResourceShaderScanner(IDataManager dataManager, IPluginLog log, string? shaderDirectory = null)
     {
@@ -72,6 +90,7 @@ public sealed unsafe class ResourceShaderScanner
         var shpkCount = 0;
         var accounting = new DxbcInspector.ShaderScanAccounting();
         LastFallbackNote = string.Empty;
+        _motionProbeHits.Clear();
 
         try
         {
@@ -160,6 +179,12 @@ public sealed unsafe class ResourceShaderScanner
         bool allowPathFallback,
         DxbcInspector.ShaderScanAccounting accounting)
     {
+        var file = _dataManager.GetFile(fileName);
+        var fileData = file != null ? file.Data.AsSpan() : ReadOnlySpan<byte>.Empty;
+
+        // r15 read-only Motion Vector / TAA / FSR / DLSS / PostEffect shader discovery (works for both PS and CS .shcd).
+        ProbeMotionCandidate(fileName, fileData);
+
         if (handle->Shader == null)
             return;
 
@@ -167,8 +192,13 @@ public sealed unsafe class ResourceShaderScanner
         if (ps->DirectXObject == null)
             return;
 
-        var file = _dataManager.GetFile(fileName);
-        var fileData = file != null ? file.Data.AsSpan() : ReadOnlySpan<byte>.Empty;
+        // r15: register native velocity-bearing PixelShaders passively so we can snapshot sVelocity.T & sDepthPrev.T before ToneMapping.
+        if (fileName.Equals("shader/sm5/posteffect/GlareSource.shcd", StringComparison.OrdinalIgnoreCase))
+            hook.RegisterVelocityShaderPointer((nint)ps->DirectXObject, velSlot: 3, prevDepthSlot: 2, source: "GlareSource");
+        else if (fileName.Equals("shader/sm5/posteffect/DepthOfFieldDownScale_Update.shcd", StringComparison.OrdinalIgnoreCase))
+            hook.RegisterVelocityShaderPointer((nint)ps->DirectXObject, velSlot: 2, prevDepthSlot: 3, source: "DoFDownScale");
+        else if (fileName.Equals("shader/sm5/posteffect/CameraMotionBlur.shcd", StringComparison.OrdinalIgnoreCase))
+            hook.RegisterVelocityShaderPointer((nint)ps->DirectXObject, velSlot: 1, prevDepthSlot: -1, source: "CameraMotionBlur");
 
         // S03 Strict Patch-Resilience Fallback: NEVER blind-replace by path alone.
         // Require verified DXBC RDEF/ISGN/OSGN layout + output semantic compatibility against our replacement shader.
@@ -254,6 +284,50 @@ public sealed unsafe class ResourceShaderScanner
                 ptr,
                 $"ResourceGraph:{fileName}[{entry.PixelShaderIndex}]",
                 (hash, source) => hook.TryRegisterOriginalShader(hash, ptr, source));
+        }
+    }
+
+    private void ProbeMotionCandidate(string fileName, ReadOnlySpan<byte> fileData)
+    {
+        var pathMatch =
+            fileName.Contains("motion", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("veloc", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("taa", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("tsaa", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("fsr", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("dlss", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("temporal", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("anti", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("jitter", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("reproj", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("posteffect/", StringComparison.OrdinalIgnoreCase);
+
+        if (fileData.IsEmpty || !DxbcInspector.TryExtractFirstDxbc(fileData, out var dxbc, out var stageTag))
+        {
+            if (pathMatch && !fileName.Contains("posteffect/", StringComparison.OrdinalIgnoreCase))
+                _motionProbeHits.Add(new MotionShaderProbeEntry(fileName, "-", "(no DXBC)", false));
+            return;
+        }
+
+        var bindings = DxbcInspector.ExtractNamedBindings(dxbc);
+        var joined = $"[{stageTag}] " + string.Join(", ", bindings);
+        var velSignal =
+            fileName.Contains("motion", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("veloc", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("taa", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("tsaa", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("fsr", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains("dlss", StringComparison.OrdinalIgnoreCase) ||
+            joined.Contains("veloc", StringComparison.OrdinalIgnoreCase) ||
+            joined.Contains("motion", StringComparison.OrdinalIgnoreCase) ||
+            joined.Contains("prev", StringComparison.OrdinalIgnoreCase) ||
+            joined.Contains("hist", StringComparison.OrdinalIgnoreCase) ||
+            joined.Contains("jitter", StringComparison.OrdinalIgnoreCase);
+
+        if (velSignal || pathMatch)
+        {
+            var hash = DxbcInspector.ComputeMigotoHash(dxbc);
+            _motionProbeHits.Add(new MotionShaderProbeEntry(fileName, $"{hash:x16}", joined, velSignal));
         }
     }
 }

@@ -25,6 +25,7 @@ public sealed class MainWindow : Window
         "[r14 探测] G-Buffer t4 (Material)",
         "[r14 探测] G-Buffer t5 (Albedo)",
         "[r14 探测] G-Buffer t6 (Tangent)",
+        "[r15 运动矢量] Motion Vector 速度场可视化",
     ];
     private static readonly string[] ProbeChannelLabels = ["RGB", "R 通道", "G 通道", "B 通道", "A 通道"];
     private static readonly string[] StudioAnchorLabels = ["绑定摄像机（经典机顶灯）", "绑定自身角色（拉远镜头不灭）", "绑定当前目标（无目标时绑自身）", "绑定头部/面部（精准人像打光）"];
@@ -36,6 +37,7 @@ public sealed class MainWindow : Window
     private string _lutPathInput = string.Empty;
     private string _lutFeedback = string.Empty;
     private string _probeCopyFeedback = string.Empty;
+    private string _motionProbeCopyFeedback = string.Empty;
 
     public MainWindow(Plugin plugin)
         : base("SMSM Native Shader Studio (r13-dev)##SMSMMainWindow")
@@ -443,9 +445,10 @@ public sealed class MainWindow : Window
             var thick = config.SsgiThickness;
             if (ImGui.SliderFloat("深度厚度阈值 (m)", ref thick, 0.25f, 4.0f, "%.2f m")) { config.SsgiThickness = thick; changed = true; }
             var tempOn = config.SsgiTemporalEnabled;
-            if (ImGui.Checkbox("启用时域重投影降噪（Temporal SSGI，更丝滑零噪点）", ref tempOn)) { config.SsgiTemporalEnabled = tempOn; changed = true; }
+            if (ImGui.Checkbox("启用时域重投影降噪（r15 优先用原生运动矢量，奔跑挥剑零拖影）", ref tempOn)) { config.SsgiTemporalEnabled = tempOn; changed = true; }
             if (config.SsgiTemporalEnabled)
             {
+                ImGui.TextDisabled($"运动矢量：{ssgi.VelocityInfo}");
                 var tb = config.SsgiTemporalBlend;
                 if (ImGui.SliderFloat("时域混合强度", ref tb, 0.2f, 0.90f, "%.2f")) { config.SsgiTemporalBlend = tb; changed = true; }
             }
@@ -507,6 +510,16 @@ public sealed class MainWindow : Window
                 if (ImGui.SliderFloat("背景曝光 (EV)", ref be, -1.5f, 1.5f, "%+.2f EV")) { config.LocalBackgroundExposure = be; changed = true; }
                 var ske = config.LocalSkyExposure;
                 if (ImGui.SliderFloat("天空曝光 (EV)", ref ske, -1.5f, 1.5f, "%+.2f EV")) { config.LocalSkyExposure = ske; changed = true; }
+            }
+
+            ImGui.Spacing();
+            var ombOn = config.ObjectMotionBlurEnabled;
+            if (ImGui.Checkbox("r15 电影级逐物体运动模糊（仅模糊奔跑/挥剑物体，转镜头不晕 3D）", ref ombOn)) { config.ObjectMotionBlurEnabled = ombOn; changed = true; }
+            if (config.ObjectMotionBlurEnabled)
+            {
+                ImGui.TextDisabled($"速度场源：{ssgi.VelocityInfo}");
+                var ombStr = config.ObjectMotionBlurStrength;
+                if (ImGui.SliderFloat("物体运动模糊强度", ref ombStr, 0.1f, 1.5f, "%.2f")) { config.ObjectMotionBlurStrength = ombStr; changed = true; }
             }
         }
 
@@ -663,6 +676,13 @@ public sealed class MainWindow : Window
                 {
                     var dryStr = config.SsrDryStrength;
                     if (ImGui.SliderFloat("晴天光滑/金属材质反射强度", ref dryStr, 0f, 1.5f, "%.2f")) { config.SsrDryStrength = dryStr; changed = true; }
+                }
+                var ssrTemp = config.SsrTemporalEnabled;
+                if (ImGui.Checkbox("r15 时域 SSR 降噪（运动矢量重投影，反射丝滑零闪烁）", ref ssrTemp)) { config.SsrTemporalEnabled = ssrTemp; changed = true; }
+                if (config.SsrTemporalEnabled)
+                {
+                    var ssrTb = config.SsrTemporalBlend;
+                    if (ImGui.SliderFloat("SSR 时域平滑度", ref ssrTb, 0.2f, 0.90f, "%.2f")) { config.SsrTemporalBlend = ssrTb; changed = true; }
                 }
                 var autoRain = config.SsrAutoRainWetness;
                 if (ImGui.Checkbox("雨天自动湿润地面（晴天自动变干）", ref autoRain)) { config.SsrAutoRainWetness = autoRain; changed = true; }
@@ -1085,7 +1105,7 @@ public sealed class MainWindow : Window
             config.SsgiDebugMode = dbgIdx;
             changed = true;
         }
-        if (config.SsgiDebugMode >= 5)
+        if (config.SsgiDebugMode is >= 5 and <= 9)
         {
             var ch = Math.Clamp(_plugin.ProbeChannelMode, 0, ProbeChannelLabels.Length - 1);
             ImGui.TextDisabled("r14 探测通道过滤：");
@@ -1136,6 +1156,7 @@ public sealed class MainWindow : Window
         var scan = _plugin.Scanner.LastSummary;
         ImGui.TextDisabled($"扫描：资源 {scan.ResourcesVisited}（ShCd={scan.ShcdVisited}, ShPk={scan.ShpkVisited}），命中 {scan.MatchedShaders}");
         ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo} | ToneExec：Imm={hook.ToneExecImmCount} Def={hook.ToneExecDefCount}");
+        ImGui.TextDisabled($"r15 Motion Vector：{hook.Ssgi.VelocityInfo}");
 
         if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
         {
@@ -1165,12 +1186,12 @@ public sealed class MainWindow : Window
         }
 
         ImGui.Spacing();
-        if (ImGui.CollapsingHeader("r14 G-Buffer 材质槽位只读探测（directionallighting t0~t7）", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("r14 G-Buffer 材质槽位只读探测（directionallighting t0~t11）", ImGuiTreeNodeFlags.DefaultOpen))
         {
             if (ImGui.SmallButton("复制探测报告"))
             {
                 ImGui.SetClipboardText(hook.Ssgi.FormatGBufferSlotReport());
-                _probeCopyFeedback = "已复制 t0~t7 探测报告到剪贴板";
+                _probeCopyFeedback = "已复制 t0~t11 探测报告到剪贴板";
             }
             if (!string.IsNullOrEmpty(_probeCopyFeedback))
             {
@@ -1207,6 +1228,46 @@ public sealed class MainWindow : Window
                         ImGui.TextDisabled("非全屏");
                     else
                         ImGui.TextDisabled("-");
+                }
+
+                ImGui.EndTable();
+            }
+        }
+
+        ImGui.Spacing();
+        var motionHits = _plugin.Scanner.MotionProbeHits;
+        if (ImGui.CollapsingHeader($"r15 Motion Vector / 后处理着色器只读探测（命中 {motionHits.Count} 项）"))
+        {
+            if (ImGui.SmallButton("复制 r15 探测报告"))
+            {
+                ImGui.SetClipboardText(_plugin.Scanner.FormatMotionProbeReport());
+                _motionProbeCopyFeedback = $"已复制 {motionHits.Count} 条 r15 着色器绑定报告到剪贴板";
+            }
+            if (!string.IsNullOrEmpty(_motionProbeCopyFeedback))
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(new Vector4(0.45f, 0.90f, 0.55f, 1.0f), _motionProbeCopyFeedback);
+            }
+
+            if (ImGui.BeginTable("##SmsmMotionProbeTable", 3, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY, new Vector2(0, 210f)))
+            {
+                ImGui.TableSetupColumn("着色器路径");
+                ImGui.TableSetupColumn("哈希");
+                ImGui.TableSetupColumn("RDEF 绑定槽位");
+                ImGui.TableHeadersRow();
+
+                foreach (var hit in motionHits)
+                {
+                    ImGui.TableNextRow();
+                    ImGui.TableNextColumn();
+                    if (hit.HasVelocitySignal)
+                        ImGui.TextColored(new Vector4(0.45f, 0.95f, 0.65f, 1.0f), $"[VEL] {hit.Path}");
+                    else
+                        ImGui.TextUnformatted(hit.Path);
+                    ImGui.TableNextColumn();
+                    ImGui.TextDisabled(hit.HashHex);
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(hit.BindingsSummary);
                 }
 
                 ImGui.EndTable();

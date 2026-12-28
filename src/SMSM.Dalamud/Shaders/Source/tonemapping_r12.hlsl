@@ -557,6 +557,18 @@ void main (
       float4 cls = StudioFxTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
       o0.rgb = saturate(cls.rgb);
     }
+    else if (ssgiCtrl.w > 9.5)
+    {
+      // r15 Native Motion Vector visualization (FF14 sVelocity.T bound to t125):
+      // Stationary = dark charcoal, X velocity = Red/Cyan, Y velocity = Green/Magenta.
+      float2 vel = MaterialProbeTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0).xy;
+      if (any(isnan(vel)) || any(isinf(vel)))
+        vel = float2(0.0, 0.0);
+      float2 amp = abs(vel) * 65.0;
+      float speed = saturate(length(amp));
+      float3 velCol = float3(saturate(amp.x), saturate(amp.y), saturate((vel.x < 0.0 ? amp.x : 0.0) * 0.6 + (vel.y < 0.0 ? amp.y : 0.0) * 0.6));
+      o0.rgb = lerp(float3(0.06, 0.07, 0.09), velCol, speed);
+    }
     else
     {
       float4 probe = MaterialProbeTex.SampleLevel(SmsmLinearSampler, v1.xy, 0.0);
