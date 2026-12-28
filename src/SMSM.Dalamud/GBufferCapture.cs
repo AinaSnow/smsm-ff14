@@ -41,6 +41,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private uint _preWaterW;
     private uint _preWaterH;
     private DXGI_FORMAT _preWaterTexFmt;
+    private readonly PreWaterDepthTracker _preWaterTracker = new();
     private uint _cameraSnapshotSize;
     private uint _lightSnapshotSize;
     private uint _lightDrawSnapshotSize;
@@ -71,7 +72,11 @@ internal sealed unsafe class GBufferCapture : IDisposable
     // Comparing live _depthSrv (post-water at ToneMapping) against _preWaterDepthSrv (snapshotted during directionallighting
     // BEFORE water.shpk writes water depth) isolates 100% of water surfaces without hooking character.shpk.
     public ID3D11ShaderResourceView* WaterCompareDepthSrv => _preWaterDepthSrv;
-    public bool HasWaterCompareDepth => _preWaterDepthSrv != null && (_capturedThisFrame || _missedFrames <= 2);
+    public bool HasPreWaterResource => _preWaterDepthTex != null && _preWaterDepthSrv != null;
+    public ulong PreWaterCopyCount => _preWaterTracker.CopyCount;
+    public bool HasWaterCompareDepthFor(uint captureSeq, bool canUse3D, bool needSnapshot) =>
+        _preWaterDepthSrv != null && _preWaterTracker.IsPairedWith(captureSeq, canUse3D, needSnapshot);
+    public bool HasWaterCompareDepth => _preWaterDepthSrv != null && _preWaterTracker.HasSnapshot && _preWaterTracker.SnapshotCaptureSeq == _captureSeq;
 
     public bool HasCaptured => _depthSrv != null && _normalSrv != null && _cameraSnapshotCb != null;
     public bool HasLightSnapshot => _hasLightSnapshot && _lightSnapshotCb != null;
@@ -82,9 +87,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public int RoofMissedFrames => _roofMissedFrames;
     public string VelocityInfo { get; private set; } = "尚未捕获（等待 GlareSource / DoF）";
     public string RoofMapInfo { get; private set; } = "待机（由 weather.shpk 自动激活）";
-    public string DepthWithWaterInfo => _preWaterDepthSrv != null
-        ? $"{_preWaterW}x{_preWaterH} {_preWaterTexFmt.ToString().Replace("DXGI_FORMAT_", "")} [PreWaterSnap vs LiveDepth]"
-        : "待机（等待 directionallighting 深度快照）";
+    public string DepthWithWaterInfo => _preWaterDepthSrv != null && _preWaterTracker.HasSnapshot
+        ? $"{_preWaterW}x{_preWaterH} {_preWaterTexFmt.ToString().Replace("DXGI_FORMAT_", "")} [PreWaterSnap seq={_preWaterTracker.SnapshotCaptureSeq}, copies={_preWaterTracker.CopyCount}]"
+        : $"按需待机（普通模式 0 拷贝，累计 {_preWaterTracker.CopyCount} 次）";
     public ID3D11ShaderResourceView* MaterialSrv => _probedSlots[4].MatchesFullRes ? _probeSrvs[4] : null;
     public ID3D11ShaderResourceView* AlbedoSrv => _probedSlots[5].MatchesFullRes ? _probeSrvs[5] : null;
     public bool HasMaterialBuffer => MaterialSrv != null;
@@ -136,7 +141,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
         _device = device;
     }
 
-    public void TryCapture(ID3D11DeviceContext* context, bool isPriorityLighting, TemporalHistoryTracker historyTracker)
+    public void TryCapture(ID3D11DeviceContext* context, bool isPriorityLighting, TemporalHistoryTracker historyTracker, bool needPreWaterDepth = false)
     {
         if (_device == null)
             return;
@@ -186,17 +191,32 @@ internal sealed unsafe class GBufferCapture : IDisposable
             _depthSrv = depth;
             _normalSrv = normal;
 
+            var nextSeq = unchecked(_captureSeq + 1u);
+            if (nextSeq == 0) nextSeq = 1u;
+
             if (isPriorityLighting)
             {
                 TryCaptureLightCb(context);
                 TryCaptureLightDrawCb(context);
                 ProbeMaterialSlots(context, dw, dh);
-                TrySnapshotPreWaterDepth(context, depth);
+            }
+
+            // F06 + F07: Only copy pre-water depth when explicitly requested during priority lighting,
+            // and strictly stamp it with nextSeq; auto-capture or disabled mode invalidates pairing immediately.
+            if (_preWaterTracker.ShouldCopy(needPreWaterDepth, isPriorityLighting))
+            {
+                if (TrySnapshotPreWaterDepth(context, depth))
+                    _preWaterTracker.RecordCopySuccess(nextSeq);
+                else
+                    _preWaterTracker.Invalidate();
+            }
+            else
+            {
+                _preWaterTracker.Invalidate();
             }
 
             _capturedThisFrame = true;
-            _captureSeq = unchecked(_captureSeq + 1u);
-            if (_captureSeq == 0) _captureSeq = 1u;
+            _captureSeq = nextSeq;
             if (isPriorityLighting)
                 _capturedPriorityThisFrame = true;
             CaptureInfo = $"{dw}x{dh} cb={cbDesc.ByteWidth} D={dFmt} {(isPriorityLighting ? "[DL]" : "[Auto]")}";
@@ -237,25 +257,30 @@ internal sealed unsafe class GBufferCapture : IDisposable
         canUse3D = (freshGBuffer || _missedFrames <= 2) && HasCaptured;
     }
 
-    private void TrySnapshotPreWaterDepth(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depthSrv)
+    private bool TrySnapshotPreWaterDepth(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depthSrv)
     {
         if (_device == null || depthSrv == null)
-            return;
+            return false;
 
         ID3D11Resource* srcRes = null;
         depthSrv->GetResource(&srcRes);
         if (srcRes == null)
-            return;
+            return false;
 
         try
         {
             D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
             depthSrv->GetDesc(&srvDesc);
+            if (srvDesc.ViewDimension != D3D_SRV_DIMENSION.D3D_SRV_DIMENSION_TEXTURE2D)
+                return false;
+
             var srcTex = (ID3D11Texture2D*)srcRes;
             D3D11_TEXTURE2D_DESC texDesc;
             srcTex->GetDesc(&texDesc);
-            if (texDesc.Width < 640 || texDesc.Height < 360 || texDesc.SampleDesc.Count > 1)
-                return;
+            // F07: Validate exact single-mip, single-array, non-MSAA Texture2D layout before CopyResource.
+            if (texDesc.Width < 640 || texDesc.Height < 360 ||
+                texDesc.MipLevels != 1 || texDesc.ArraySize != 1 || texDesc.SampleDesc.Count != 1)
+                return false;
 
             if (_preWaterDepthTex == null || _preWaterW != texDesc.Width || _preWaterH != texDesc.Height || _preWaterTexFmt != texDesc.Format)
             {
@@ -274,7 +299,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
                 ID3D11Texture2D* tex = null;
                 ID3D11ShaderResourceView* srv = null;
                 if (_device->CreateTexture2D(&copyDesc, null, &tex).FAILED || tex == null)
-                    return;
+                    return false;
                 var newSrvDesc = new D3D11_SHADER_RESOURCE_VIEW_DESC
                 {
                     Format = srvDesc.Format,
@@ -284,7 +309,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
                 if (_device->CreateShaderResourceView((ID3D11Resource*)tex, &newSrvDesc, &srv).FAILED || srv == null)
                 {
                     tex->Release();
-                    return;
+                    return false;
                 }
                 _preWaterDepthTex = tex;
                 _preWaterDepthSrv = srv;
@@ -294,6 +319,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
             }
 
             context->CopyResource((ID3D11Resource*)_preWaterDepthTex, srcRes);
+            return true;
         }
         finally
         {
@@ -301,8 +327,14 @@ internal sealed unsafe class GBufferCapture : IDisposable
         }
     }
 
-    private void ReleasePreWaterDepth()
+    public void InvalidatePreWaterDepth()
     {
+        _preWaterTracker.Invalidate();
+    }
+
+    public void ReleasePreWaterDepth()
+    {
+        _preWaterTracker.Invalidate();
         if (_preWaterDepthSrv != null) { _preWaterDepthSrv->Release(); _preWaterDepthSrv = null; }
         if (_preWaterDepthTex != null) { _preWaterDepthTex->Release(); _preWaterDepthTex = null; }
         _preWaterW = 0;
@@ -397,6 +429,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
     {
         _roofCapturedThisFrame = false;
         _roofMissedFrames = 10;
+        _preWaterTracker.Invalidate();
         if (_roofMapSrv != null) { _roofMapSrv->Release(); _roofMapSrv = null; }
         RoofMapInfo = "待机（切区重置，等待 weather.shpk）";
     }

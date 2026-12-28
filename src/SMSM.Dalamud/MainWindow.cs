@@ -27,7 +27,7 @@ public sealed class MainWindow : Window
         "[r14 探测] G-Buffer t6 (Tangent)",
         "[r15 运动矢量] Motion Vector 速度场可视化",
         "[r17 覆雪探测] 1. 逐像素 3D 屋顶图露天权重 (白=露天 / 黑=屋檐下 / 洋红=无图或越界)",
-        "[r17 覆雪探测] 2. 覆雪候选遮罩 (白=可积雪 / 黑=已排除 / 洋红=遮挡未知)",
+        "[r17 覆雪探测] 2. 覆雪候选遮罩 (白=可积雪 / 黑=排除 / 洋红=屋顶未知 / 黄=缺材质 / 青=缺水面)",
         "[r17 覆雪探测] 3. 材质 ID 分区 (红=皮肤 / 紫=发丝 / 色块=MatID 区分角色衣物与地形)",
     ];
     private static readonly string[] ProbeChannelLabels = ["RGB", "R 通道", "G 通道", "B 通道", "A 通道"];
@@ -1192,7 +1192,13 @@ public sealed class MainWindow : Window
         ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo} | ToneExec：Imm={hook.ToneExecImmCount} Def={hook.ToneExecDefCount}");
         ImGui.TextDisabled($"r15 Motion Vector：{hook.Ssgi.VelocityInfo}");
         ImGui.TextDisabled($"r16/r17 3D 屋顶图：{hook.Ssgi.RoofMapInfo} | 缺帧：{hook.Ssgi.RoofMissedFrames} | 地图：{_plugin.CurrentZoneName} (#{_plugin.CurrentTerritoryId}) | 天气：{_plugin.CurrentWeatherName} (#{_plugin.CurrentWeatherId})");
-        ImGui.TextDisabled($"r17 水面深度图：{hook.Ssgi.DepthWithWaterInfo}");
+        var missingInputs = string.Join("、", new[]
+        {
+            hook.Ssgi.HasMaterialBuffer ? null : "缺材质/分类表(黄)",
+            hook.Ssgi.HasRoofMap ? null : "缺屋顶图(洋红)",
+            hook.Ssgi.HasWaterCompareDepth ? null : "缺水面快照(青)",
+        }.Where(s => s != null));
+        ImGui.TextDisabled($"r17 水面快照：{hook.Ssgi.DepthWithWaterInfo} | 覆雪输入状态：{(string.IsNullOrEmpty(missingInputs) ? "四项齐全" : missingInputs)}");
 
         if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
         {

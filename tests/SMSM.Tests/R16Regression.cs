@@ -175,6 +175,48 @@ internal static class R16Regression
         assert(Math.Abs(timing.FroxelMs - 0.12) < 1e-6 && Math.Abs(timing.SsrMs - 0.18) < 1e-6,
             "r16 GpuTimingSnapshot tracks FroxelMs and SsrMs separately from StudioMs and BloomMs");
 
+        // 3.5. F06 & F07: On-demand PreWaterDepth copy gate & exact capture-sequence pairing
+        {
+            var pw = new PreWaterDepthTracker();
+            // Normal / roof / MatID modes (needSnapshot=false) must NEVER copy depth (F06)
+            assert(!pw.ShouldCopy(needSnapshot: false, isPriorityLighting: true),
+                "F06 Normal/non-snow-mask priority lighting does NOT request PreWaterDepth copy");
+            assert(!pw.ShouldCopy(needSnapshot: false, isPriorityLighting: false),
+                "F06 Normal auto capture does NOT request PreWaterDepth copy");
+            assert(pw.CopyCount == 0 && !pw.IsPairedWith(1, canUse3D: true, needSnapshot: false),
+                "F06 CopyCount remains 0 and unpaired when PreWaterDepth is not requested");
+
+            // Required F07 regression sequence: Priority (seq=1) -> 3x Auto (seq=2,3,4) -> Priority (seq=5)
+            assert(pw.ShouldCopy(needSnapshot: true, isPriorityLighting: true),
+                "F07 Priority lighting requests PreWaterDepth copy in snow mask mode");
+            pw.RecordCopySuccess(1);
+            assert(pw.CopyCount == 1 && pw.IsPairedWith(1, canUse3D: true, needSnapshot: true),
+                "F07 Frame 1 priority capture pairs cleanly with seq=1");
+
+            // Frame 2..4: Auto-capture replaces live depth while camera moves -> must NEVER pair with stale seq=1!
+            for (uint autoSeq = 2; autoSeq <= 4; autoSeq++)
+            {
+                assert(!pw.ShouldCopy(needSnapshot: true, isPriorityLighting: false),
+                    $"F07 Frame {autoSeq} auto capture does not copy PreWaterDepth");
+                assert(!pw.IsPairedWith(autoSeq, canUse3D: true, needSnapshot: true),
+                    $"F07 Frame {autoSeq} auto capture rejects stale PreWaterDepth snapshot from seq=1");
+            }
+
+            // Frame 5: Priority lighting resumes -> new snapshot pairs cleanly
+            assert(pw.ShouldCopy(needSnapshot: true, isPriorityLighting: true),
+                "F07 Frame 5 resumed priority capture requests PreWaterDepth copy");
+            pw.RecordCopySuccess(5);
+            assert(pw.CopyCount == 2 && pw.IsPairedWith(5, canUse3D: true, needSnapshot: true),
+                "F07 Frame 5 resumed priority capture pairs cleanly with seq=5");
+
+            // Mode exit / territory change invalidates immediately
+            pw.Invalidate();
+            assert(!pw.IsPairedWith(5, canUse3D: true, needSnapshot: true),
+                "F07 Invalidate immediately unpairs PreWaterDepth snapshot");
+            assert(!pw.IsPairedWith(5, canUse3D: false, needSnapshot: true),
+                "F07 canUse3D=false rejects PreWaterDepth pairing");
+        }
+
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification
         var repoRoot = FindRepoRoot();
         var shaderDir = Path.Combine(repoRoot, "src", "SMSM.Dalamud", "Shaders");

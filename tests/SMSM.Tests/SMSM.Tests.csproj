@@ -16,6 +16,7 @@
     <Compile Include="..\..\src\SMSM.Dalamud\Configuration.cs" Link="Shared\Configuration.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\IniParamsState.cs" Link="Shared\IniParamsState.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\WeatherStateTracker.cs" Link="Shared\WeatherStateTracker.cs" />
+    <Compile Include="..\..\src\SMSM.Dalamud\PreWaterDepthTracker.cs" Link="Shared\PreWaterDepthTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\TemporalHistoryTracker.cs" Link="Shared\TemporalHistoryTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\PresetRuleEvaluator.cs" Link="Shared\PresetRuleEvaluator.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\DxbcInspector.cs" Link="Shared\DxbcInspector.cs" />

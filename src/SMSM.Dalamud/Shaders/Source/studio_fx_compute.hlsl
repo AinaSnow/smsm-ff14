@@ -114,6 +114,7 @@ struct DecodedMaterial
     bool  IsUnlit;
     bool  IsHair;
     bool  IsSkin;
+    bool  HasValidMatId; // F08: true only when both MaterialTex and ShaderTypeTable are bound
     bool  IsEnvironment; // FF14 7.x G-Buffer bit 7: bg.shpk & terrain.shpk write MatId >= 128; character.shpk writes MatId 32..63!
     float Roughness;
     float Metallic;
@@ -127,7 +128,8 @@ DecodedMaterial DecodeFf14Material(float2 uv)
     dm.IsUnlit = false;
     dm.IsHair = false;
     dm.IsSkin = false;
-    dm.IsEnvironment = true;
+    dm.HasValidMatId = false;
+    dm.IsEnvironment = false; // F08: never assume environment when material/type table is missing!
     dm.Roughness = 0.85;
     dm.Metallic = 0.0;
     dm.Wetness = 0.0;
@@ -146,6 +148,7 @@ DecodedMaterial DecodeFf14Material(float2 uv)
         float idFloat = lerp(normA, mat.r, LightDrawCtrl.x);
         uint matId = min((uint)(idFloat * 255.0 + 0.5), 255u);
         dm.MatId = matId;
+        dm.HasValidMatId = true;
         dm.IsEnvironment = (matId >= 128u);
         Ff14ShaderTypeParam st = ShaderTypeTable[matId];
         dm.IsUnlit = (st.ShaderModel == 2u);
@@ -224,9 +227,34 @@ float ValueNoise2W(float2 p)
         f.y);
 }
 
-// Helper: evaluate one point in FF14's native 3D top-down Roof Map (weather.shpk).
-// Uses 4-tap PCF over the 256x256 8-bit roof height map for smooth eave edges and returns explicit valid flag.
-float SampleFf14RoofOpenAt(float3 viewPosOffset, out bool valid)
+// Helper: single-tap roof lookup in FF14's native 3D top-down Roof Map (weather.shpk).
+// Used by the 9-tap lens raindrop spatial filter so total roof samples remain 9 (NOT 36 — F06).
+float SampleFf14RoofOpenSingle(float3 viewPosOffset, out bool valid)
+{
+    valid = false;
+    float4 camV = float4(viewPosOffset, 1.0);
+    float4 rc = float4(
+        dot(RoofMatrix[0], camV),
+        dot(RoofMatrix[1], camV),
+        dot(RoofMatrix[2], camV),
+        dot(RoofMatrix[3], camV));
+    if (abs(rc.w) <= 1e-5)
+        return 0.0;
+
+    float3 rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
+    if (!all(rCoord.xy > 0.008) || !all(rCoord.xy < 0.992))
+        return 0.0;
+
+    float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, rCoord.xy, 0.0).xy, 1e-4, 0.9999);
+    float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
+    float2 chW = RoofMatParam[3].xy;
+    float roofH = (dot(chW, chW) > 1e-4) ? dot(chW, decR) : decR.x;
+    valid = true;
+    return smoothstep(-0.004, 0.005, roofH - rCoord.z);
+}
+
+// Helper: 4-tap PCF roof lookup for per-pixel snow occlusion (smooths 256x256 8-bit eave boundaries).
+float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
 {
     valid = false;
     float4 camV = float4(viewPosOffset, 1.0);
@@ -353,7 +381,7 @@ float3 ApplyLensRaindrops(float3 curLin, float2 uv, float amount)
             [unroll] for (int iz = 0; iz < 3; ++iz)
             {
                 bool sValid = false;
-                float sOpen = SampleFf14RoofOpenAt(float3(Offsets[ix], 0.25, Offsets[iz]), sValid);
+                float sOpen = SampleFf14RoofOpenSingle(float3(Offsets[ix], 0.25, Offsets[iz]), sValid);
                 if (sValid)
                 {
                     float w = Weights[ix] * Weights[iz];
@@ -494,7 +522,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             float3 upV = float3(camera[0].y, camera[1].y, camera[2].y);
             bool roofValid = false;
             float roofOpen = (HasRoofMap > 0.5)
-                ? SampleFf14RoofOpenAt(vp + upV * 1.15, roofValid)
+                ? SampleFf14RoofOpenPcf(vp + upV * 1.15, roofValid)
                 : 0.0;
 
             if (DebugMaterialClassify < 2.5)
@@ -506,28 +534,44 @@ void main(uint3 tid : SV_DispatchThreadID)
             }
             else
             {
-                // Mode 3: Final Snow Candidate Mask (White=Snowable, Black=Excluded, Magenta=Unknown Occlusion).
-                // FF14 MatId >= 128 strictly selects environment (bg/terrain) and 100% excludes ALL characters, NPCs, clothes, armor, skin & hair!
-                // FF14 water surface exclusion: compare pre-water vs post-water depth (works whether DepthWithWater is same-tex or separate-tex!).
-                float dWaterCmp = (HasDepthWithWater > 0.5) ? DepthWithWaterTex.SampleLevel(LinearClamp, uv, 0.0).x : rawDepth;
-                bool isWaterSurface = (HasDepthWithWater > 0.5) && (abs(dWaterCmp - rawDepth) > 0.00003);
+                // Mode 3: Strict Evidence-Gated Snow Candidate Mask (F08):
+                // NEVER outputs trusted White when any required input (Material/MatID, PreWaterDepth, or RoofMap) is missing!
+                // Black = Excluded, Amber = Missing MatID/ShaderTypeTable, Cyan = Missing WaterDepth, Magenta = Roof Unknown/OOB, White = Verified Snowable.
                 float3 wNorm = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
                 float slopeMask = smoothstep(0.42, 0.86, wNorm.y);
-                bool matExcluded = dm.IsUnlit || !dm.IsEnvironment || dm.IsSkin || dm.IsHair || dm.Metallic > 0.60 || isWaterSurface;
-                float cand = matExcluded ? 0.0 : slopeMask;
-
-                if (cand <= 0.01)
+                if (slopeMask <= 0.01)
+                {
+                    OutScene[tid.xy] = float4(0.04, 0.04, 0.05, 1.0);
+                    return;
+                }
+                if (!dm.HasValidMatId)
+                {
+                    OutScene[tid.xy] = float4(float3(0.92, 0.72, 0.12) * (0.25 + 0.75 * slopeMask), 1.0);
+                    return;
+                }
+                if (dm.IsUnlit || !dm.IsEnvironment || dm.IsSkin || dm.IsHair || dm.Metallic > 0.60)
+                {
+                    OutScene[tid.xy] = float4(0.04, 0.04, 0.05, 1.0);
+                    return;
+                }
+                if (HasDepthWithWater <= 0.5)
+                {
+                    OutScene[tid.xy] = float4(float3(0.14, 0.78, 0.90) * (0.25 + 0.75 * slopeMask), 1.0);
+                    return;
+                }
+                float dWaterCmp = DepthWithWaterTex.SampleLevel(LinearClamp, uv, 0.0).x;
+                bool isWaterSurface = abs(dWaterCmp - rawDepth) > 0.00003;
+                if (isWaterSurface)
                 {
                     OutScene[tid.xy] = float4(0.04, 0.04, 0.05, 1.0);
                     return;
                 }
                 if (!roofValid)
                 {
-                    // Unknown roof occlusion on an otherwise snow-eligible surface -> vivid Magenta modulated by slope!
-                    OutScene[tid.xy] = float4(float3(0.88, 0.14, 0.88) * (0.25 + 0.75 * cand), 1.0);
+                    OutScene[tid.xy] = float4(float3(0.88, 0.14, 0.88) * (0.25 + 0.75 * slopeMask), 1.0);
                     return;
                 }
-                float finalSnow = cand * roofOpen;
+                float finalSnow = slopeMask * roofOpen;
                 OutScene[tid.xy] = float4(finalSnow, finalSnow, finalSnow, 1.0);
                 return;
             }

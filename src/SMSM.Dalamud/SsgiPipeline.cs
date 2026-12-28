@@ -174,6 +174,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _filmCb;
     private bool _hasValidSsrHistory;
     private long _froxelIdleSinceTimestamp;
+    private long _preWaterIdleSinceTimestamp;
+    private volatile bool _needPreWaterDepth;
     private readonly long _startTimestamp = Stopwatch.GetTimestamp();
 
     private bool _hasFrameworkCameraPose;
@@ -212,6 +214,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public int RoofMissedFrames => _gbuffer.RoofMissedFrames;
     public string RoofMapInfo => _gbuffer.RoofMapInfo;
     public bool HasWaterCompareDepth => _gbuffer.HasWaterCompareDepth;
+    public ulong PreWaterCopyCount => _gbuffer.PreWaterCopyCount;
     public string DepthWithWaterInfo => _gbuffer.DepthWithWaterInfo;
     public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
     public bool CapturedPriorityThisFrame => _gbuffer.CapturedPriorityThisFrame;
@@ -304,6 +307,11 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _targets.ReleaseFroxelVolume();
                 _froxelIdleSinceTimestamp = 0;
             }
+            if (_gbuffer.HasPreWaterResource)
+            {
+                _gbuffer.ReleasePreWaterDepth();
+                _preWaterIdleSinceTimestamp = 0;
+            }
         }
     }
 
@@ -347,6 +355,17 @@ public sealed unsafe class SsgiPipeline : IDisposable
         SsrSettings ssr,
         FilmGradingSettings film)
     {
+        var needPreWater = studio.DebugViewMode == 3;
+        var prevNeed = _needPreWaterDepth;
+        _needPreWaterDepth = needPreWater;
+        if (prevNeed && !needPreWater)
+        {
+            lock (_gpuLock)
+            {
+                _gbuffer.InvalidatePreWaterDepth();
+            }
+        }
+
         lock (_settingsLock)
         {
             _settings = ssgi;
@@ -363,11 +382,12 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (!IsReady)
             return;
 
+        var needPreWater = _needPreWaterDepth;
         lock (_gpuLock)
         {
             if (!IsReady)
                 return;
-            _gbuffer.TryCapture(context, isPriorityLighting, _historyTracker);
+            _gbuffer.TryCapture(context, isPriorityLighting, _historyTracker, needPreWater);
         }
     }
 
@@ -543,6 +563,24 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
             _profiler.MarkAfterFroxel(context);
 
+            // F06: Automatically release the on-demand PreWaterDepth snapshot texture after 1.0s idle when not requested.
+            var needPreWaterNow = studioCfg.DebugViewMode == 3;
+            if (needPreWaterNow)
+            {
+                _preWaterIdleSinceTimestamp = 0;
+            }
+            else if (_gbuffer.HasPreWaterResource)
+            {
+                var nowTs = Stopwatch.GetTimestamp();
+                if (_preWaterIdleSinceTimestamp == 0)
+                    _preWaterIdleSinceTimestamp = nowTs;
+                else if ((nowTs - _preWaterIdleSinceTimestamp) >= Stopwatch.Frequency)
+                {
+                    _gbuffer.ReleasePreWaterDepth();
+                    _preWaterIdleSinceTimestamp = 0;
+                }
+            }
+
             // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows + r14 Skin SSSS + r15 Object Motion Blur + r16 Weather/Froxel) -> t124.
             var sceneForDownstream = hdrSrv;
             var studioRan = false;
@@ -556,7 +594,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var hasObjVel = hasVel && _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
                 var hasRoofMap = _gbuffer.HasRoofMap;
                 var waterCompareSrv = _gbuffer.WaterCompareDepthSrv;
-                var hasDww = _gbuffer.HasWaterCompareDepth && waterCompareSrv != null;
+                // F07: Strictly require same captureSeq pairing between PreWaterDepth snapshot and current live depth!
+                var hasDww = _gbuffer.HasWaterCompareDepthFor(captureSeq, canUse3D, needPreWaterNow) && waterCompareSrv != null;
                 UpdateStudioCb(context, studioCfg, fullW, fullH, matSrv != null, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww);
                 var cbs = stackalloc ID3D11Buffer*[6]
                 {
