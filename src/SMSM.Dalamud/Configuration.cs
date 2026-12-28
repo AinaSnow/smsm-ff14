@@ -192,6 +192,12 @@ public sealed class Configuration : IPluginConfiguration
     public bool LensRaindropsEnabled { get; set; } = false;
     public float LensRaindropStrength { get; set; } = 0.65f;
 
+    // r17 4-Pillar Hardware-Masked Physical Thin Snow (RoofMap + MatID>=128 + PreWaterDepth + Slope)
+    public bool AutoSnowAccumulationEnabled { get; set; } = true;
+    public float SnowAccumulationStrength { get; set; } = 0.65f;
+    public float ManualSnowCoverage { get; set; } = 0.0f;
+    public float SnowSparkleIntensity { get; set; } = 0.28f;
+
     // r16 160x90x64 3D Froxel Volumetric Fog (Sun Mie + 3 Virtual Studio Rig Lights scattering)
     public bool FroxelFogEnabled { get; set; } = false;
     public float FroxelDensity { get; set; } = 0.45f;
@@ -287,6 +293,10 @@ public sealed class Configuration : IPluginConfiguration
         RainRippleStrength = 0.75f;
         LensRaindropsEnabled = false;
         LensRaindropStrength = 0.65f;
+        AutoSnowAccumulationEnabled = true;
+        SnowAccumulationStrength = 0.65f;
+        ManualSnowCoverage = 0.0f;
+        SnowSparkleIntensity = 0.28f;
         FroxelFogEnabled = false;
         FroxelDensity = 0.45f;
         FroxelAnisotropy = 0.68f;
@@ -325,6 +335,8 @@ public sealed class Configuration : IPluginConfiguration
         FroxelFogEnabled = false;
         RainRipplesEnabled = false;
         LensRaindropsEnabled = false;
+        AutoSnowAccumulationEnabled = false;
+        ManualSnowCoverage = 0.0f;
         ObjectMotionBlurEnabled = false;
     }
 

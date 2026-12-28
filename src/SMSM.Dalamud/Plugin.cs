@@ -43,8 +43,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public byte CurrentWeatherId => _weatherState.CurrentWeatherId;
     public string CurrentWeatherName { get; private set; } = "未知";
     public bool IsRaining => _weatherState.IsRaining;
+    public bool IsSnowing => _weatherState.IsSnowing;
     public float LiveRainPrecipitation => _weatherState.LiveRainPrecipitation;
     public float LiveRainWetness => _weatherState.LiveRainWetness;
+    public float LiveSnowCoverage => _weatherState.LiveSnowCoverage;
     public float? TrackedTargetDistance { get; private set; }
     public string TrackedTargetName { get; private set; } = "无";
     public Vector3? StudioAnchorWorldPos { get; private set; }
@@ -79,6 +81,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private bool _lastHoldCompare;
     private float _lastSyncedWetness = -1f;
     private float _lastSyncedPrecip = -1f;
+    private float _lastSyncedSnow = -1f;
     private float _lastSyncedTargetDist = -1f;
     private float _lastSyncedLetterbox = -1f;
     private Vector2 _lastSyncedSunUv = new(float.NaN);
@@ -237,6 +240,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                        PerfGuardThrottled != _lastPerfThrottled ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
                        MathF.Abs(LiveRainPrecipitation - _lastSyncedPrecip) > 0.01f ||
+                       MathF.Abs(LiveSnowCoverage - _lastSyncedSnow) > 0.01f ||
                        (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f) ||
                        anchorMoved ||
                        rimDirMoved ||
@@ -250,6 +254,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             _lastPerfThrottled = PerfGuardThrottled;
             _lastSyncedWetness = LiveRainWetness;
             _lastSyncedPrecip = LiveRainPrecipitation;
+            _lastSyncedSnow = LiveSnowCoverage;
             _lastSyncedTargetDist = TrackedTargetDistance ?? -1f;
             _lastSyncedAnchorPos = StudioAnchorWorldPos ?? new Vector3(float.NaN);
             _lastSyncedRimDir = StudioWorldRimDir;
@@ -767,7 +772,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             out var bloomCompute,
             out var ssrCompute,
             out var filmGrading,
-            LiveRainPrecipitation);
+            LiveRainPrecipitation,
+            LiveSnowCoverage);
 
         studioCompute.UseWorldAnchor = (Config.StudioAnchorMode != 0 || Config.LocalMaskEnabled) && StudioAnchorWorldPos.HasValue;
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;
@@ -826,6 +832,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.ObjectMotionBlurEnabled = false;
             studioCompute.FroxelFogEnabled = false;
             studioCompute.LensRainAmount = 0f;
+            studioCompute.SnowAccumulationAmount = 0f;
         }
 
         if (HoldToCompareVanilla)
@@ -842,6 +849,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.ObjectMotionBlurEnabled = false;
             studioCompute.FroxelFogEnabled = false;
             studioCompute.LensRainAmount = 0f;
+            studioCompute.SnowAccumulationAmount = 0f;
             studioCompute.RigLight0ColInt = Vector4.Zero;
             studioCompute.RigLight1ColInt = Vector4.Zero;
             studioCompute.RigLight2ColInt = Vector4.Zero;

@@ -269,8 +269,9 @@ internal static class R16Regression
             var perf = new Configuration();
             perf.ApplyPerformancePreset();
             assert(!perf.GodRayEnabled && !perf.FroxelFogEnabled && !perf.RainRipplesEnabled &&
-                   !perf.LensRaindropsEnabled && !perf.ObjectMotionBlurEnabled && !perf.ContactShadowEnabled,
-                "r16 Performance preset disables all heavy r13-r16 effects");
+                   !perf.LensRaindropsEnabled && !perf.ObjectMotionBlurEnabled && !perf.ContactShadowEnabled &&
+                   !perf.AutoSnowAccumulationEnabled && perf.ManualSnowCoverage == 0f,
+                "r16/r17 Performance preset disables all heavy r13-r17 effects");
 
             var suite = new Configuration();
             suite.InstallOfficialEnvPresetSuite();
@@ -283,6 +284,61 @@ internal static class R16Regression
                    rainCfg != null && !rainCfg.GodRayEnabled && rainCfg.FroxelFogEnabled &&
                    rainCfg.RainRipplesEnabled && rainCfg.LensRaindropsEnabled,
                 "r16 Official Rain preset enables Froxel + RainRipples + Roof-Aware LensRaindrops");
+        }
+
+        // 3.8. r17 4-Pillar Physical Thin Snow: WeatherStateTracker accumulation/melt + on-demand PreWaterDepth gating
+        {
+            var wSnow = new WeatherStateTracker();
+            // Snow (#15) ramps smoothly toward ~0.78 and stays independent of rain
+            for (var i = 0; i < 600; i++)
+                wSnow.Update(15, 1f / 60f);
+            assert(wSnow.IsSnowing && !wSnow.IsRaining && MathF.Abs(wSnow.LiveSnowCoverage - 0.78f) < 0.02f && wSnow.LiveRainWetness == 0f,
+                "r17 Snow (#15) settles cleanly to ~0.78 coverage with zero rain leakage");
+
+            // Blizzard (#16) ramps to full 1.0 coverage
+            for (var i = 0; i < 300; i++)
+                wSnow.Update(16, 1f / 60f);
+            assert(wSnow.IsSnowing && wSnow.LiveSnowCoverage >= 0.99f,
+                "r17 Blizzard (#16) ramps cleanly to 1.0 coverage");
+
+            // Clear weather melts snow smoothly back to 0
+            for (var i = 0; i < 900; i++)
+                wSnow.Update(1, 1f / 60f);
+            assert(!wSnow.IsSnowing && wSnow.LiveSnowCoverage <= 0.001f,
+                "r17 Clear weather melts LiveSnowCoverage back to 0");
+
+            // Territory change clears snow coverage immediately
+            wSnow.Update(16, 0.25f);
+            wSnow.OnTerritoryChanged();
+            assert(!wSnow.IsSnowing && wSnow.LiveSnowCoverage == 0f,
+                "r17 OnTerritoryChanged clears LiveSnowCoverage immediately");
+
+            // On-demand PreWaterDepth gating (F06 preserved!):
+            // Sunny weather with AutoSnow=true and ManualSnow=0 -> SnowAccumulationAmount=0 -> NeedsPreWaterDepth=false (0 copies!)
+            var snowCfg = new Configuration();
+            snowCfg.ApplyDefaultPreset();
+            IniParamsBuffer.FromConfiguration(
+                snowCfg, SceneMode.Normal, liveRainWetness: 0f, trackedTargetDistance: null,
+                out _, out _, out _, out var studioClear, out _, out _, out _,
+                liveRainPrecipitation: 0f, liveSnowCoverage: 0f);
+            assert(studioClear.SnowAccumulationAmount == 0f && !studioClear.NeedsPreWaterDepth,
+                "r17 Clear weather keeps SnowAccumulationAmount=0 and NeedsPreWaterDepth=false (0 depth copies)");
+
+            // Active snow -> NeedsPreWaterDepth=true
+            IniParamsBuffer.FromConfiguration(
+                snowCfg, SceneMode.Normal, liveRainWetness: 0f, trackedTargetDistance: null,
+                out _, out _, out _, out var studioSnowing, out _, out _, out _,
+                liveRainPrecipitation: 0f, liveSnowCoverage: 0.78f);
+            assert(studioSnowing.SnowAccumulationAmount > 0.45f && studioSnowing.NeedsPreWaterDepth,
+                "r17 Active snow drives SnowAccumulationAmount and enables on-demand PreWaterDepth");
+
+            // Duty mode disables snow & PreWaterDepth copy for max FPS
+            IniParamsBuffer.FromConfiguration(
+                snowCfg, SceneMode.Duty, liveRainWetness: 0f, trackedTargetDistance: null,
+                out _, out _, out _, out var studioDuty, out _, out _, out _,
+                liveRainPrecipitation: 0f, liveSnowCoverage: 1.0f);
+            assert(studioDuty.SnowAccumulationAmount == 0f && !studioDuty.NeedsPreWaterDepth,
+                "r17 Duty mode suppresses snow accumulation and PreWaterDepth copying");
         }
 
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification

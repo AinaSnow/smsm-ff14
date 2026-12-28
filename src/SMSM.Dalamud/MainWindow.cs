@@ -235,7 +235,7 @@ public sealed class MainWindow : Window
         ImGui.Separator();
         var etH = (int)_plugin.CurrentEorzeaHour;
         var etM = (int)((_plugin.CurrentEorzeaHour - etH) * 60f);
-        ImGui.TextUnformatted($"昼夜 (ET) 与天气自动切预设   [ET {etH:D2}:{etM:D2} | {_plugin.CurrentWeatherName}{(_plugin.IsRaining ? " · 下雨" : "")}]");
+        ImGui.TextUnformatted($"昼夜 (ET) 与天气自动切预设   [ET {etH:D2}:{etM:D2} | {_plugin.CurrentWeatherName}{(_plugin.IsRaining ? " · 下雨" : _plugin.IsSnowing ? " · 下雪" : "")}]");
         var envAuto = config.EnableEnvAutoPresets;
         if (ImGui.Checkbox("按艾欧泽亚昼夜 / 雨天自动切换已保存预设", ref envAuto))
         {
@@ -734,6 +734,31 @@ public sealed class MainWindow : Window
                     if (ImGui.SliderFloat("镜头雨滴折射强度", ref lensStr, 0.1f, 1.5f, "%.2f")) { config.LensRaindropStrength = lensStr; changed = true; }
                 }
             }
+        }
+
+        // r17 4-Pillar Hardware-Masked Physical Thin Snow
+        if (ImGui.CollapsingHeader("r17 物理薄雪积雪（四支柱硬件遮罩：屋顶图 + 环境材质位 + 水面深度 + 坡度）"))
+        {
+            if (_plugin.PerfGuardThrottled)
+                ImGui.TextColored(new Vector4(1.0f, 0.68f, 0.25f, 1.0f), "已由帧率保护自动暂停薄雪着色");
+            else if (_plugin.CurrentSceneMode == SceneMode.Duty)
+                ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "副本模式下已自动暂停薄雪以保障帧率");
+
+            var snowDiag = hook.Ssgi.LastSnowMaskDiagnostic;
+            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 实时积雪：{_plugin.LiveSnowCoverage * 100f:F0}% | 遮罩状态：{snowDiag.FormatStatusText()}");
+            ImGui.TextDisabled("说明：仅在露天环境平面薄覆，自动排除人物/NPC、河面水面与房檐室内；晴天零深度拷贝、零额外显存。");
+
+            var autoSnow = config.AutoSnowAccumulationEnabled;
+            if (ImGui.Checkbox("下雪 / 暴雪天气自动平滑积雪（停雪自动融化）", ref autoSnow)) { config.AutoSnowAccumulationEnabled = autoSnow; changed = true; }
+
+            var snowStr = config.SnowAccumulationStrength;
+            if (ImGui.SliderFloat("薄雪覆盖强度", ref snowStr, 0f, 1.5f, "%.2f")) { config.SnowAccumulationStrength = snowStr; changed = true; }
+
+            var sparkle = config.SnowSparkleIntensity;
+            if (ImGui.SliderFloat("近景冰晶微闪强度", ref sparkle, 0f, 1.0f, "%.2f")) { config.SnowSparkleIntensity = sparkle; changed = true; }
+
+            var manualSnow = config.ManualSnowCoverage;
+            if (ImGui.SliderFloat("手动强制积雪预览（晴天 / GPose 可测）", ref manualSnow, 0f, 1.0f, "%.2f")) { config.ManualSnowCoverage = manualSnow; changed = true; }
         }
 
         visualChanged |= changed;

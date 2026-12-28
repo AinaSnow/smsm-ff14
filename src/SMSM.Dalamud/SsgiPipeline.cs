@@ -80,6 +80,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float LocalMaskRadius, LocalMaskFeather, LocalSubjectEv, LocalBackgroundEv;
         public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
         public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
+        public float SnowAccumulationAmount, SnowSparkleIntensity, SnowPad0, SnowPad1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -365,7 +366,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         SsrSettings ssr,
         FilmGradingSettings film)
     {
-        var needPreWater = studio.DebugViewMode == 3;
+        var needPreWater = studio.NeedsPreWaterDepth;
         var prevNeed = _needPreWaterDepth;
         _needPreWaterDepth = needPreWater;
         if (prevNeed && !needPreWater)
@@ -487,7 +488,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         if (hdrSrv == null)
         {
             Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
-                Requested: studioCfg.DebugViewMode == 3,
+                Requested: studioCfg.NeedsPreWaterDepth,
                 Dispatched: false,
                 HasMaterialBuffer: false,
                 HasShaderTypeTable: false,
@@ -504,7 +505,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             if (!GpuTargetSet.TryGetSrvDimensions(hdrSrv, out var fullW, out var fullH) || fullW < 16 || fullH < 16)
             {
                 Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
-                    Requested: studioCfg.DebugViewMode == 3,
+                    Requested: studioCfg.NeedsPreWaterDepth,
                     Dispatched: false,
                     HasMaterialBuffer: false,
                     HasShaderTypeTable: false,
@@ -606,7 +607,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             _profiler.MarkAfterFroxel(context);
 
             // F06: Automatically release the on-demand PreWaterDepth snapshot texture after 1.0s idle when not requested.
-            var needPreWaterNow = studioCfg.DebugViewMode == 3;
+            var needPreWaterNow = studioCfg.NeedsPreWaterDepth;
             if (needPreWaterNow)
             {
                 _preWaterIdleSinceTimestamp = 0;
@@ -1177,6 +1178,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
             FroxelEnable = froxelActive ? 1f : 0f,
             HasRoofMap = hasRoofMap ? 1f : 0f,
             HasDepthWithWater = hasDepthWithWater ? 1f : 0f,
+            SnowAccumulationAmount = Math.Clamp(cfg.SnowAccumulationAmount, 0f, 1.5f),
+            SnowSparkleIntensity = Math.Clamp(cfg.SnowSparkleIntensity, 0f, 1f),
+            SnowPad0 = 0f,
+            SnowPad1 = 0f,
         });
     }
 

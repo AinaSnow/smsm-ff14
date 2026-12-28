@@ -30,7 +30,8 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         out BloomSettings bloomCompute,
         out SsrSettings ssrCompute,
         out FilmGradingSettings filmGrading,
-        float liveRainPrecipitation = 0f)
+        float liveRainPrecipitation = 0f,
+        float liveSnowCoverage = 0f)
     {
         shouldBypassAll = !config.Enabled;
 
@@ -109,6 +110,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         // Decouple active precipitation from surface wetness so sunny manual wet previews
         // and post-rain evaporating puddles do not spawn phantom falling raindrops or splash ripples.
         var activePrecip = Math.Clamp(liveRainPrecipitation, 0f, 1f);
+        var effectiveSnow = config.AutoSnowAccumulationEnabled
+            ? Math.Max(Math.Clamp(liveSnowCoverage, 0f, 1f), Math.Clamp(config.ManualSnowCoverage, 0f, 1f))
+            : Math.Clamp(config.ManualSnowCoverage, 0f, 1f);
 
         studioCompute = new StudioAtmoSettings
         {
@@ -149,6 +153,10 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             FroxelAnisotropy = Math.Clamp(config.FroxelAnisotropy, 0.1f, 0.90f),
             FroxelLightScatter = Math.Clamp(config.FroxelLightScatter, 0f, 2.0f),
             FroxelNoiseFlow = Math.Clamp(config.FroxelNoiseFlow, 0f, 1f),
+            SnowAccumulationAmount = (active && sceneMode != SceneMode.Duty)
+                ? Math.Clamp(effectiveSnow * Math.Clamp(config.SnowAccumulationStrength, 0f, 1.5f), 0f, 1.5f)
+                : 0f,
+            SnowSparkleIntensity = Math.Clamp(config.SnowSparkleIntensity, 0f, 1f),
         };
 
         bloomCompute = new BloomSettings

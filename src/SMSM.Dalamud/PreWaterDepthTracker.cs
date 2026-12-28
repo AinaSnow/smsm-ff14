@@ -85,7 +85,7 @@ public readonly record struct SnowMaskDiagnosticSnapshot(
     public string FormatStatusText()
     {
         if (!Requested)
-            return "未请求（开启覆雪候选遮罩后启用）";
+            return "未请求（开启覆雪遮罩或下雪积雪时启用）";
         if (!Dispatched)
             return "等待 3D 渲染帧";
 

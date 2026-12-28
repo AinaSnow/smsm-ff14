@@ -36,6 +36,9 @@ public sealed class WeatherStateTracker
     /// <summary>Surface puddle wetness [0..1]: builds over ~4.5s in rain and evaporates slowly over ~9s after rain ends.</summary>
     public float LiveRainWetness { get; private set; }
 
+    /// <summary>r17 Hardware-masked thin snow coverage [0..1]: builds smoothly in Snow (#15 -> 0.78) / Blizzard (#16 -> 1.0) and melts when snow stops.</summary>
+    public float LiveSnowCoverage { get; private set; }
+
     public void Update(byte weatherId, float dt)
     {
         CurrentWeatherId = weatherId;
@@ -63,6 +66,14 @@ public sealed class WeatherStateTracker
         LiveRainWetness = LiveRainWetness < targetWet
             ? Math.Min(targetWet, LiveRainWetness + wetStep)
             : Math.Max(targetWet, LiveRainWetness - wetStep);
+
+        // r17 Snow accumulation: Snow (#15) settles to 0.78, Blizzard (#16) to 1.0; melts smoothly (~10s) when snow ends.
+        var targetSnow = weatherId == 16 ? 1f : (weatherId == 15 ? 0.78f : 0f);
+        var snowRate = targetSnow > LiveSnowCoverage ? 0.16f : 0.10f;
+        var snowStep = Math.Clamp(clampedDt * snowRate, 0f, 0.08f);
+        LiveSnowCoverage = LiveSnowCoverage < targetSnow
+            ? Math.Min(targetSnow, LiveSnowCoverage + snowStep)
+            : Math.Max(targetSnow, LiveSnowCoverage - snowStep);
     }
 
     public void OnTerritoryChanged()
@@ -73,5 +84,6 @@ public sealed class WeatherStateTracker
         IsSnowing = false;
         LiveRainPrecipitation = 0f;
         LiveRainWetness = 0f;
+        LiveSnowCoverage = 0f;
     }
 }

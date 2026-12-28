@@ -109,6 +109,13 @@ public struct StudioAtmoSettings
     public float FroxelLightScatter;
     public float FroxelNoiseFlow;
 
+    // r17 4-Pillar Hardware-Masked Physical Thin Snow
+    public float SnowAccumulationAmount;
+    public float SnowSparkleIntensity;
+
+    public readonly bool NeedsPreWaterDepth =>
+        DebugViewMode == 3 || SnowAccumulationAmount > 0.005f;
+
     public readonly bool AnyActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
@@ -118,6 +125,7 @@ public struct StudioAtmoSettings
         (SsssEnabled && SsssIntensity > 0.001f) ||
         (ObjectMotionBlurEnabled && ObjectMotionBlurStrength > 0.001f) ||
         LensRainAmount > 0.005f ||
+        SnowAccumulationAmount > 0.005f ||
         LocalMaskEnabled ||
         DebugViewMode != 0 ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;

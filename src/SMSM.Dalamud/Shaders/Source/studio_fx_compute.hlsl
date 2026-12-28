@@ -56,7 +56,11 @@ cbuffer StudioAtmoParams : register(b1)
     float  LensRainAmount;    // r16 0..1.5 roof-aware sliding raindrops on lens outer edges
     float  FroxelEnable;      // r16 >0.5 when 160x90x64 3D Froxel volumetric fog Texture3D is bound at t7
     float  HasRoofMap;        // r16 >0.5 when FF14 native weather.shpk 3D Roof Map (t8 + b4 + b5) is bound
-    float  HasDepthWithWater; // r17 >0.5 when FF14 native g_SamplerDepthWithWater (t9) is bound
+    float  HasDepthWithWater; // r17 >0.5 when FF14 pre-water depth snapshot (t9) is fresh & seq-paired
+    float  SnowAccumulationAmount; // r17 0..1.5 4-pillar hardware-masked thin snow coverage
+    float  SnowSparkleIntensity;   // r17 0..1.0 subtle sunlit micro-crystal snow glint
+    float  SnowPad0;
+    float  SnowPad1;
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -253,10 +257,12 @@ float SampleFf14RoofOpenSingle(float3 viewPosOffset, out bool valid)
     return smoothstep(-0.004, 0.005, roofH - rCoord.z);
 }
 
-// Helper: 4-tap PCF roof lookup for per-pixel snow occlusion (smooths 256x256 8-bit eave boundaries).
-float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
+// Helper: 4-tap PCF roof lookup for per-pixel snow occlusion (smooths 256x256 8-bit eave boundaries)
+// plus soft box-edge fade so real thin snow feathers out cleanly at the ~28m RoofMap boundary.
+float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out float edgeFade)
 {
     valid = false;
+    edgeFade = 0.0;
     float4 camV = float4(viewPosOffset, 1.0);
     float4 rc = float4(
         dot(RoofMatrix[0], camV),
@@ -269,6 +275,9 @@ float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
     float3 rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
     if (!all(rCoord.xy > 0.008) || !all(rCoord.xy < 0.992))
         return 0.0;
+
+    float edgeDist = min(min(rCoord.x, 1.0 - rCoord.x), min(rCoord.y, 1.0 - rCoord.y));
+    edgeFade = smoothstep(0.015, 0.14, edgeDist);
 
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
@@ -287,6 +296,12 @@ float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
     }
     valid = true;
     return openSum * 0.25;
+}
+
+float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
+{
+    float unusedEdge;
+    return SampleFf14RoofOpenPcfWithEdge(viewPosOffset, valid, unusedEdge);
 }
 
 // Helper: one layer of photorealistic gravity-sliding glass teardrops + evaporating wake micro-beads (aspect-corrected!).
@@ -633,6 +648,92 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Light falloff distance: either from camera (classic camera-mounted rig) or from bound 3D character/target.
     float3 worldPos = ViewToWorldPos(viewPos);
     float lightDist = UseWorldAnchor > 0.5 ? length(worldPos - AnchorWorldPos) : dist;
+
+    // 0. r17 4-Pillar Hardware-Masked Physical Thin Snow Shading:
+    // Strictly requires all 4 verified pillars (RoofMap + MatID>=128 + fresh PreWaterDepth + World Slope).
+    // Inherits FF14's exact scene irradiance (shadows, AO, lanterns, sunset, moonlight) via AlbedoTex recovery
+    // so snow blends seamlessly into cobblestone grooves and real shadows with zero flat whitewash!
+    if (SnowAccumulationAmount > 0.005 &&
+        HasRoofMap > 0.5 &&
+        HasMaterialTex > 0.5 &&
+        HasShaderTypeTable > 0.5 &&
+        HasDepthWithWater > 0.5 &&
+        dist < 32.0)
+    {
+        float3 wNormSnow = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
+        float slopeMask = smoothstep(0.46, 0.86, wNormSnow.y);
+        if (slopeMask > 0.01)
+        {
+            DecodedMaterial dmSnow = DecodeFf14Material(uv);
+            if (dmSnow.HasValidMatId && !dmSnow.IsUnlit && dmSnow.IsEnvironment &&
+                !dmSnow.IsSkin && !dmSnow.IsHair && dmSnow.Metallic < 0.55)
+            {
+                float dWaterCmp = DepthWithWaterTex.SampleLevel(LinearClamp, uv, 0.0).x;
+                if (abs(dWaterCmp - rawDepth) <= 0.00003)
+                {
+                    float3 upV = float3(camera[0].y, camera[1].y, camera[2].y);
+                    bool roofValid = false;
+                    float edgeFade = 0.0;
+                    float roofOpen = SampleFf14RoofOpenPcfWithEdge(viewPos + upV * 1.15, roofValid, edgeFade);
+                    if (roofValid && roofOpen * edgeFade > 0.01)
+                    {
+                        float cov = saturate(SnowAccumulationAmount);
+                        float boost = clamp(SnowAccumulationAmount, 0.0, 1.5);
+
+                        // Organic world-space micro-drift so snow gathers naturally in soft patches rather than uniform paint
+                        float macroDrift = ValueNoise2W(worldPos.xz * 0.35 + float2(7.1, 3.4));
+                        float microGrain = ValueNoise2W(worldPos.xz * 2.40 + float2(19.3, 11.7));
+                        float driftBias = lerp(0.76, 1.14, macroDrift * 0.72 + microGrain * 0.28);
+
+                        // Recover FF14's real-time incoming illumination (shadows, AO, warm lanterns, moonlight) from AlbedoTex
+                        float3 albSrgb = (HasAlbedoTex > 0.5)
+                            ? max(AlbedoTex.SampleLevel(LinearClamp, uv, 0.0).rgb, 0.0)
+                            : float3(0.42, 0.42, 0.42);
+                        float3 albLin = albSrgb * albSrgb;
+                        float albLuma = dot(albLin, float3(0.2126, 0.7152, 0.0722));
+                        float linLuma = dot(lin, float3(0.2126, 0.7152, 0.0722));
+
+                        // Keep dark cobblestone cracks & narrow joints slightly exposed under thin snow for crisp depth
+                        float creviceKeep = smoothstep(0.012, 0.11, albLuma + 0.055 * cov);
+                        float snowWeight = saturate(slopeMask * roofOpen * edgeFade * driftBias * creviceKeep * boost * 0.76);
+
+                        if (snowWeight > 0.005)
+                        {
+                            float safeAlbLuma = max(albLuma, 0.085);
+                            float scalarIrrad = linLuma / safeAlbLuma;
+                            float3 rgbIrrad = lin / max(albLin, float3(0.11, 0.11, 0.11));
+                            // 68% scalar irradiance prevents hue inversion on saturated grass/roofs while 32% RGB keeps warm lamps & cool sky!
+                            float3 sceneIrrad = clamp(lerp(float3(scalarIrrad, scalarIrrad, scalarIrrad), rgbIrrad, 0.32), 0.0, 2.2);
+
+                            // Natural physical snow reflectance: gentle cool tint in shadow, crisp neutral ivory in direct light
+                            float3 snowAlbedo = lerp(float3(0.72, 0.81, 0.94), float3(0.86, 0.89, 0.93), saturate(scalarIrrad * 1.45));
+                            float3 snowLit = snowAlbedo * sceneIrrad;
+
+                            // Subtle 1px world-locked micro-crystal glint in sunlit close range (< 14m)
+                            if (SnowSparkleIntensity > 0.005 && dist < 14.0 && snowWeight > 0.20)
+                            {
+                                float3 cell3 = floor(worldPos * 26.0);
+                                float h1 = Hash21W(cell3.xz + cell3.y * 19.37);
+                                float h2 = Hash21W(cell3.xz * 1.73 - cell3.y * 7.11);
+                                float3 crystalN = normalize(float3(h1 - 0.5, 0.75, h2 - 0.5));
+                                float3 camDirW = normalize(float3(
+                                    dot(camera[3].xyz, viewDir),
+                                    dot(camera[4].xyz, viewDir),
+                                    dot(camera[5].xyz, viewDir)));
+                                float3 halfV = normalize(camDirW + normalize(SunWorldDir + float3(0.0, 0.35, 0.0)));
+                                float glint = pow(saturate(dot(crystalN, halfV)), 42.0);
+                                float sparkleMask = step(0.965, h1) * glint * saturate(1.0 - smoothstep(6.0, 14.0, dist));
+                                snowLit += float3(0.95, 0.98, 1.0) * (sparkleMask * SnowSparkleIntensity * saturate(scalarIrrad * 1.5) * 0.90);
+                            }
+
+                            lin = lerp(lin, snowLit, snowWeight);
+                            reflectance = lerp(reflectance, float3(0.85, 0.88, 0.92), snowWeight * 0.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // 1. Soft Front Studio Fill Light (softbox reflector in front of camera or around bound object).
     if (FillEnable > 0.5 && FillIntensity > 0.001)
