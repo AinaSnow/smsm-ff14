@@ -294,8 +294,9 @@ float SampleFf14RoofOpenSingle(float3 viewPosOffset, out bool valid)
     return smoothstep(-0.004, 0.005, roofH - rCoord.z);
 }
 
-// Helper: 4-tap PCF roof lookup for per-pixel snow occlusion (smooths 256x256 8-bit eave boundaries)
-// plus soft box-edge fade so real thin snow feathers out cleanly at the ~28m RoofMap boundary.
+// Helper: 9-tap circular Gaussian-weighted PCF roof lookup for per-pixel snow occlusion.
+// Radius ~2.3 texels (~28cm) melts away 256x256 RoofMap texel staircases, thin-beam checkerboards,
+// and 1-texel camera/TAA jitter along curved porch eaves into a soft, wind-feathered snow drift!
 float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out float edgeFade)
 {
     valid = false;
@@ -310,29 +311,34 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out fl
         return 0.0;
 
     float3 rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
-    if (!all(rCoord.xy > 0.008) || !all(rCoord.xy < 0.992))
+    if (!all(rCoord.xy > 0.012) || !all(rCoord.xy < 0.988))
         return 0.0;
 
     float edgeDist = min(min(rCoord.x, 1.0 - rCoord.x), min(rCoord.y, 1.0 - rCoord.y));
-    edgeFade = smoothstep(0.010, 0.080, edgeDist);
+    edgeFade = smoothstep(0.012, 0.085, edgeDist);
 
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
-    static const float2 PcfOff[4] = {
-        float2(-0.0020, -0.0020), float2( 0.0020, -0.0020),
-        float2(-0.0020,  0.0020), float2( 0.0020,  0.0020)
+    // 9-tap circular disk: center + inner axis ring (1.2 texels) + outer diagonal ring (2.3 texels)
+    static const float3 PcfDisk[9] = {
+        float3( 0.0000,  0.0000, 2.0),
+        float3( 0.0046,  0.0000, 1.5), float3(-0.0046,  0.0000, 1.5),
+        float3( 0.0000,  0.0046, 1.5), float3( 0.0000, -0.0046, 1.5),
+        float3( 0.0066,  0.0066, 1.0), float3(-0.0066,  0.0066, 1.0),
+        float3( 0.0066, -0.0066, 1.0), float3(-0.0066, -0.0066, 1.0)
     };
     float openSum = 0.0;
-    [unroll] for (int p = 0; p < 4; ++p)
+    [unroll] for (int p = 0; p < 9; ++p)
     {
-        float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, rCoord.xy + PcfOff[p], 0.0).xy, 1e-4, 0.9999);
+        float2 suv = clamp(rCoord.xy + PcfDisk[p].xy, 0.002, 0.998);
+        float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, suv, 0.0).xy, 1e-4, 0.9999);
         // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
         float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
         float roofH = useWeights ? dot(chW, decR) : decR.x;
-        openSum += smoothstep(-0.004, 0.005, roofH - rCoord.z);
+        openSum += smoothstep(-0.008, 0.010, roofH - rCoord.z) * PcfDisk[p].z;
     }
     valid = true;
-    return openSum * 0.25;
+    return openSum * (1.0 / 12.0);
 }
 
 float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
@@ -788,7 +794,9 @@ void main(uint3 tid : SV_DispatchThreadID)
 
                         // Keep dark cobblestone cracks & narrow joints slightly exposed under thin snow for crisp depth
                         float creviceKeep = smoothstep(0.012, 0.11, albLuma + 0.055 * cov);
-                        float snowWeight = saturate(slopeMask * effectiveRoofOpen * driftBias * creviceKeep * boost * 0.76);
+                        // Feather eave transition organically with world-space micro-drift so roof edges look wind-blown, never blocky
+                        float featheredRoof = smoothstep(0.08, 0.92, effectiveRoofOpen + (macroDrift - 0.5) * 0.18 * (1.0 - abs(effectiveRoofOpen * 2.0 - 1.0)));
+                        float snowWeight = saturate(slopeMask * featheredRoof * driftBias * creviceKeep * boost * 0.76);
 
                         if (snowWeight > 0.005)
                         {
