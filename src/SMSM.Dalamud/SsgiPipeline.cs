@@ -80,7 +80,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float LocalMaskRadius, LocalMaskFeather, LocalSubjectEv, LocalBackgroundEv;
         public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
         public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
-        public float SnowAccumulationAmount, SnowSparkleIntensity, SnowPad0, SnowPad1;
+        public float SnowAccumulationAmount, SnowSparkleIntensity, FogAutoSkyMatch, SnowPad1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -98,6 +98,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public Vector4 RigLight1ColInt;
         public Vector4 RigLight2PosRad;
         public Vector4 RigLight2ColInt;
+        public float AutoSkyMatch, SunMieScale, Pad0, Pad1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -577,14 +578,22 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     RigLight1ColInt = studioCfg.RigLight1ColInt,
                     RigLight2PosRad = studioCfg.RigLight2PosRad,
                     RigLight2ColInt = studioCfg.RigLight2ColInt,
+                    AutoSkyMatch = studioCfg.FogAutoSkyMatch ? 1f : 0f,
+                    SunMieScale = Math.Clamp(studioCfg.FroxelSunMieScale, 0f, 1f),
+                    Pad0 = 0f,
+                    Pad1 = 0f,
                 });
                 var fCbs = stackalloc ID3D11Buffer*[2] { _gbuffer.CameraSnapshotCb, _froxelParamsCb };
+                var fSrvs = stackalloc ID3D11ShaderResourceView*[2] { hdrSrv, _gbuffer.DepthSrv };
                 var fUav = _targets.FroxelUav;
                 context->CSSetShader(_froxelCs, null, 0);
+                context->CSSetSamplers(0, 1, &sampler);
                 context->CSSetConstantBuffers(0, 2, fCbs);
+                context->CSSetShaderResources(0, 2, fSrvs);
                 context->CSSetUnorderedAccessViews(0, 1, &fUav, null);
                 context->Dispatch((GpuTargetSet.FroxelW + 7u) / 8u, (GpuTargetSet.FroxelH + 7u) / 8u, 1);
                 context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                context->CSSetShaderResources(0, 2, nullSrvs);
                 context->CSSetConstantBuffers(0, 2, nullCbs);
                 froxelRan = true;
             }
@@ -1180,7 +1189,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             HasDepthWithWater = hasDepthWithWater ? 1f : 0f,
             SnowAccumulationAmount = Math.Clamp(cfg.SnowAccumulationAmount, 0f, 1.5f),
             SnowSparkleIntensity = Math.Clamp(cfg.SnowSparkleIntensity, 0f, 1f),
-            SnowPad0 = 0f,
+            FogAutoSkyMatch = cfg.FogAutoSkyMatch ? 1f : 0f,
             SnowPad1 = 0f,
         });
     }

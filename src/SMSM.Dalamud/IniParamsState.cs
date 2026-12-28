@@ -173,6 +173,8 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             FroxelAnisotropy = Math.Clamp(config.FroxelAnisotropy, 0.1f, 0.90f),
             FroxelLightScatter = Math.Clamp(config.FroxelLightScatter, 0f, 2.0f),
             FroxelNoiseFlow = Math.Clamp(config.FroxelNoiseFlow, 0f, 1f),
+            FogAutoSkyMatch = active && config.FogAutoAdaptEnabled,
+            FroxelSunMieScale = Math.Clamp(liveGodRayWeatherFactor, 0f, 1f),
             SnowAccumulationAmount = (active && !dutyReduceHeavyFx)
                 ? Math.Clamp(effectiveSnow * Math.Clamp(config.SnowAccumulationStrength, 0f, 1.5f), 0f, 1.5f)
                 : 0f,

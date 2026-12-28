@@ -59,7 +59,7 @@ cbuffer StudioAtmoParams : register(b1)
     float  HasDepthWithWater; // r17 >0.5 when FF14 pre-water depth snapshot (t9) is fresh & seq-paired
     float  SnowAccumulationAmount; // r17 0..1.5 4-pillar hardware-masked thin snow coverage
     float  SnowSparkleIntensity;   // r17 0..1.0 subtle sunlit micro-crystal snow glint
-    float  SnowPad0;
+    float  FogAutoSkyMatch;        // r17 >0.5: match basic height fog to live FF14 horizon sky color
     float  SnowPad1;
 }
 
@@ -663,10 +663,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
         else if (FogEnable > 0.5 && FogDensity > 0.001)
         {
-            float horizonBand = smoothstep(0.28, 0.62, uv.y);
+            float horizonBand = smoothstep(0.32, 0.64, uv.y);
             float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
-            float skyFogAmt = min(horizonBand * heightFade * saturate(FogDensity * 2.5), saturate(FogMaxOpacity) * 0.65);
-            float3 fogLin = FogColor * FogColor * 0.28;
+            float skyFogAmt = min(horizonBand * heightFade * saturate(FogDensity * 2.0), saturate(FogMaxOpacity) * 0.36);
+            float3 fogLin = FogColor * FogColor * 0.24;
+            if (FogAutoSkyMatch > 0.5)
+                fogLin = lerp(fogLin, clamp(lin, 0.002, 0.48) * 0.85, 0.78);
             lin = lerp(lin, fogLin, skyFogAmt);
         }
         if (LensRainAmount > 0.01)
@@ -1087,8 +1089,34 @@ void main(uint3 tid : SV_DispatchThreadID)
         // Vertical attenuation in view space (more mist near ground/horizon, clearer high up).
         float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
         float fogAmt = min(expFog * heightFade, saturate(FogMaxOpacity));
-        // Calibrated to FF14's pre-tonemap linear HDR scale so fog stays airy and translucent.
-        float3 fogLin = FogColor * FogColor * 0.28;
+        // Calibrated to FF14's pre-tonemap linear HDR scale; optionally matches live horizon sky color!
+        float3 fogLin = FogColor * FogColor * 0.24;
+        if (FogAutoSkyMatch > 0.5)
+        {
+            float3 skyAccum = 0.0;
+            float skyW = 0.0;
+            static const float2 SkyOff[4] = {
+                float2(-0.22, 0.12), float2(0.0, 0.12), float2(0.22, 0.12), float2(0.0, 0.26)
+            };
+            [unroll] for (int si = 0; si < 4; ++si)
+            {
+                float2 suv = float2(clamp(uv.x + SkyOff[si].x, 0.02, 0.98), SkyOff[si].y);
+                float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
+                if (sd <= 0.00025)
+                {
+                    float3 sc = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
+                    float3 sLin = sc * sc;
+                    float sLuma = dot(sLin, float3(0.2126, 0.7152, 0.0722));
+                    if (sLuma > 0.60) sLin *= (0.60 / sLuma);
+                    skyAccum += sLin;
+                    skyW += 1.0;
+                }
+            }
+            if (skyW > 0.5)
+                fogLin = lerp(fogLin, clamp(skyAccum / skyW, 0.002, 0.48) * 0.75, 0.80);
+            else
+                fogLin *= 0.62;
+        }
         lin = lerp(lin, fogLin, fogAmt);
     }
 

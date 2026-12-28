@@ -108,6 +108,8 @@ public struct StudioAtmoSettings
     public float FroxelAnisotropy;
     public float FroxelLightScatter;
     public float FroxelNoiseFlow;
+    public bool FogAutoSkyMatch;
+    public float FroxelSunMieScale;
 
     // r17 4-Pillar Hardware-Masked Physical Thin Snow
     public float SnowAccumulationAmount;

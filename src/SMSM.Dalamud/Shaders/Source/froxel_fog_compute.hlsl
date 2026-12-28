@@ -29,7 +29,15 @@ cbuffer FroxelParams : register(b1)
     float4 RigLight1ColInt;
     float4 RigLight2PosRad;
     float4 RigLight2ColInt;
+    float  AutoSkyMatch;   // r17 >0.5: sample live FF14 horizon sky color from HdrSceneTex (t0)
+    float  SunMieScale;    // r17 0..1 weather-driven solar Mie scatter transmittance
+    float  Pad0;
+    float  Pad1;
 }
+
+Texture2D<float4> HdrSceneTex : register(t0);
+Texture2D<float4> DepthTex    : register(t1);
+SamplerState LinearClamp      : register(s0);
 
 RWTexture3D<float4> OutFroxel : register(u0); // rgb = accumulated linear scattering, a = transmittance [0..1]
 
@@ -103,9 +111,48 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float cosSun = dot(worldRay, normalize(SunWorldDir));
     float hgPhase = HenyeyGreenstein(cosSun, clamp(Anisotropy, 0.1, 0.88));
-    // Calibrated linear ambient fog & warm sunlit Mie forward-scattering tint.
+    // Calibrated linear ambient fog, optionally matched in real time to the zone's live horizon sky!
     float3 baseFogLin = FogColor * FogColor * 0.24;
-    float3 sunScatterLin = lerp(baseFogLin, float3(1.0, 0.84, 0.62) * 0.42, 0.65) * clamp(hgPhase * 2.4, 0.05, 2.2) * LightScatter;
+    float3 sunTintLin = lerp(baseFogLin, float3(1.0, 0.84, 0.62) * 0.40, 0.60);
+    if (AutoSkyMatch > 0.5)
+    {
+        float3 skyAccum = 0.0;
+        float skyW = 0.0;
+        static const float2 SkyOff[6] = {
+            float2(-0.24, 0.08), float2(0.0, 0.08), float2(0.24, 0.08),
+            float2(-0.24, 0.24), float2(0.0, 0.24), float2(0.24, 0.24)
+        };
+        [unroll] for (int si = 0; si < 6; ++si)
+        {
+            float2 suv = float2(clamp(uv.x + SkyOff[si].x, 0.02, 0.98), SkyOff[si].y);
+            float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
+            if (sd <= 0.00025)
+            {
+                float3 sc = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
+                float3 sLin = sc * sc;
+                // Avoid blinding sun-disk spikes from blowing out the entire sky average
+                float sLuma = dot(sLin, float3(0.2126, 0.7152, 0.0722));
+                if (sLuma > 0.65) sLin *= (0.65 / sLuma);
+                float w = (si == 1 || si == 4) ? 1.5 : 1.0;
+                skyAccum += sLin * w;
+                skyW += w;
+            }
+        }
+        if (skyW > 0.01)
+        {
+            float3 liveSkyLin = clamp(skyAccum / skyW, 0.002, 0.52);
+            baseFogLin = lerp(baseFogLin, liveSkyLin * 0.72, 0.80);
+            sunTintLin = lerp(baseFogLin, liveSkyLin * 1.15, 0.65);
+        }
+        else
+        {
+            // No sky visible (indoors / dungeon / looking straight down): keep ambient mist gentle & subtle
+            baseFogLin *= 0.60;
+            sunTintLin = baseFogLin;
+        }
+    }
+    float sunElevFade = smoothstep(-0.02, 0.14, normalize(SunWorldDir).y);
+    float3 sunScatterLin = sunTintLin * clamp(hgPhase * 2.4, 0.04, 2.2) * LightScatter * saturate(SunMieScale) * sunElevFade;
 
     float4 rigPos[3] = { RigLight0PosRad, RigLight1PosRad, RigLight2PosRad };
     float4 rigCol[3] = { RigLight0ColInt, RigLight1ColInt, RigLight2ColInt };

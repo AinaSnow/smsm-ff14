@@ -460,7 +460,7 @@ internal static class R16Regression
         var shaderDir = Path.Combine(repoRoot, "src", "SMSM.Dalamud", "Shaders");
 
         VerifyComputeShader(assert, Path.Combine(shaderDir, "froxel_fog_compute.bin"), "froxel_fog_compute.bin",
-            expectedBindings: ["b0=", "b1=", "u0="]);
+            expectedBindings: ["b0=", "b1=", "t0=", "t1=", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "ssr_compute.bin"), "ssr_compute.bin",
             expectedBindings: ["b0=", "b1=", "b2=", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "studio_fx_compute.bin"), "studio_fx_compute.bin",
