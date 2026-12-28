@@ -149,6 +149,8 @@ public readonly record struct AdaptiveToneResult(
     float SplitBoost,
     Vector3 ShadowTint,
     Vector3 HighlightTint,
+    Vector3 FogColor,
+    float FogDensityScale,
     string MoodLabel);
 
 public static class AdaptiveToneEvaluator
@@ -168,16 +170,6 @@ public static class AdaptiveToneEvaluator
         float liveSnowCoverage,
         float strength)
     {
-        var s = Math.Clamp(strength, 0f, 1.5f);
-        if (s <= 0.001f)
-        {
-            return new AdaptiveToneResult(
-                0f, 0f, 0f, 0f, 0f,
-                new Vector3(0.85f, 0.91f, 1.0f),
-                new Vector3(1.0f, 0.96f, 0.90f),
-                "已关闭");
-        }
-
         var h = eorzeaHour % 24f;
         if (h < 0f) h += 24f;
 
@@ -211,6 +203,29 @@ public static class AdaptiveToneEvaluator
             new Vector3(1.00f, 0.86f, 0.68f) * wDusk +
             new Vector3(1.00f, 0.94f, 0.84f) * wNight;
 
+        // Sky-matched atmospheric fog color (dusk uses delicate coral-rose instead of murky yellow-olive!)
+        var fogColor =
+            new Vector3(0.76f, 0.78f, 0.90f) * wDawn +
+            new Vector3(0.66f, 0.79f, 0.94f) * wDay +
+            new Vector3(0.86f, 0.64f, 0.66f) * wDusk +
+            new Vector3(0.14f, 0.22f, 0.38f) * wNight;
+
+        // Weather-aware fog density multiplier: clear skies stay crisp & airy (0.42x), mist/rain/snow add real atmosphere!
+        var fogDensityScale = weatherId switch
+        {
+            1 or 2 => 0.42f,   // Clear / Fair Skies: light translucent aerial perspective only
+            3 => 0.82f,        // Clouds
+            4 => 1.55f,        // Fog: true thick mist
+            5 or 6 or 14 => 0.58f, // Wind / Gales / Heat Waves
+            11 or 12 => 1.45f, // Dust / Sandstorms
+            17 or 18 or 19 or 20 => 1.15f, // Gloom / Umbral
+            _ => 0.70f,
+        };
+        if (WeatherClassifier.IsRainWeather(weatherId) || weatherId == 9)
+            fogDensityScale = MathF.Max(fogDensityScale, 1.18f);
+        if (WeatherClassifier.IsSnowWeather(weatherId))
+            fogDensityScale = MathF.Max(fogDensityScale, 1.28f);
+
         var mood = (wDusk >= wDawn && wDusk >= wDay && wDusk >= wNight) ? "黄金日落"
             : (wDawn >= wDay && wDawn >= wNight) ? "清晨朝霞"
             : (wNight >= wDay) ? "星夜微凉"
@@ -229,6 +244,7 @@ public static class AdaptiveToneEvaluator
             con -= 0.01f * overcastW;
             shadow = Vector3.Lerp(shadow, new Vector3(0.80f, 0.88f, 0.98f), overcastW * 0.55f);
             highlight = Vector3.Lerp(highlight, new Vector3(0.95f, 0.97f, 1.00f), overcastW * 0.55f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.70f, 0.76f, 0.84f), overcastW * 0.60f);
             if (rainW < 0.25f && snowW < 0.25f)
                 mood = weatherId == 4 ? "薄雾柔和" : "阴云微凉";
         }
@@ -238,6 +254,7 @@ public static class AdaptiveToneEvaluator
             temp += 0.09f * heatW;
             sat += 0.03f * heatW;
             highlight = Vector3.Lerp(highlight, new Vector3(1.00f, 0.90f, 0.74f), heatW * 0.50f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.92f, 0.80f, 0.62f), heatW * 0.45f);
             mood = "灼热暖阳";
         }
 
@@ -250,6 +267,8 @@ public static class AdaptiveToneEvaluator
             split = MathF.Max(split, 0.22f * rainW);
             shadow = Vector3.Lerp(shadow, new Vector3(0.72f, 0.85f, 0.98f), rainW * 0.70f);
             highlight = Vector3.Lerp(highlight, new Vector3(0.94f, 0.98f, 1.00f), rainW * 0.65f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.42f, 0.52f, 0.64f), rainW * 0.75f);
+            fogDensityScale = fogDensityScale + (1.18f - fogDensityScale) * rainW * 0.65f;
             if (rainW >= 0.25f)
                 mood = "雨幕青灰";
         }
@@ -262,8 +281,22 @@ public static class AdaptiveToneEvaluator
             split = MathF.Max(split, 0.18f * snowW);
             shadow = Vector3.Lerp(shadow, new Vector3(0.76f, 0.87f, 1.00f), snowW * 0.65f);
             highlight = Vector3.Lerp(highlight, new Vector3(0.98f, 0.99f, 1.00f), snowW * 0.60f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.76f, 0.84f, 0.94f), snowW * 0.75f);
+            fogDensityScale = fogDensityScale + (1.28f - fogDensityScale) * snowW * 0.65f;
             if (snowW >= 0.25f)
                 mood = "雪境清冽";
+        }
+
+        var s = Math.Clamp(strength, 0f, 1.5f);
+        if (s <= 0.001f)
+        {
+            return new AdaptiveToneResult(
+                0f, 0f, 0f, 0f, 0f,
+                new Vector3(0.85f, 0.91f, 1.0f),
+                new Vector3(1.0f, 0.96f, 0.90f),
+                fogColor,
+                fogDensityScale,
+                mood);
         }
 
         return new AdaptiveToneResult(
@@ -274,6 +307,8 @@ public static class AdaptiveToneEvaluator
             SplitBoost: Math.Clamp(split * s, 0f, 0.45f),
             ShadowTint: shadow,
             HighlightTint: highlight,
+            FogColor: fogColor,
+            FogDensityScale: fogDensityScale,
             MoodLabel: mood);
     }
 }

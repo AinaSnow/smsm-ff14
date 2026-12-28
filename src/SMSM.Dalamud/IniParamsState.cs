@@ -117,6 +117,18 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             ? Math.Max(Math.Clamp(liveSnowCoverage, 0f, 1f), Math.Clamp(config.ManualSnowCoverage, 0f, 1f))
             : Math.Clamp(config.ManualSnowCoverage, 0f, 1f);
 
+        var adaptiveAtmo = AdaptiveToneEvaluator.Evaluate(
+            eorzeaHour,
+            weatherId,
+            liveRainWetness,
+            liveSnowCoverage,
+            config.AdaptiveToneEnabled ? config.AdaptiveToneStrength : 0f);
+
+        var effFogColor = (active && config.FogAutoAdaptEnabled)
+            ? Vector3.Lerp(config.FogColor, adaptiveAtmo.FogColor, 0.78f)
+            : config.FogColor;
+        var effFogScale = (active && config.FogAutoAdaptEnabled) ? adaptiveAtmo.FogDensityScale : 1f;
+
         studioCompute = new StudioAtmoSettings
         {
             FillEnabled = active && studioAllowed && config.StudioFillEnabled,
@@ -130,10 +142,10 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             RimColor = config.StudioRimColor,
             RimMaxDist = Math.Clamp(config.StudioRimMaxDist, 1f, 30f),
             FogEnabled = active && config.FogEnabled,
-            FogDensity = Math.Clamp(config.FogDensity, 0f, 1f),
+            FogDensity = Math.Clamp(config.FogDensity * effFogScale, 0f, 1f),
             FogStartDist = Math.Clamp(config.FogStartDist, 0f, 60f),
-            FogMaxOpacity = Math.Clamp(config.FogMaxOpacity, 0f, 0.85f),
-            FogColor = config.FogColor,
+            FogMaxOpacity = Math.Clamp(config.FogMaxOpacity * Math.Clamp(effFogScale, 0.55f, 1.35f), 0f, 0.85f),
+            FogColor = effFogColor,
             FogHeightFalloff = Math.Clamp(config.FogHeightFalloff, 0f, 1f),
             ContactShadowEnabled = active && config.ContactShadowEnabled && sceneMode != SceneMode.Duty,
             ContactShadowIntensity = Math.Clamp(config.ContactShadowIntensity, 0f, 1f),
@@ -152,7 +164,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 ? Math.Clamp(activePrecip * config.LensRaindropStrength, 0f, 1.5f)
                 : 0f,
             FroxelFogEnabled = active && config.FroxelFogEnabled && sceneMode != SceneMode.Duty,
-            FroxelDensity = Math.Clamp(config.FroxelDensity, 0f, 1.5f),
+            FroxelDensity = Math.Clamp(config.FroxelDensity * effFogScale, 0f, 1.5f),
             FroxelAnisotropy = Math.Clamp(config.FroxelAnisotropy, 0.1f, 0.90f),
             FroxelLightScatter = Math.Clamp(config.FroxelLightScatter, 0f, 2.0f),
             FroxelNoiseFlow = Math.Clamp(config.FroxelNoiseFlow, 0f, 1f),

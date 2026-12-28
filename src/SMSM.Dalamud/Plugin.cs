@@ -249,7 +249,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
                        MathF.Abs(LiveRainPrecipitation - _lastSyncedPrecip) > 0.01f ||
                        MathF.Abs(LiveSnowCoverage - _lastSyncedSnow) > 0.01f ||
                        MathF.Abs(LiveGodRayWeatherFactor - _lastSyncedGodRayWeather) > 0.01f ||
-                       (Config.AdaptiveToneEnabled && (MathF.Abs(CurrentEorzeaHour - _lastSyncedEorzeaHour) > 0.04f || CurrentWeatherId != _lastSyncedWeatherId)) ||
+                       ((Config.AdaptiveToneEnabled || Config.FogAutoAdaptEnabled) &&
+                        (MathF.Abs(CurrentEorzeaHour - _lastSyncedEorzeaHour) > 0.04f || CurrentWeatherId != _lastSyncedWeatherId)) ||
                        (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f) ||
                        anchorMoved ||
                        rimDirMoved ||
@@ -737,7 +738,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             PresetForDusk: Config.PresetForDusk,
             PresetForNight: Config.PresetForNight,
             PresetForRain: Config.PresetForRain,
-            SavedPresets: Config.SavedPresets);
+            SavedPresets: Config.SavedPresets,
+            PresetForDawn: Config.PresetForDawn,
+            IsSnowing: IsSnowing,
+            PresetForSnow: Config.PresetForSnow,
+            IsFoggy: CurrentWeatherId is 3 or 4,
+            PresetForFog: Config.PresetForFog);
 
         var decision = _baseline.EvaluateAutoRules(in inputs, code => Config.TryDeserializeShareCode(code, out _));
         if (decision.Kind == PresetRuleActionKind.ApplyPreset)

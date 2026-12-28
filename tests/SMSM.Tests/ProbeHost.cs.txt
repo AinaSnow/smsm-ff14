@@ -35,7 +35,8 @@ public unsafe class ProbeHost
     private Configuration _crossfadeFrom, _crossfadeTo;
     private float _crossfadeDuration, _crossfadeElapsed, CurrentEorzeaHour = 12;
     private string _crossfadeTargetCode;
-    private bool _crossfadeActive, IsInCutscene, IsRaining;
+    private bool _crossfadeActive, IsInCutscene, IsRaining, IsSnowing;
+    private byte CurrentWeatherId = 1;
     private uint CurrentTerritoryId = 129;
 
     private ProbeHost()

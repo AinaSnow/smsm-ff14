@@ -404,6 +404,35 @@ internal static class R16Regression
                 eorzeaHour: 18f, weatherId: 1);
             assert(filmDusk.ColorTemp > 0.10f && snowCfg.ColorTemp == 0f,
                 "r17 AdaptiveTone shifts FilmGrading non-destructively without mutating Configuration");
+
+            // 3.11. r17 Adaptive Fog & 6-Scene Official Preset Suite (Dawn / Day / Dusk / Night / Rain / Snow)
+            var fogClearDusk = AdaptiveToneEvaluator.Evaluate(17.9f, 1, 0f, 0f, 1f);
+            var fogMist = AdaptiveToneEvaluator.Evaluate(12f, 4, 0f, 0f, 1f);
+            assert(fogClearDusk.FogDensityScale < 0.50f && fogMist.FogDensityScale > 1.40f,
+                "r17 AdaptiveFog keeps clear sunset translucent (<0.5x) while boosting real Fog weather (>1.4x)");
+            assert(fogClearDusk.FogColor.X > fogClearDusk.FogColor.Y && fogClearDusk.FogColor.Z >= fogClearDusk.FogColor.Y,
+                "r17 AdaptiveFog dusk uses coral-rose sunset tint instead of murky yellow-olive");
+
+            var suite6 = new Configuration();
+            suite6.InstallOfficialEnvPresetSuite();
+            assert(suite6.SavedPresets.ContainsKey("官方·清晨朝霞") && suite6.SavedPresets.ContainsKey("官方·雪境冬日") &&
+                   suite6.PresetForDawn == "官方·清晨朝霞" && suite6.PresetForSnow == "官方·雪境冬日",
+                "r17 Official 6-scene suite installs and binds Dawn and Snow presets alongside Day/Dusk/Night/Rain");
+
+            var ev6 = new PresetRuleEvaluator();
+            var dDawn = ev6.Evaluate(new PresetRuleInputs(
+                false, false, "", false, 0, new Dictionary<uint, string>(),
+                true, false, 6.2f, suite6.PresetForDay, suite6.PresetForDusk, suite6.PresetForNight, suite6.PresetForRain,
+                suite6.SavedPresets, PresetForDawn: suite6.PresetForDawn, IsSnowing: false, PresetForSnow: suite6.PresetForSnow));
+            assert(dDawn.Kind == PresetRuleActionKind.ApplyPreset && dDawn.PresetName == "官方·清晨朝霞",
+                "r17 PresetRuleEvaluator selects Dawn preset at ET 06:12");
+
+            var dSnow = ev6.Evaluate(new PresetRuleInputs(
+                false, false, "", false, 0, new Dictionary<uint, string>(),
+                true, false, 12.0f, suite6.PresetForDay, suite6.PresetForDusk, suite6.PresetForNight, suite6.PresetForRain,
+                suite6.SavedPresets, PresetForDawn: suite6.PresetForDawn, IsSnowing: true, PresetForSnow: suite6.PresetForSnow));
+            assert(dSnow.Kind == PresetRuleActionKind.ApplyPreset && dSnow.PresetName == "官方·雪境冬日",
+                "r17 PresetRuleEvaluator prioritizes Snow preset during snowy weather");
         }
 
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification

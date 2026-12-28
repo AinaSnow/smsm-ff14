@@ -244,11 +244,11 @@ public sealed class MainWindow : Window
             changed = true;
         }
         ImGui.SameLine();
-        if (ImGui.SmallButton("一键载入官方四时套组"))
+        if (ImGui.SmallButton("一键载入官方六景套组"))
         {
             config.InstallOfficialEnvPresetSuite();
             _plugin.ResetEnvPresetLatch();
-            _presetFeedback = "已载入并绑定官方四时套组（晴日通透 / 黄金日落 / 霓虹星夜 / 雨夜镜面）！";
+            _presetFeedback = "已载入并绑定官方六景套组（清晨朝霞 / 晴日通透 / 黄金日落 / 霓虹星夜 / 雨夜镜面 / 雪境冬日）！";
             changed = true;
         }
         if (config.EnableEnvAutoPresets)
@@ -257,10 +257,13 @@ public sealed class MainWindow : Window
             presetNames.AddRange(config.SavedPresets.Keys);
             var arr = presetNames.ToArray();
 
-            changed |= DrawPresetBindingCombo("白天 (06:00-17:00)", arr, config.PresetForDay, v => config.PresetForDay = v);
-            changed |= DrawPresetBindingCombo("黄昏 (17:00-20:00)", arr, config.PresetForDusk, v => config.PresetForDusk = v);
-            changed |= DrawPresetBindingCombo("深夜 (20:00-06:00)", arr, config.PresetForNight, v => config.PresetForNight = v);
+            changed |= DrawPresetBindingCombo("清晨 (05:00-07:30)", arr, config.PresetForDawn, v => config.PresetForDawn = v);
+            changed |= DrawPresetBindingCombo("白天 (07:30-16:30)", arr, config.PresetForDay, v => config.PresetForDay = v);
+            changed |= DrawPresetBindingCombo("黄昏 (16:30-19:30)", arr, config.PresetForDusk, v => config.PresetForDusk = v);
+            changed |= DrawPresetBindingCombo("深夜 (19:30-05:00)", arr, config.PresetForNight, v => config.PresetForNight = v);
             changed |= DrawPresetBindingCombo("雨天优先", arr, config.PresetForRain, v => config.PresetForRain = v);
+            changed |= DrawPresetBindingCombo("雪天优先", arr, config.PresetForSnow, v => config.PresetForSnow = v);
+            changed |= DrawPresetBindingCombo("薄雾/阴云优先", arr, config.PresetForFog, v => config.PresetForFog = v);
         }
 
         var transSec = config.PresetTransitionSeconds;
@@ -633,23 +636,30 @@ public sealed class MainWindow : Window
             if (ImGui.Checkbox("启用基础 3D 深度高度雾（副本/降档时自动作为体素雾回退）", ref fogOn)) { config.FogEnabled = fogOn; changed = true; }
             if (config.FogEnabled || config.FroxelFogEnabled)
             {
+                var fogAdapt = config.FogAutoAdaptEnabled;
+                if (ImGui.Checkbox("r17 雾色与浓度随 ET 昼夜/天气自适应（晴天轻透，雨雪/薄雾加重，黄昏贴合霞光）", ref fogAdapt)) { config.FogAutoAdaptEnabled = fogAdapt; changed = true; }
+                if (config.FogAutoAdaptEnabled)
+                {
+                    var atFog = _plugin.CurrentAdaptiveTone;
+                    ImGui.TextDisabled($"当前自适应雾效：{atFog.MoodLabel} | 天气浓度倍率：{atFog.FogDensityScale * 100f:F0}%（晴天轻透防发灰）");
+                }
                 if (ImGui.SmallButton("清晨薄雾"))
                 {
                     var before = config.CloneVisualSnapshot();
-                    config.FogColor = new Vector3(0.66f, 0.76f, 0.88f);
-                    config.FogDensity = 0.12f;
-                    config.FogStartDist = 24f;
-                    config.FogMaxOpacity = 0.24f;
+                    config.FogColor = new Vector3(0.76f, 0.78f, 0.90f);
+                    config.FogDensity = 0.08f;
+                    config.FogStartDist = 26f;
+                    config.FogMaxOpacity = 0.16f;
                     if (!Configuration.AreVisualParametersEqual(before, config)) changed = true;
                 }
                 ImGui.SameLine();
-                if (ImGui.SmallButton("黄昏暖金"))
+                if (ImGui.SmallButton("黄昏霞光"))
                 {
                     var before = config.CloneVisualSnapshot();
-                    config.FogColor = new Vector3(0.92f, 0.66f, 0.42f);
-                    config.FogDensity = 0.15f;
-                    config.FogStartDist = 22f;
-                    config.FogMaxOpacity = 0.28f;
+                    config.FogColor = new Vector3(0.86f, 0.64f, 0.66f);
+                    config.FogDensity = 0.08f;
+                    config.FogStartDist = 28f;
+                    config.FogMaxOpacity = 0.16f;
                     if (!Configuration.AreVisualParametersEqual(before, config)) changed = true;
                 }
                 ImGui.SameLine();

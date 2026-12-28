@@ -133,6 +133,7 @@ public sealed class Configuration : IPluginConfiguration
 
     // Feature 3: 3D Depth & Height Atmosphere Fog
     public bool FogEnabled { get; set; } = false;
+    public bool FogAutoAdaptEnabled { get; set; } = true;
     public float FogDensity { get; set; } = 0.12f;
     public float FogStartDist { get; set; } = 24f;
     public float FogMaxOpacity { get; set; } = 0.25f;
@@ -243,10 +244,13 @@ public sealed class Configuration : IPluginConfiguration
     public bool AllowPathSignatureFallback { get; set; } = false;
 
     public bool EnableEnvAutoPresets { get; set; } = false;
+    public string PresetForDawn { get; set; } = string.Empty;
     public string PresetForDay { get; set; } = string.Empty;
     public string PresetForDusk { get; set; } = string.Empty;
     public string PresetForNight { get; set; } = string.Empty;
     public string PresetForRain { get; set; } = string.Empty;
+    public string PresetForSnow { get; set; } = string.Empty;
+    public string PresetForFog { get; set; } = string.Empty;
 
     // Saved named presets (Name -> ShareCode)
     public Dictionary<string, string> SavedPresets { get; set; } = new();
@@ -286,6 +290,7 @@ public sealed class Configuration : IPluginConfiguration
         GodRayIntensity = 0.42f;
         GodRayColor = new Vector3(1.0f, 0.88f, 0.68f);
         FogEnabled = false;
+        FogAutoAdaptEnabled = true;
         BloomEnabled = false;
         SsrMaterialAware = true;
         SsrDryStrength = 0.65f;
@@ -330,6 +335,7 @@ public sealed class Configuration : IPluginConfiguration
     {
         ApplyDefaultPreset();
         AdaptiveToneEnabled = false;
+        FogAutoAdaptEnabled = false;
         SharpenLevel = SharpenLevel.Off;
         RadialSmsmEnabled = false;
         NormalShadowEnabled = false;
@@ -380,79 +386,102 @@ public sealed class Configuration : IPluginConfiguration
     }
 
     /// <summary>
-    /// Populates 4 cohesive FF14-calibrated presets (Day / Dusk / Night / Rain) and binds them to ET/Weather auto-switching.
+    /// Populates 6 cohesive FF14-calibrated presets (Dawn / Day / Dusk / Night / Rain / Snow) and binds them to ET/Weather auto-switching.
     /// </summary>
     public void InstallOfficialEnvPresetSuite()
     {
+        const string nameDawn = "官方·清晨朝霞";
         const string nameDay = "官方·晴日通透";
         const string nameDusk = "官方·黄金日落";
         const string nameNight = "官方·霓虹星夜";
         const string nameRain = "官方·雨夜镜面";
+        const string nameSnow = "官方·雪境冬日";
 
-        // 1. Day: Crisp, airy daylight with real-sun God Rays, subtle Froxel air, Skin SSSS & Material-Aware SSR.
+        // 0. Dawn (05:00-07:30): Soft rose-blue morning mist, crisp sunrise God Rays, fresh morning air.
+        var dawn = new Configuration();
+        dawn.ApplyDefaultPreset();
+        dawn.AdaptiveToneEnabled = false;
+        dawn.SsgiEnabled = true; dawn.SsgiBounceIntensity = 0.85f; dawn.SsgiAoIntensity = 0.65f;
+        dawn.ContactShadowEnabled = true; dawn.ContactShadowIntensity = 0.42f;
+        dawn.SsssEnabled = true; dawn.SsssIntensity = 0.44f; dawn.SsssRadius = 1.12f;
+        dawn.GodRayEnabled = true; dawn.GodRayIntensity = 0.56f; dawn.GodRayColor = new Vector3(1.0f, 0.88f, 0.78f);
+        dawn.FogEnabled = true; dawn.FogDensity = 0.07f; dawn.FogStartDist = 26f; dawn.FogMaxOpacity = 0.16f;
+        dawn.FogColor = new Vector3(0.76f, 0.78f, 0.90f); dawn.FogHeightFalloff = 0.76f;
+        dawn.FroxelFogEnabled = true; dawn.FroxelDensity = 0.18f; dawn.FroxelAnisotropy = 0.72f; dawn.FroxelLightScatter = 0.72f; dawn.FroxelNoiseFlow = 0.35f;
+        dawn.BloomEnabled = true; dawn.BloomIntensity = 0.28f; dawn.BloomThreshold = 1.25f; dawn.BloomRadius = 1.75f;
+        dawn.AnamorphicStrength = 0.08f; dawn.HalationStrength = 0.20f;
+        dawn.ColorTemp = 0.05f; dawn.ColorTint = 0.02f; dawn.Saturation = 1.05f; dawn.Contrast = 1.02f; dawn.Vignette = 0.10f;
+        dawn.SplitStrength = 0.20f; dawn.ShadowTint = new Vector3(0.82f, 0.88f, 1.0f); dawn.HighlightTint = new Vector3(1.0f, 0.92f, 0.86f);
+        dawn.SsrEnabled = true; dawn.SsrMaterialAware = true; dawn.SsrDryStrength = 0.62f;
+        dawn.SsrAutoRainWetness = true; dawn.SsrManualWetness = 0f; dawn.SsrStrength = 0.70f;
+        dawn.RainRipplesEnabled = true; dawn.RainRippleStrength = 0.75f; dawn.LensRaindropsEnabled = false;
+        dawn.ObjectMotionBlurEnabled = true; dawn.ObjectMotionBlurStrength = 0.42f;
+        SavedPresets[nameDawn] = dawn.ExportShareCode();
+
+        // 1. Day (07:30-16:30): Ultra-clear airy daylight with light aerial depth, real-sun God Rays & Material-Aware SSR.
         var day = new Configuration();
         day.ApplyDefaultPreset();
         day.AdaptiveToneEnabled = false;
         day.SsgiEnabled = true; day.SsgiBounceIntensity = 0.80f; day.SsgiAoIntensity = 0.65f;
         day.ContactShadowEnabled = true; day.ContactShadowIntensity = 0.42f;
         day.SsssEnabled = true; day.SsssIntensity = 0.40f; day.SsssRadius = 1.10f;
-        day.GodRayEnabled = true; day.GodRayIntensity = 0.48f; day.GodRayColor = new Vector3(1.0f, 0.88f, 0.68f);
-        day.FogEnabled = true; day.FogDensity = 0.08f; day.FogStartDist = 28f; day.FogMaxOpacity = 0.18f;
-        day.FogColor = new Vector3(0.68f, 0.78f, 0.90f); day.FogHeightFalloff = 0.75f;
-        day.FroxelFogEnabled = true; day.FroxelDensity = 0.24f; day.FroxelAnisotropy = 0.70f; day.FroxelLightScatter = 0.65f; day.FroxelNoiseFlow = 0.35f;
-        day.BloomEnabled = true; day.BloomIntensity = 0.25f; day.BloomThreshold = 1.30f; day.BloomRadius = 1.6f;
-        day.AnamorphicStrength = 0.0f; day.HalationStrength = 0.15f;
-        day.ColorTemp = -0.06f; day.ColorTint = -0.02f; day.Saturation = 1.06f; day.Contrast = 1.03f; day.Vignette = 0.06f;
-        day.SplitStrength = 0.16f; day.ShadowTint = new Vector3(0.84f, 0.94f, 1.0f); day.HighlightTint = new Vector3(1.0f, 0.98f, 0.94f);
+        day.GodRayEnabled = true; day.GodRayIntensity = 0.42f; day.GodRayColor = new Vector3(1.0f, 0.92f, 0.78f);
+        day.FogEnabled = true; day.FogDensity = 0.05f; day.FogStartDist = 32f; day.FogMaxOpacity = 0.12f;
+        day.FogColor = new Vector3(0.66f, 0.79f, 0.94f); day.FogHeightFalloff = 0.80f;
+        day.FroxelFogEnabled = true; day.FroxelDensity = 0.14f; day.FroxelAnisotropy = 0.70f; day.FroxelLightScatter = 0.55f; day.FroxelNoiseFlow = 0.30f;
+        day.BloomEnabled = true; day.BloomIntensity = 0.24f; day.BloomThreshold = 1.32f; day.BloomRadius = 1.6f;
+        day.AnamorphicStrength = 0.0f; day.HalationStrength = 0.14f;
+        day.ColorTemp = -0.05f; day.ColorTint = -0.02f; day.Saturation = 1.05f; day.Contrast = 1.03f; day.Vignette = 0.06f;
+        day.SplitStrength = 0.14f; day.ShadowTint = new Vector3(0.86f, 0.94f, 1.0f); day.HighlightTint = new Vector3(1.0f, 0.98f, 0.95f);
         day.SsrEnabled = true; day.SsrMaterialAware = true; day.SsrDryStrength = 0.60f;
         day.SsrAutoRainWetness = true; day.SsrManualWetness = 0f; day.SsrStrength = 0.70f;
         day.RainRipplesEnabled = true; day.RainRippleStrength = 0.75f; day.LensRaindropsEnabled = false;
         day.ObjectMotionBlurEnabled = true; day.ObjectMotionBlurStrength = 0.42f;
         SavedPresets[nameDay] = day.ExportShareCode();
 
-        // 2. Dusk: Golden hour warmth, vivid sunset God Rays, golden Froxel scattering, warm SSSS & 35mm film halation.
+        // 2. Dusk (16:30-19:30): Coral-rose sunset transparency (zero murky olive haze!), vivid God Rays & 35mm halation.
         var dusk = new Configuration();
         dusk.ApplyDefaultPreset();
         dusk.AdaptiveToneEnabled = false;
-        dusk.SsgiEnabled = true; dusk.SsgiBounceIntensity = 0.95f; dusk.SsgiAoIntensity = 0.68f;
+        dusk.SsgiEnabled = true; dusk.SsgiBounceIntensity = 0.92f; dusk.SsgiAoIntensity = 0.68f;
         dusk.ContactShadowEnabled = true; dusk.ContactShadowIntensity = 0.45f;
-        dusk.SsssEnabled = true; dusk.SsssIntensity = 0.46f; dusk.SsssRadius = 1.15f;
-        dusk.GodRayEnabled = true; dusk.GodRayIntensity = 0.78f; dusk.GodRayColor = new Vector3(1.0f, 0.78f, 0.48f);
-        dusk.FogEnabled = true; dusk.FogDensity = 0.12f; dusk.FogStartDist = 24f; dusk.FogMaxOpacity = 0.24f;
-        dusk.FogColor = new Vector3(0.92f, 0.66f, 0.42f); dusk.FogHeightFalloff = 0.70f;
-        dusk.FroxelFogEnabled = true; dusk.FroxelDensity = 0.38f; dusk.FroxelAnisotropy = 0.76f; dusk.FroxelLightScatter = 0.85f; dusk.FroxelNoiseFlow = 0.42f;
-        dusk.BloomEnabled = true; dusk.BloomIntensity = 0.36f; dusk.BloomThreshold = 1.20f; dusk.BloomRadius = 1.9f;
-        dusk.AnamorphicStrength = 0.16f; dusk.AnamorphicTint = new Vector3(1.0f, 0.80f, 0.55f); dusk.HalationStrength = 0.35f;
-        dusk.ColorTemp = 0.20f; dusk.ColorTint = 0.03f; dusk.Saturation = 1.06f; dusk.Contrast = 1.05f; dusk.Vignette = 0.18f;
-        dusk.SplitStrength = 0.30f; dusk.ShadowTint = new Vector3(0.76f, 0.80f, 0.96f); dusk.HighlightTint = new Vector3(1.0f, 0.88f, 0.72f);
+        dusk.SsssEnabled = true; dusk.SsssIntensity = 0.45f; dusk.SsssRadius = 1.15f;
+        dusk.GodRayEnabled = true; dusk.GodRayIntensity = 0.68f; dusk.GodRayColor = new Vector3(1.0f, 0.80f, 0.58f);
+        dusk.FogEnabled = true; dusk.FogDensity = 0.07f; dusk.FogStartDist = 28f; dusk.FogMaxOpacity = 0.14f;
+        dusk.FogColor = new Vector3(0.86f, 0.64f, 0.66f); dusk.FogHeightFalloff = 0.78f;
+        dusk.FroxelFogEnabled = true; dusk.FroxelDensity = 0.18f; dusk.FroxelAnisotropy = 0.76f; dusk.FroxelLightScatter = 0.75f; dusk.FroxelNoiseFlow = 0.36f;
+        dusk.BloomEnabled = true; dusk.BloomIntensity = 0.34f; dusk.BloomThreshold = 1.22f; dusk.BloomRadius = 1.85f;
+        dusk.AnamorphicStrength = 0.14f; dusk.AnamorphicTint = new Vector3(1.0f, 0.82f, 0.64f); dusk.HalationStrength = 0.32f;
+        dusk.ColorTemp = 0.16f; dusk.ColorTint = 0.02f; dusk.Saturation = 1.05f; dusk.Contrast = 1.04f; dusk.Vignette = 0.16f;
+        dusk.SplitStrength = 0.26f; dusk.ShadowTint = new Vector3(0.76f, 0.82f, 0.98f); dusk.HighlightTint = new Vector3(1.0f, 0.88f, 0.76f);
         dusk.SsrEnabled = true; dusk.SsrMaterialAware = true; dusk.SsrDryStrength = 0.68f;
         dusk.SsrAutoRainWetness = true; dusk.SsrManualWetness = 0f; dusk.SsrStrength = 0.72f;
         dusk.RainRipplesEnabled = true; dusk.RainRippleStrength = 0.75f; dusk.LensRaindropsEnabled = false;
-        dusk.ObjectMotionBlurEnabled = true; dusk.ObjectMotionBlurStrength = 0.48f;
+        dusk.ObjectMotionBlurEnabled = true; dusk.ObjectMotionBlurStrength = 0.45f;
         SavedPresets[nameDusk] = dusk.ExportShareCode();
 
-        // 3. Night: Rich deep blacks, moonlight shafts, Froxel lamp scattering, GI bounce & CineStill 800T halation.
+        // 3. Night (19:30-05:00): Clean deep indigo blacks, moonlight shafts, Froxel lamp halos & CineStill 800T halation.
         var night = new Configuration();
         night.ApplyDefaultPreset();
         night.AdaptiveToneEnabled = false;
         night.SsgiEnabled = true; night.SsgiBounceIntensity = 1.10f; night.SsgiAoIntensity = 0.72f;
         night.ContactShadowEnabled = true; night.ContactShadowIntensity = 0.45f;
         night.SsssEnabled = true; night.SsssIntensity = 0.38f; night.SsssRadius = 1.10f;
-        night.GodRayEnabled = true; night.GodRayIntensity = 0.40f; night.GodRayColor = new Vector3(0.72f, 0.84f, 1.0f);
-        night.FogEnabled = true; night.FogDensity = 0.12f; night.FogStartDist = 22f; night.FogMaxOpacity = 0.22f;
-        night.FogColor = new Vector3(0.18f, 0.28f, 0.48f); night.FogHeightFalloff = 0.72f;
-        night.FroxelFogEnabled = true; night.FroxelDensity = 0.32f; night.FroxelAnisotropy = 0.65f; night.FroxelLightScatter = 0.90f; night.FroxelNoiseFlow = 0.40f;
-        night.BloomEnabled = true; night.BloomIntensity = 0.40f; night.BloomThreshold = 1.15f; night.BloomRadius = 2.0f;
-        night.AnamorphicStrength = 0.30f; night.AnamorphicTint = new Vector3(0.58f, 0.82f, 1.0f); night.HalationStrength = 0.42f;
-        night.ColorTemp = -0.10f; night.ColorTint = 0.02f; night.Saturation = 1.04f; night.Contrast = 1.07f; night.Vignette = 0.22f;
+        night.GodRayEnabled = true; night.GodRayIntensity = 0.38f; night.GodRayColor = new Vector3(0.72f, 0.84f, 1.0f);
+        night.FogEnabled = true; night.FogDensity = 0.08f; night.FogStartDist = 24f; night.FogMaxOpacity = 0.18f;
+        night.FogColor = new Vector3(0.14f, 0.22f, 0.38f); night.FogHeightFalloff = 0.76f;
+        night.FroxelFogEnabled = true; night.FroxelDensity = 0.20f; night.FroxelAnisotropy = 0.65f; night.FroxelLightScatter = 0.88f; night.FroxelNoiseFlow = 0.36f;
+        night.BloomEnabled = true; night.BloomIntensity = 0.38f; night.BloomThreshold = 1.18f; night.BloomRadius = 1.95f;
+        night.AnamorphicStrength = 0.28f; night.AnamorphicTint = new Vector3(0.58f, 0.82f, 1.0f); night.HalationStrength = 0.40f;
+        night.ColorTemp = -0.10f; night.ColorTint = 0.02f; night.Saturation = 1.04f; night.Contrast = 1.07f; night.Vignette = 0.20f;
         night.SplitStrength = 0.26f; night.ShadowTint = new Vector3(0.72f, 0.82f, 1.0f); night.HighlightTint = new Vector3(1.0f, 0.94f, 0.84f);
         night.SsrEnabled = true; night.SsrMaterialAware = true; night.SsrDryStrength = 0.75f;
         night.SsrAutoRainWetness = true; night.SsrManualWetness = 0f; night.SsrStrength = 0.78f;
         night.RainRipplesEnabled = true; night.RainRippleStrength = 0.75f; night.LensRaindropsEnabled = false;
-        night.ObjectMotionBlurEnabled = true; night.ObjectMotionBlurStrength = 0.48f;
+        night.ObjectMotionBlurEnabled = true; night.ObjectMotionBlurStrength = 0.45f;
         SavedPresets[nameNight] = night.ExportShareCode();
 
-        // 4. Rain: Roof-aware wet-stone Compute SSR puddles, rain ripples, 3D roof-aware lens raindrops & atmospheric Froxel mist.
+        // 4. Rain: Roof-aware wet-stone Compute SSR puddles, rain ripples, 3D roof-aware lens raindrops & humid slate mist.
         var rain = new Configuration();
         rain.ApplyDefaultPreset();
         rain.AdaptiveToneEnabled = false;
@@ -460,25 +489,49 @@ public sealed class Configuration : IPluginConfiguration
         rain.ContactShadowEnabled = true; rain.ContactShadowIntensity = 0.48f;
         rain.SsssEnabled = true; rain.SsssIntensity = 0.36f; rain.SsssRadius = 1.05f;
         rain.GodRayEnabled = false;
-        rain.FogEnabled = true; rain.FogDensity = 0.14f; rain.FogStartDist = 20f; rain.FogMaxOpacity = 0.24f;
-        rain.FogColor = new Vector3(0.42f, 0.50f, 0.62f); rain.FogHeightFalloff = 0.68f;
-        rain.FroxelFogEnabled = true; rain.FroxelDensity = 0.45f; rain.FroxelAnisotropy = 0.62f; rain.FroxelLightScatter = 0.85f; rain.FroxelNoiseFlow = 0.55f;
+        rain.FogEnabled = true; rain.FogDensity = 0.12f; rain.FogStartDist = 20f; rain.FogMaxOpacity = 0.22f;
+        rain.FogColor = new Vector3(0.42f, 0.52f, 0.64f); rain.FogHeightFalloff = 0.70f;
+        rain.FroxelFogEnabled = true; rain.FroxelDensity = 0.34f; rain.FroxelAnisotropy = 0.62f; rain.FroxelLightScatter = 0.82f; rain.FroxelNoiseFlow = 0.50f;
         rain.BloomEnabled = true; rain.BloomIntensity = 0.34f; rain.BloomThreshold = 1.18f; rain.BloomRadius = 1.85f;
-        rain.AnamorphicStrength = 0.24f; rain.AnamorphicTint = new Vector3(0.62f, 0.84f, 1.0f); rain.HalationStrength = 0.32f;
-        rain.ColorTemp = -0.14f; rain.ColorTint = -0.02f; rain.Saturation = 0.96f; rain.Contrast = 1.08f; rain.Vignette = 0.24f;
-        rain.SplitStrength = 0.32f; rain.ShadowTint = new Vector3(0.70f, 0.84f, 0.98f); rain.HighlightTint = new Vector3(0.96f, 0.98f, 1.0f);
+        rain.AnamorphicStrength = 0.22f; rain.AnamorphicTint = new Vector3(0.62f, 0.84f, 1.0f); rain.HalationStrength = 0.30f;
+        rain.ColorTemp = -0.12f; rain.ColorTint = -0.02f; rain.Saturation = 0.96f; rain.Contrast = 1.07f; rain.Vignette = 0.22f;
+        rain.SplitStrength = 0.28f; rain.ShadowTint = new Vector3(0.72f, 0.85f, 0.98f); rain.HighlightTint = new Vector3(0.95f, 0.98f, 1.0f);
         rain.SsrEnabled = true; rain.SsrMaterialAware = true; rain.SsrDryStrength = 0.65f;
         rain.SsrAutoRainWetness = true; rain.SsrManualWetness = 0f;
         rain.SsrStrength = 0.78f; rain.SsrMaxDistance = 22f; rain.SsrThickness = 0.75f; rain.SsrGroundOnly = true; rain.SsrFresnelPower = 2.8f;
         rain.RainRipplesEnabled = true; rain.RainRippleStrength = 0.82f;
         rain.LensRaindropsEnabled = true; rain.LensRaindropStrength = 0.60f;
-        rain.ObjectMotionBlurEnabled = true; rain.ObjectMotionBlurStrength = 0.45f;
+        rain.ObjectMotionBlurEnabled = true; rain.ObjectMotionBlurStrength = 0.42f;
         SavedPresets[nameRain] = rain.ExportShareCode();
 
+        // 5. Snow / Blizzard: Crisp alpine winter air, r17 4-pillar physical thin snow + subtle ice sparkle.
+        var snow = new Configuration();
+        snow.ApplyDefaultPreset();
+        snow.AdaptiveToneEnabled = false;
+        snow.SsgiEnabled = true; snow.SsgiBounceIntensity = 0.88f; snow.SsgiAoIntensity = 0.68f;
+        snow.ContactShadowEnabled = true; snow.ContactShadowIntensity = 0.44f;
+        snow.SsssEnabled = true; snow.SsssIntensity = 0.40f; snow.SsssRadius = 1.10f;
+        snow.GodRayEnabled = false;
+        snow.FogEnabled = true; snow.FogDensity = 0.10f; snow.FogStartDist = 22f; snow.FogMaxOpacity = 0.20f;
+        snow.FogColor = new Vector3(0.76f, 0.84f, 0.94f); snow.FogHeightFalloff = 0.74f;
+        snow.FroxelFogEnabled = true; snow.FroxelDensity = 0.24f; snow.FroxelAnisotropy = 0.64f; snow.FroxelLightScatter = 0.70f; snow.FroxelNoiseFlow = 0.48f;
+        snow.BloomEnabled = true; snow.BloomIntensity = 0.26f; snow.BloomThreshold = 1.32f; snow.BloomRadius = 1.70f;
+        snow.AnamorphicStrength = 0.10f; snow.AnamorphicTint = new Vector3(0.75f, 0.88f, 1.0f); snow.HalationStrength = 0.16f;
+        snow.ColorTemp = -0.10f; snow.ColorTint = 0.0f; snow.Saturation = 0.97f; snow.Contrast = 1.04f; snow.Vignette = 0.14f;
+        snow.SplitStrength = 0.22f; snow.ShadowTint = new Vector3(0.76f, 0.87f, 1.0f); snow.HighlightTint = new Vector3(0.98f, 0.99f, 1.0f);
+        snow.SsrEnabled = true; snow.SsrMaterialAware = true; snow.SsrDryStrength = 0.55f;
+        snow.SsrAutoRainWetness = false; snow.SsrManualWetness = 0f; snow.SsrStrength = 0.65f;
+        snow.AutoSnowAccumulationEnabled = true; snow.SnowAccumulationStrength = 0.80f; snow.SnowSparkleIntensity = 0.30f;
+        snow.RainRipplesEnabled = false; snow.LensRaindropsEnabled = false;
+        snow.ObjectMotionBlurEnabled = true; snow.ObjectMotionBlurStrength = 0.40f;
+        SavedPresets[nameSnow] = snow.ExportShareCode();
+
+        PresetForDawn = nameDawn;
         PresetForDay = nameDay;
         PresetForDusk = nameDusk;
         PresetForNight = nameNight;
         PresetForRain = nameRain;
+        PresetForSnow = nameSnow;
         EnableEnvAutoPresets = true;
     }
 
@@ -542,10 +595,13 @@ public sealed class Configuration : IPluginConfiguration
         nameof(AutoBoostInGPose),
         nameof(EnableEnvAutoPresets),
         nameof(PresetTransitionSeconds),
+        nameof(PresetForDawn),
         nameof(PresetForDay),
         nameof(PresetForDusk),
         nameof(PresetForNight),
         nameof(PresetForRain),
+        nameof(PresetForSnow),
+        nameof(PresetForFog),
         nameof(ShowCompareLabel),
         nameof(DiagnosticBokehPurple),
         nameof(DiagnosticStripDirectSun),

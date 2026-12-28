@@ -26,7 +26,12 @@ public readonly record struct PresetRuleInputs(
     string PresetForDusk,
     string PresetForNight,
     string PresetForRain,
-    IReadOnlyDictionary<string, string> SavedPresets);
+    IReadOnlyDictionary<string, string> SavedPresets,
+    string PresetForDawn = "",
+    bool IsSnowing = false,
+    string PresetForSnow = "",
+    bool IsFoggy = false,
+    string PresetForFog = "");
 
 /// <summary>
 /// Deterministic priority evaluator for Cutscene > Zone > Env (Rain > Dusk > Night > Day) > Manual Baseline (S02).
@@ -153,7 +158,7 @@ public sealed class PresetRuleEvaluator
             return ($"zone:{input.TerritoryId}:{zName}", zName, zCode);
         }
 
-        // Priority 3: ET / Weather Auto Preset
+        // Priority 3: ET / Weather Auto Preset (Rain > Snow > Fog > Dawn > Dusk > Night > Day)
         if (input.EnableEnvAutoPresets && input.SavedPresets.Count > 0)
         {
             string bucket;
@@ -163,12 +168,27 @@ public sealed class PresetRuleEvaluator
                 bucket = "Rain";
                 envPreset = input.PresetForRain;
             }
-            else if (input.EorzeaHour >= 17f && input.EorzeaHour < 20f && !string.IsNullOrWhiteSpace(input.PresetForDusk))
+            else if (input.IsSnowing && !string.IsNullOrWhiteSpace(input.PresetForSnow))
+            {
+                bucket = "Snow";
+                envPreset = input.PresetForSnow;
+            }
+            else if (input.IsFoggy && !string.IsNullOrWhiteSpace(input.PresetForFog))
+            {
+                bucket = "Fog";
+                envPreset = input.PresetForFog;
+            }
+            else if (input.EorzeaHour >= 5f && input.EorzeaHour < 7.5f && !string.IsNullOrWhiteSpace(input.PresetForDawn))
+            {
+                bucket = "Dawn";
+                envPreset = input.PresetForDawn;
+            }
+            else if (input.EorzeaHour >= 16.5f && input.EorzeaHour < 19.5f && !string.IsNullOrWhiteSpace(input.PresetForDusk))
             {
                 bucket = "Dusk";
                 envPreset = input.PresetForDusk;
             }
-            else if ((input.EorzeaHour >= 20f || input.EorzeaHour < 6f) && !string.IsNullOrWhiteSpace(input.PresetForNight))
+            else if ((input.EorzeaHour >= 19.5f || input.EorzeaHour < 5f) && !string.IsNullOrWhiteSpace(input.PresetForNight))
             {
                 bucket = "Night";
                 envPreset = input.PresetForNight;
