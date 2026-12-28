@@ -306,6 +306,14 @@ internal sealed unsafe class GBufferCapture : IDisposable
         if (_roofMatParamSnapshotCb != null) { _roofMatParamSnapshotCb->Release(); _roofMatParamSnapshotCb = null; }
     }
 
+    public void InvalidateRoofMap()
+    {
+        _roofCapturedThisFrame = false;
+        _roofMissedFrames = 10;
+        if (_roofMapSrv != null) { _roofMapSrv->Release(); _roofMapSrv = null; }
+        RoofMapInfo = "待机（切区重置，等待 weather.shpk）";
+    }
+
     public void TryCaptureVelocity(ID3D11DeviceContext* context, uint velSlot, int prevDepthSlot, string source)
     {
         if (_device == null || _velocityCapturedThisFrame)

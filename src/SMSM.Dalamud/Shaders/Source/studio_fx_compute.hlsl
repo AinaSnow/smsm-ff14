@@ -218,8 +218,10 @@ float ValueNoise2W(float2 p)
 }
 
 // Helper: evaluate one point in FF14's native 3D top-down Roof Map (weather.shpk).
-float SampleFf14RoofOpenAt(float3 viewPosOffset)
+// Returns explicit valid flag so out-of-bounds projections are never blindly treated as open sky.
+float SampleFf14RoofOpenAt(float3 viewPosOffset, out bool valid)
 {
+    valid = false;
     float4 camV = float4(viewPosOffset, 1.0);
     float4 rc = float4(
         dot(RoofMatrix[0], camV),
@@ -227,17 +229,18 @@ float SampleFf14RoofOpenAt(float3 viewPosOffset)
         dot(RoofMatrix[2], camV),
         dot(RoofMatrix[3], camV));
     if (abs(rc.w) <= 1e-5)
-        return 1.0;
+        return 0.0;
 
     float3 rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
     if (!all(rCoord.xy > 0.005) || !all(rCoord.xy < 0.995))
-        return 1.0;
+        return 0.0;
 
     float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, rCoord.xy, 0.0).xy, 1e-4, 0.9999);
     // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
     float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
     float2 chW = RoofMatParam[3].xy;
     float roofH = (dot(chW, chW) > 1e-4) ? dot(chW, decR) : decR.x;
+    valid = true;
     return smoothstep(-0.004, 0.006, roofH - rCoord.z);
 }
 
@@ -320,25 +323,37 @@ void EvalSlidingDropLayer(float2 uv, float aspect, float2 gridDim, float speed, 
 float3 ApplyLensRaindrops(float3 curLin, float2 uv, float amount)
 {
     float roofOpen = 1.0;
+    bool roofMapResolved = false;
     if (HasRoofMap > 0.5)
     {
         // 9-tap 3D spatial Gaussian around the camera lens (±1.4m): smoothly fades droplets as you walk indoors/under eaves!
         static const float Offsets[3] = { -1.4, 0.0, 1.4 };
         static const float Weights[3] = { 0.25, 0.50, 0.25 };
         float openAcc = 0.0;
+        float weightAcc = 0.0;
         [unroll] for (int ix = 0; ix < 3; ++ix)
         {
             [unroll] for (int iz = 0; iz < 3; ++iz)
             {
-                float w = Weights[ix] * Weights[iz];
-                openAcc += SampleFf14RoofOpenAt(float3(Offsets[ix], 0.25, Offsets[iz])) * w;
+                bool sValid = false;
+                float sOpen = SampleFf14RoofOpenAt(float3(Offsets[ix], 0.25, Offsets[iz]), sValid);
+                if (sValid)
+                {
+                    float w = Weights[ix] * Weights[iz];
+                    openAcc += sOpen * w;
+                    weightAcc += w;
+                }
             }
         }
-        roofOpen = smoothstep(0.05, 0.95, openAcc);
+        if (weightAcc > 0.1)
+        {
+            roofOpen = smoothstep(0.05, 0.95, openAcc / weightAcc);
+            roofMapResolved = true;
+        }
     }
-    else
+    if (!roofMapResolved)
     {
-        // Sunny manual-preview fallback when weather.shpk is inactive: upper-screen overhead depth check.
+        // Fallback when weather.shpk is inactive or camera is outside roof-map projection bounds.
         float dTop = max(DepthTex.SampleLevel(LinearClamp, float2(0.5, 0.06), 0.0).x,
                      max(DepthTex.SampleLevel(LinearClamp, float2(0.28, 0.08), 0.0).x,
                          DepthTex.SampleLevel(LinearClamp, float2(0.72, 0.08), 0.0).x));

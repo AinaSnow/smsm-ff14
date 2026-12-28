@@ -1,0 +1,69 @@
+namespace SMSM.Dalamud;
+
+/// <summary>
+/// Explicit FF14 7.x Weather ID classifier (verified against Weather.exd).
+/// Avoids substring matching bugs such as English "Subterrain" (68, contains "rain"),
+/// "Dust Storms" (11), "Sandstorms" (12), or "Meteor Showers" (194).
+/// </summary>
+public static class WeatherClassifier
+{
+    public static bool IsRainWeather(byte weatherId) => weatherId is
+        7 or   // Rain (雨)
+        8 or   // Showers (暴雨)
+        10 or  // Thunderstorms (雷雨)
+        62 or  // Rain (story/duty variant)
+        64 or  // Rain (story/duty variant)
+        210;   // Showers (Dawntrail variant)
+
+    public static bool IsSnowWeather(byte weatherId) => weatherId is
+        15 or  // Snow (雪)
+        16;    // Blizzards (吹雪)
+}
+
+/// <summary>
+/// Separates active precipitation (drives falling lens raindrops &amp; raindrop splash ripples)
+/// from surface wetness (drives wet ground puddles &amp; evaporates slowly after rain stops).
+/// </summary>
+public sealed class WeatherStateTracker
+{
+    public byte CurrentWeatherId { get; private set; }
+    public bool IsRaining { get; private set; }
+    public bool IsSnowing { get; private set; }
+
+    /// <summary>Active rainfall intensity [0..1]: ramps quickly when raining, stops within ~1.5s when rain ends.</summary>
+    public float LiveRainPrecipitation { get; private set; }
+
+    /// <summary>Surface puddle wetness [0..1]: builds over ~4.5s in rain and evaporates slowly over ~9s after rain ends.</summary>
+    public float LiveRainWetness { get; private set; }
+
+    public void Update(byte weatherId, float dt)
+    {
+        CurrentWeatherId = weatherId;
+        IsRaining = WeatherClassifier.IsRainWeather(weatherId);
+        IsSnowing = WeatherClassifier.IsSnowWeather(weatherId);
+
+        var clampedDt = Math.Clamp(dt, 0f, 0.25f);
+
+        // Active precipitation: rises ~2.0s, drops ~1.4s when rain stops.
+        var targetPrecip = IsRaining ? 1f : 0f;
+        var precipRate = IsRaining ? 0.50f : 0.72f;
+        var precipStep = Math.Clamp(clampedDt * precipRate, 0.002f, 0.15f);
+        LiveRainPrecipitation = LiveRainPrecipitation < targetPrecip
+            ? Math.Min(targetPrecip, LiveRainPrecipitation + precipStep)
+            : Math.Max(targetPrecip, LiveRainPrecipitation - precipStep);
+
+        // Surface wetness: builds ~4.5s, evaporates slowly ~9s after rain stops.
+        var targetWet = IsRaining ? 1f : 0f;
+        var wetRate = IsRaining ? 0.22f : 0.11f;
+        var wetStep = Math.Clamp(clampedDt * wetRate, 0.002f, 0.08f);
+        LiveRainWetness = LiveRainWetness < targetWet
+            ? Math.Min(targetWet, LiveRainWetness + wetStep)
+            : Math.Max(targetWet, LiveRainWetness - wetStep);
+    }
+
+    public void OnTerritoryChanged()
+    {
+        LiveRainPrecipitation = 0f;
+        LiveRainWetness = 0f;
+    }
+}

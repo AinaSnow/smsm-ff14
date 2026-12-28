@@ -191,7 +191,7 @@ public sealed class MainWindow : Window
         var t = hook.Ssgi.LastTiming;
 
         ImGui.TextUnformatted("实时 GPU 管线耗时（DX11 Timestamp）");
-        ImGui.TextDisabled($"总计：{t.TotalMs:F2} ms   |   补光/雾：{t.StudioMs:F2} ms   |   景深：{t.DofMs:F2} ms   |   SSGI：{t.SsgiMs:F2} ms   |   泛光：{t.BloomMs:F2} ms");
+        ImGui.TextDisabled($"总计：{t.TotalMs:F2} ms | 体素雾：{t.FroxelMs:F2} | 补光/影：{t.StudioMs:F2} | 景深：{t.DofMs:F2} | SSGI：{t.SsgiMs:F2} | SSR：{t.SsrMs:F2} | 泛光：{t.BloomMs:F2} ms");
 
         ImGui.Separator();
         ImGui.TextUnformatted("场景自动切换");
@@ -679,7 +679,7 @@ public sealed class MainWindow : Window
                 ImGui.TextColored(new Vector4(1.0f, 0.68f, 0.25f, 1.0f), "已由帧率保护自动暂停 SSR");
             else if (_plugin.CurrentSceneMode == SceneMode.Duty)
                 ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "副本模式下已自动暂停 SSR 以保障帧率");
-            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 雨天湿润：{_plugin.LiveRainWetness * 100f:F0}% | 材质通道：{(hook.Ssgi.HasMaterialBuffer ? "已就绪 (t4/t5)" : "回退法线")} | SSR 调度：{hook.Ssgi.SsrDispatchCount} 次");
+            ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 实时降雨：{_plugin.LiveRainPrecipitation * 100f:F0}% | 地面湿润：{_plugin.LiveRainWetness * 100f:F0}% | 材质通道：{(hook.Ssgi.HasMaterialBuffer ? "已就绪 (t4/t5)" : "回退法线")} | SSR 调度：{hook.Ssgi.SsrDispatchCount} 次");
             var ssrOn = config.SsrEnabled;
             if (ImGui.Checkbox("启用半分辨率 Compute SSR 屏幕空间反射", ref ssrOn)) { config.SsrEnabled = ssrOn; changed = true; }
             if (config.SsrEnabled)

@@ -15,9 +15,11 @@ internal sealed unsafe class GpuProfiler : IDisposable
     {
         public ID3D11Query* Disjoint;
         public ID3D11Query* TsStart;
+        public ID3D11Query* TsAfterFroxel;
         public ID3D11Query* TsAfterStudio;
         public ID3D11Query* TsAfterDof;
         public ID3D11Query* TsAfterSsgi;
+        public ID3D11Query* TsAfterSsr;
         public ID3D11Query* TsAfterBloom;
         public bool Issued;
     }
@@ -36,21 +38,25 @@ internal sealed unsafe class GpuProfiler : IDisposable
 
         for (var i = 0; i < QueryRingSize; i++)
         {
-            ID3D11Query* d = null, s = null, st = null, df = null, sg = null, bl = null;
+            ID3D11Query* d = null, s = null, fx = null, st = null, df = null, sg = null, sr = null, bl = null;
             if (device->CreateQuery(&disjointDesc, &d).SUCCEEDED &&
                 device->CreateQuery(&tsDesc, &s).SUCCEEDED &&
+                device->CreateQuery(&tsDesc, &fx).SUCCEEDED &&
                 device->CreateQuery(&tsDesc, &st).SUCCEEDED &&
                 device->CreateQuery(&tsDesc, &df).SUCCEEDED &&
                 device->CreateQuery(&tsDesc, &sg).SUCCEEDED &&
+                device->CreateQuery(&tsDesc, &sr).SUCCEEDED &&
                 device->CreateQuery(&tsDesc, &bl).SUCCEEDED)
             {
                 _ring[i] = new GpuTimerFrame
                 {
                     Disjoint = d,
                     TsStart = s,
+                    TsAfterFroxel = fx,
                     TsAfterStudio = st,
                     TsAfterDof = df,
                     TsAfterSsgi = sg,
+                    TsAfterSsr = sr,
                     TsAfterBloom = bl,
                 };
             }
@@ -58,9 +64,11 @@ internal sealed unsafe class GpuProfiler : IDisposable
             {
                 if (d != null) d->Release();
                 if (s != null) s->Release();
+                if (fx != null) fx->Release();
                 if (st != null) st->Release();
                 if (df != null) df->Release();
                 if (sg != null) sg->Release();
+                if (sr != null) sr->Release();
                 if (bl != null) bl->Release();
             }
         }
@@ -82,6 +90,12 @@ internal sealed unsafe class GpuProfiler : IDisposable
         _activeThisFrame = true;
     }
 
+    public void MarkAfterFroxel(ID3D11DeviceContext* context)
+    {
+        if (_activeThisFrame)
+            context->End((ID3D11Asynchronous*)_ring[_index].TsAfterFroxel);
+    }
+
     public void MarkAfterStudio(ID3D11DeviceContext* context)
     {
         if (_activeThisFrame)
@@ -98,6 +112,12 @@ internal sealed unsafe class GpuProfiler : IDisposable
     {
         if (_activeThisFrame)
             context->End((ID3D11Asynchronous*)_ring[_index].TsAfterSsgi);
+    }
+
+    public void MarkAfterSsr(ID3D11DeviceContext* context)
+    {
+        if (_activeThisFrame)
+            context->End((ID3D11Asynchronous*)_ring[_index].TsAfterSsr);
     }
 
     public void EndFrame(ID3D11DeviceContext* context)
@@ -128,32 +148,38 @@ internal sealed unsafe class GpuProfiler : IDisposable
         if (disjoint.Disjoint != 0 || disjoint.Frequency == 0)
             return;
 
-        ulong t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0;
+        ulong t0 = 0, tFx = 0, t1 = 0, t2 = 0, t3 = 0, tSr = 0, t4 = 0;
         if (context->GetData((ID3D11Asynchronous*)q.TsStart, &t0, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
+            context->GetData((ID3D11Asynchronous*)q.TsAfterFroxel, &tFx, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
             context->GetData((ID3D11Asynchronous*)q.TsAfterStudio, &t1, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
             context->GetData((ID3D11Asynchronous*)q.TsAfterDof, &t2, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
             context->GetData((ID3D11Asynchronous*)q.TsAfterSsgi, &t3, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
+            context->GetData((ID3D11Asynchronous*)q.TsAfterSsr, &tSr, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK ||
             context->GetData((ID3D11Asynchronous*)q.TsAfterBloom, &t4, 8, (uint)D3D11_ASYNC_GETDATA_FLAG.D3D11_ASYNC_GETDATA_DONOTFLUSH) != S.S_OK)
             return;
 
         var toMs = 1000.0 / disjoint.Frequency;
-        var studioMs = t1 >= t0 ? (t1 - t0) * toMs : 0;
+        var froxelMs = tFx >= t0 ? (tFx - t0) * toMs : 0;
+        var studioMs = t1 >= tFx ? (t1 - tFx) * toMs : 0;
         var dofMs = t2 >= t1 ? (t2 - t1) * toMs : 0;
         var ssgiMs = t3 >= t2 ? (t3 - t2) * toMs : 0;
-        var bloomMs = t4 >= t3 ? (t4 - t3) * toMs : 0;
+        var ssrMs = tSr >= t3 ? (tSr - t3) * toMs : 0;
+        var bloomMs = t4 >= tSr ? (t4 - tSr) * toMs : 0;
         var totalMs = t4 >= t0 ? (t4 - t0) * toMs : 0;
 
         // Smooth exponential moving average so UI readout stays steady.
         var prev = _lastTiming;
         const double a = 0.15;
         _lastTiming = prev.TotalMs <= 0.0001
-            ? new GpuTimingSnapshot(studioMs, dofMs, ssgiMs, bloomMs, totalMs)
+            ? new GpuTimingSnapshot(studioMs, dofMs, ssgiMs, bloomMs, totalMs, froxelMs, ssrMs)
             : new GpuTimingSnapshot(
                 prev.StudioMs * (1 - a) + studioMs * a,
                 prev.DofMs * (1 - a) + dofMs * a,
                 prev.SsgiMs * (1 - a) + ssgiMs * a,
                 prev.BloomMs * (1 - a) + bloomMs * a,
-                prev.TotalMs * (1 - a) + totalMs * a);
+                prev.TotalMs * (1 - a) + totalMs * a,
+                prev.FroxelMs * (1 - a) + froxelMs * a,
+                prev.SsrMs * (1 - a) + ssrMs * a);
     }
 
     public void Dispose()
@@ -164,9 +190,11 @@ internal sealed unsafe class GpuProfiler : IDisposable
             ref var q = ref _ring[i];
             if (q.Disjoint != null) { q.Disjoint->Release(); q.Disjoint = null; }
             if (q.TsStart != null) { q.TsStart->Release(); q.TsStart = null; }
+            if (q.TsAfterFroxel != null) { q.TsAfterFroxel->Release(); q.TsAfterFroxel = null; }
             if (q.TsAfterStudio != null) { q.TsAfterStudio->Release(); q.TsAfterStudio = null; }
             if (q.TsAfterDof != null) { q.TsAfterDof->Release(); q.TsAfterDof = null; }
             if (q.TsAfterSsgi != null) { q.TsAfterSsgi->Release(); q.TsAfterSsgi = null; }
+            if (q.TsAfterSsr != null) { q.TsAfterSsr->Release(); q.TsAfterSsr = null; }
             if (q.TsAfterBloom != null) { q.TsAfterBloom->Release(); q.TsAfterBloom = null; }
             q.Issued = false;
         }

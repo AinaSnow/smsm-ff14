@@ -190,4 +190,6 @@ public readonly record struct GpuTimingSnapshot(
     double DofMs,
     double SsgiMs,
     double BloomMs,
-    double TotalMs);
+    double TotalMs,
+    double FroxelMs = 0,
+    double SsrMs = 0);

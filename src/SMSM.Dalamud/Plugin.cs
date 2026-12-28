@@ -42,8 +42,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public float CurrentEorzeaHour { get; private set; } = 12f;
     public byte CurrentWeatherId { get; private set; }
     public string CurrentWeatherName { get; private set; } = "未知";
-    public bool IsRaining { get; private set; }
-    public float LiveRainWetness { get; private set; }
+    public bool IsRaining => _weatherState.IsRaining;
+    public float LiveRainPrecipitation => _weatherState.LiveRainPrecipitation;
+    public float LiveRainWetness => _weatherState.LiveRainWetness;
     public float? TrackedTargetDistance { get; private set; }
     public string TrackedTargetName { get; private set; } = "无";
     public Vector3? StudioAnchorWorldPos { get; private set; }
@@ -73,9 +74,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly PresetBaselineCoordinator _baseline = new();
     public string ActiveAutoRuleLabel => _baseline.ActiveAutoRuleLabel;
 
+    private readonly WeatherStateTracker _weatherState = new();
     private SceneMode _lastAppliedSceneMode = (SceneMode)(-1);
     private bool _lastHoldCompare;
     private float _lastSyncedWetness = -1f;
+    private float _lastSyncedPrecip = -1f;
     private float _lastSyncedTargetDist = -1f;
     private float _lastSyncedLetterbox = -1f;
     private Vector2 _lastSyncedSunUv = new(float.NaN);
@@ -88,7 +91,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private Vector3 _lastSyncedAnchorPos = new(float.NaN);
     private Vector3 _lastSyncedRimDir = new(float.NaN);
     private long _focusIndicatorUntilTick;
-    private readonly Dictionary<byte, (string Name, bool Wet)> _weatherCache = new();
+    private readonly Dictionary<byte, string> _weatherNameCache = new();
     private readonly Dictionary<uint, string> _zoneNameCache = new();
 
     public Plugin(
@@ -230,6 +233,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                        HoldToCompareVanilla != _lastHoldCompare ||
                        PerfGuardThrottled != _lastPerfThrottled ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
+                       MathF.Abs(LiveRainPrecipitation - _lastSyncedPrecip) > 0.01f ||
                        (Config.ComputeDofTrackTarget && TrackedTargetDistance.HasValue && MathF.Abs(TrackedTargetDistance.Value - _lastSyncedTargetDist) > 0.03f) ||
                        anchorMoved ||
                        rimDirMoved ||
@@ -242,6 +246,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             _lastHoldCompare = HoldToCompareVanilla;
             _lastPerfThrottled = PerfGuardThrottled;
             _lastSyncedWetness = LiveRainWetness;
+            _lastSyncedPrecip = LiveRainPrecipitation;
             _lastSyncedTargetDist = TrackedTargetDistance ?? -1f;
             _lastSyncedAnchorPos = StudioAnchorWorldPos ?? new Vector3(float.NaN);
             _lastSyncedRimDir = StudioWorldRimDir;
@@ -265,27 +270,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (weatherId != CurrentWeatherId || CurrentWeatherName == "未知")
         {
             CurrentWeatherId = weatherId;
-            var info = LookupWeather(weatherId);
-            CurrentWeatherName = info.Name;
-            IsRaining = info.Wet;
+            CurrentWeatherName = LookupWeatherName(weatherId);
         }
 
-        // Smoothly transition rain puddle wetness (buildup ~4.5s, evaporation ~9s).
-        var targetWet = IsRaining ? 1f : 0f;
-        var wetRate = IsRaining ? 0.22f : 0.11f;
-        var wetStep = Math.Clamp(dt * wetRate, 0.002f, 0.08f);
-        LiveRainWetness = LiveRainWetness < targetWet
-            ? Math.Min(targetWet, LiveRainWetness + wetStep)
-            : Math.Max(targetWet, LiveRainWetness - wetStep);
+        // P1-1 + P2-1: Explicit Weather ID classification + decoupled precipitation vs surface wetness.
+        _weatherState.Update(weatherId, dt);
     }
 
-    private (string Name, bool Wet) LookupWeather(byte weatherId)
+    private string LookupWeatherName(byte weatherId)
     {
-        if (_weatherCache.TryGetValue(weatherId, out var cached))
+        if (_weatherNameCache.TryGetValue(weatherId, out var cached))
             return cached;
 
         var name = $"天气 #{weatherId}";
-        var wet = weatherId is 7 or 8 or 10; // Rain, Showers, Thunderstorms
         try
         {
             var sheet = _dataManager.GetExcelSheet<Weather>();
@@ -293,23 +290,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 var rowName = row.Name.ExtractText();
                 if (!string.IsNullOrWhiteSpace(rowName))
-                {
                     name = rowName;
-                    wet = wet ||
-                          rowName.Contains("Rain", StringComparison.OrdinalIgnoreCase) ||
-                          rowName.Contains("Shower", StringComparison.OrdinalIgnoreCase) ||
-                          rowName.Contains("Storm", StringComparison.OrdinalIgnoreCase) ||
-                          rowName.Contains("雨") ||
-                          rowName.Contains("暴雨") ||
-                          rowName.Contains("雷雨");
-                }
             }
         }
         catch { /* fallback to ID */ }
 
-        var entry = (name, wet);
-        _weatherCache[weatherId] = entry;
-        return entry;
+        _weatherNameCache[weatherId] = name;
+        return name;
     }
 
     private void UpdateTrackedTargetDistance()
@@ -612,12 +599,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ? Math.Min(targetBar, LiveLetterbox + barStep)
             : Math.Max(targetBar, LiveLetterbox - barStep);
 
-        // 2. Track Current Territory Name for Zone-Aware Presets
+        // 2. Track Current Territory Name for Zone-Aware Presets & invalidate stale Roof Map / weather state on zone change.
         var terrId = _clientState.TerritoryType;
         if (terrId != CurrentTerritoryId)
         {
             CurrentTerritoryId = terrId;
             CurrentZoneName = LookupZoneName(terrId);
+            _weatherState.OnTerritoryChanged();
+            ShaderHook.Ssgi.InvalidateRoofMap();
         }
     }
 
@@ -757,7 +746,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             out var studioCompute,
             out var bloomCompute,
             out var ssrCompute,
-            out var filmGrading);
+            out var filmGrading,
+            LiveRainPrecipitation);
 
         studioCompute.UseWorldAnchor = (Config.StudioAnchorMode != 0 || Config.LocalMaskEnabled) && StudioAnchorWorldPos.HasValue;
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;

@@ -29,7 +29,8 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         out StudioAtmoSettings studioCompute,
         out BloomSettings bloomCompute,
         out SsrSettings ssrCompute,
-        out FilmGradingSettings filmGrading)
+        out FilmGradingSettings filmGrading,
+        float liveRainPrecipitation = 0f)
     {
         shouldBypassAll = !config.Enabled;
 
@@ -105,6 +106,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         var effectiveWetness = config.SsrAutoRainWetness
             ? Math.Max(liveRainWetness, config.SsrManualWetness)
             : config.SsrManualWetness;
+        // Decouple active precipitation from surface wetness so sunny manual wet previews
+        // and post-rain evaporating puddles do not spawn phantom falling raindrops or splash ripples.
+        var activePrecip = Math.Clamp(liveRainPrecipitation, 0f, 1f);
 
         studioCompute = new StudioAtmoSettings
         {
@@ -138,7 +142,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             ObjectMotionBlurEnabled = active && config.ObjectMotionBlurEnabled && sceneMode != SceneMode.GPose,
             ObjectMotionBlurStrength = Math.Clamp(config.ObjectMotionBlurStrength, 0f, 1.5f),
             LensRainAmount = (active && config.LensRaindropsEnabled && sceneMode != SceneMode.Duty)
-                ? Math.Clamp(effectiveWetness * config.LensRaindropStrength, 0f, 1.5f)
+                ? Math.Clamp(activePrecip * config.LensRaindropStrength, 0f, 1.5f)
                 : 0f,
             FroxelFogEnabled = active && config.FroxelFogEnabled && sceneMode != SceneMode.Duty,
             FroxelDensity = Math.Clamp(config.FroxelDensity, 0f, 1.5f),
@@ -174,7 +178,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             DryMaterialStrength = Math.Clamp(config.SsrDryStrength, 0f, 1.5f),
             AutoRainRoofAware = config.SsrAutoRainWetness && config.SsrManualWetness < 0.01f && liveRainWetness > 0.05f,
             TemporalBlend = config.SsrTemporalEnabled ? Math.Clamp(config.SsrTemporalBlend, 0f, 0.92f) : 0f,
-            RippleStrength = config.RainRipplesEnabled ? Math.Clamp(config.RainRippleStrength, 0f, 1.5f) : 0f,
+            RippleStrength = config.RainRipplesEnabled ? Math.Clamp(config.RainRippleStrength * activePrecip, 0f, 1.5f) : 0f,
         };
 
         filmGrading = new FilmGradingSettings

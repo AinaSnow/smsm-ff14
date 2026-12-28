@@ -173,6 +173,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _ssrTemporalCb;
     private ID3D11Buffer* _filmCb;
     private bool _hasValidSsrHistory;
+    private int _froxelIdleFrames;
     private readonly long _startTimestamp = Stopwatch.GetTimestamp();
 
     private bool _hasFrameworkCameraPose;
@@ -280,6 +281,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
         lock (_gpuLock)
         {
             _historyTracker.InvalidateAll();
+        }
+    }
+
+    public void InvalidateRoofMap()
+    {
+        lock (_gpuLock)
+        {
+            _gbuffer.InvalidateRoofMap();
         }
     }
 
@@ -435,7 +444,26 @@ public sealed unsafe class SsgiPipeline : IDisposable
             var runSsgi = canUse3D && ssgiCfg.Enabled;
             var runSsr = canUse3D && ssrCfg.AnyActive && IsSsrReady;
             var runBloom = bloomCfg.AnyActive && IsBloomReady;
+            var anyCompute = runStudio || runDof || runSsgi || runSsr || runBloom;
 
+            // P1-2: Preserve caller's DX11 Compute Stage bindings around SMSM compute dispatches.
+            ID3D11ComputeShader* savedCs = null;
+            ID3D11SamplerState* savedCsSampler = null;
+            var savedCsCbs = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
+            var savedCsSrvs = stackalloc ID3D11ShaderResourceView*[9] { null, null, null, null, null, null, null, null, null };
+            var clearCsSrvs = stackalloc ID3D11ShaderResourceView*[9] { null, null, null, null, null, null, null, null, null };
+            ID3D11UnorderedAccessView* savedCsUav = null;
+            if (anyCompute)
+            {
+                context->CSGetShader(&savedCs, null, null);
+                context->CSGetSamplers(0, 1, &savedCsSampler);
+                context->CSGetConstantBuffers(0, 6, savedCsCbs);
+                context->CSGetShaderResources(0, 9, savedCsSrvs);
+                context->CSGetUnorderedAccessViews(0, 1, &savedCsUav);
+            }
+
+            try
+            {
             _profiler.BeginFrame(context, isImmediateContext);
 
             ID3D11UnorderedAccessView* nullUav = null;
@@ -482,6 +510,21 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 context->CSSetConstantBuffers(0, 2, nullCbs);
                 froxelRan = true;
             }
+            // P2-3: Automatically reclaim the 7.03 MiB 3D Froxel Texture3D after 60 idle frames (~1s disabled).
+            if (froxelRan)
+            {
+                _froxelIdleFrames = 0;
+            }
+            else if (_targets.HasFroxelTarget)
+            {
+                _froxelIdleFrames++;
+                if (_froxelIdleFrames >= 60)
+                {
+                    _targets.ReleaseFroxelVolume();
+                    _froxelIdleFrames = 0;
+                }
+            }
+            _profiler.MarkAfterFroxel(context);
 
             // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows + r14 Skin SSSS + r15 Object Motion Blur + r16 Weather/Froxel) -> t124.
             var sceneForDownstream = hdrSrv;
@@ -793,6 +836,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var fb = _targets.FallbackSrv;
                 context->PSSetShaderResources(SsrSrvSlot, 1, &fb);
             }
+            _profiler.MarkAfterSsr(context);
 
             // Pass D: Quarter-Res Physical Cinema Bloom + Anamorphic Flare + 35mm Halation + 3D God Rays -> t123.
             var bloomRan = false;
@@ -840,8 +884,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
             _profiler.EndFrame(context);
             _gbuffer.SnapshotPrevCamera(context, _frameIndex, captureSeq, freshGBuffer, canUse3D, _historyTracker);
 
-            context->CSSetShader(null, null, 0);
-
             var lutReady = _targets.BindLutIfEnabled(context, LutSrvSlot, filmCfg.LutEnabled);
 
             // r14/r15 read-only G-Buffer / Motion Vector probe: bind requested slot to t125 only when probe debug view is active.
@@ -864,6 +906,28 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 ssrActive: ssrRan,
                 ssrStrength: ssrCfg.Strength,
                 lutActive: lutReady);
+            }
+            finally
+            {
+                if (anyCompute)
+                {
+                    // Restore caller's CS bindings cleanly (clear SRVs before restoring UAVs to avoid DX11 hazard warnings).
+                    context->CSSetShaderResources(0, 9, clearCsSrvs);
+                    context->CSSetUnorderedAccessViews(0, 1, &savedCsUav, null);
+                    context->CSSetShaderResources(0, 9, savedCsSrvs);
+                    context->CSSetConstantBuffers(0, 6, savedCsCbs);
+                    context->CSSetSamplers(0, 1, &savedCsSampler);
+                    context->CSSetShader(savedCs, null, 0);
+
+                    if (savedCs != null) savedCs->Release();
+                    if (savedCsSampler != null) savedCsSampler->Release();
+                    if (savedCsUav != null) savedCsUav->Release();
+                    for (var i = 0; i < 6; i++)
+                        if (savedCsCbs[i] != null) savedCsCbs[i]->Release();
+                    for (var i = 0; i < 9; i++)
+                        if (savedCsSrvs[i] != null) savedCsSrvs[i]->Release();
+                }
+            }
         }
         finally
         {
