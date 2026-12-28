@@ -287,8 +287,10 @@ public sealed unsafe class ResourceShaderScanner
         }
 
         // Record unique deferred-lighting pixel shader candidate pointers (inventory only; counted separately from replacement matches).
-        // Runtime G-Buffer capture is triggered by replaced "shadows" shaders and the universal OnBeforeDraw fallback.
-        if (fileName.Contains("lighting", StringComparison.OrdinalIgnoreCase) ||
+        // Also observe all directionallighting.shpk variants passively for priority G-Buffer / PreWaterDepth capture.
+        var isDirLightPkg = fileName.Equals("shader/sm5/shpk/directionallighting.shpk", StringComparison.OrdinalIgnoreCase);
+        if (isDirLightPkg ||
+            fileName.Contains("lighting", StringComparison.OrdinalIgnoreCase) ||
             fileName.Contains("pointlight", StringComparison.OrdinalIgnoreCase) ||
             fileName.Contains("spotlight", StringComparison.OrdinalIgnoreCase))
         {
@@ -296,7 +298,12 @@ public sealed unsafe class ResourceShaderScanner
             {
                 var lps = pkg->PixelShaders.Vector[i].Value;
                 if (lps != null && lps->DirectXObject != null)
-                    accounting.RecordLightingCaptureTrigger(hook.RegisterGBufferTriggerPointer((nint)lps->DirectXObject));
+                {
+                    var ptr = (nint)lps->DirectXObject;
+                    accounting.RecordLightingCaptureTrigger(hook.RegisterGBufferTriggerPointer(ptr));
+                    if (isDirLightPkg)
+                        hook.RegisterDirectionalLightingObserver(ptr);
+                }
             }
         }
 

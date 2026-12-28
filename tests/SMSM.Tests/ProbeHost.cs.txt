@@ -93,6 +93,7 @@ public unsafe class ProbeHost
     private ConcurrentDictionary<ulong, Slot> _slotsByHash = new();
     private ConcurrentDictionary<nint, Slot> _pointerMap = new();
     private ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
+    private ConcurrentDictionary<nint, byte> _dirLightObserveSet = new();
     private ProbeHost _log => this;
     private void Information(string text) {}
     private void Warning(string text) {}

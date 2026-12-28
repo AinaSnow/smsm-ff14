@@ -101,6 +101,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
     // Audit note (S03): currently recorded as unique candidate inventory only (not consumed in HandlePSSetShader/OnBeforeDraw;
     // live G-Buffer capture is driven by replaced "shadows" shaders via _contextPending=1 and the universal OnBeforeDraw fallback).
     private readonly ConcurrentDictionary<nint, byte> _gbufferTriggerPointers = new();
+    private readonly ConcurrentDictionary<nint, byte> _dirLightObserveSet = new();
     private readonly ConcurrentDictionary<nint, (uint VelSlot, int PrevDepthSlot, string Source)> _velocityShaderMap = new();
     private readonly ConcurrentDictionary<nint, (uint VelSlot, int PrevDepthSlot, string Source)> _contextVelocityPending = new();
     private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot)> _weatherRoofPsMap = new();
@@ -273,6 +274,18 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
             return false;
 
         return _gbufferTriggerPointers.TryAdd(originalDx11Pointer, 1);
+    }
+
+    /// <summary>
+    /// Registers non-replaced variants of directionallighting.shpk as passive priority G-Buffer / PreWaterDepth
+    /// capture triggers so shadowed/porch lighting variants never downgrade to [Auto] and drop PreWaterDepth.
+    /// </summary>
+    public bool RegisterDirectionalLightingObserver(nint originalDx11Pointer)
+    {
+        if (originalDx11Pointer == 0)
+            return false;
+
+        return _dirLightObserveSet.TryAdd(originalDx11Pointer, 1);
     }
 
     public bool RegisterVelocityShaderPointer(nint originalDx11Pointer, uint velSlot, int prevDepthSlot, string source)
@@ -716,6 +729,14 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
                     context->PSSetShaderResources(IniParamsSlot, 1, &srv);
                 }
             }
+            else if (!_shuttingDown &&
+                     !_bypassAll &&
+                     pPixelShader != null &&
+                     _dirLightObserveSet.ContainsKey((nint)pPixelShader))
+            {
+                EnsureDrawHooksForContext(context);
+                _contextPending[ctxKey] = 1;
+            }
 
             original(context, pPixelShader, ppClassInstances, numClassInstances);
         }
@@ -868,6 +889,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _defDrawIndexedInstancedHook!.Original(context, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
         }
@@ -887,6 +909,7 @@ public sealed unsafe class Dx11ShaderHook : IDisposable
         Interlocked.Increment(ref _activeCallbacks);
         try
         {
+            TryCaptureVelocityOnBeforeDraw(context);
             OnBeforeDraw(context);
             _defDrawInstancedHook!.Original(context, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
         }

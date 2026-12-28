@@ -687,10 +687,10 @@ void main(uint3 tid : SV_DispatchThreadID)
                         float farOpen = smoothstep(0.50, 0.88, wNormSnow.y) / max(slopeMask, 0.01);
                         farOpen = saturate(farOpen);
 
-                        // 4-tap normal-aware upward screen-space canopy/roof detector catches distant covered bridges,
-                        // awnings & archways without mistaking vertical background walls or foreground poles for roofs!
-                        static const float UpHeights[4] = { 2.2, 4.2, 6.8, 10.0 };
-                        [unroll] for (int uh = 0; uh < 4; ++uh)
+                        // 5-tap normal-aware upward screen-space canopy/roof detector catches distant covered bridges,
+                        // double-sided fabric canopies, awnings & archways without mistaking vertical walls or open slopes for roofs!
+                        static const float UpHeights[5] = { 2.0, 3.6, 5.4, 7.6, 10.5 };
+                        [unroll] for (int uh = 0; uh < 5; ++uh)
                         {
                             float3 probeVP = viewPos + upV * UpHeights[uh];
                             float2 puv;
@@ -704,14 +704,20 @@ void main(uint3 tid : SV_DispatchThreadID)
                                     if (dz > -3.5 && dz < 6.0)
                                     {
                                         float3 hitN = normalize(NormalTex.SampleLevel(LinearClamp, puv, 0.0).xyz - 0.5 + 1e-6);
-                                        // 1) Literal ceiling / canopy underside directly overhead (hitN.y < -0.10):
-                                        float isUnderside = smoothstep(-0.06, -0.28, hitN.y) *
+                                        // 1) Literal ceiling / canopy underside directly overhead (hitN.y < -0.08):
+                                        float isUnderside = smoothstep(-0.06, -0.25, hitN.y) *
                                                             smoothstep(-3.5, -1.2, dz) * (1.0 - smoothstep(3.5, 6.0, dz));
-                                        // 2) Overhanging roof / bridge deck strictly closer than the ground below it:
+                                        // 2) Double-sided / top-facing horizontal canopy or bridge roof directly overhead (h >= 3.6m, dz near 0):
+                                        //    An open 25-40 deg hillside at h >= 3.6m sits >4.3m behind (dz < -4.3), so dz in [-2.4, +3.2] is strictly overhead!
+                                        float isHorizontalCanopy = (uh >= 1)
+                                            ? smoothstep(0.40, 0.65, abs(hitN.y)) *
+                                              smoothstep(-2.4, -0.8, dz) * (1.0 - smoothstep(2.0, 3.6, dz))
+                                            : 0.0;
+                                        // 3) Overhanging roof / bridge deck strictly closer than the ground below it:
                                         float isCloserOverhang = smoothstep(0.18, 1.2, dz) * (1.0 - smoothstep(4.2, 6.0, dz)) *
                                                                  smoothstep(0.15, 0.40, abs(hitN.y));
-                                        float roofHit = max(isUnderside, isCloserOverhang * 0.85);
-                                        farOpen *= (1.0 - roofHit * 0.92);
+                                        float roofHit = max(isUnderside, max(isHorizontalCanopy, isCloserOverhang * 0.85));
+                                        farOpen *= (1.0 - roofHit * 0.94);
                                     }
                                 }
                             }
