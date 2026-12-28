@@ -575,7 +575,8 @@ void main(uint3 tid : SV_DispatchThreadID)
                     return;
                 }
                 float dWaterCmp = DepthWithWaterTex.SampleLevel(LinearClamp, uv, 0.0).x;
-                bool isWaterSurface = abs(dWaterCmp - rawDepth) > 0.00003;
+                float waterEps = max(rawDepth * 0.004, 0.000002);
+                bool isWaterSurface = abs(dWaterCmp - rawDepth) > waterEps;
                 if (isWaterSurface)
                 {
                     OutScene[tid.xy] = float4(0.04, 0.04, 0.05, 1.0);
@@ -650,15 +651,16 @@ void main(uint3 tid : SV_DispatchThreadID)
     float lightDist = UseWorldAnchor > 0.5 ? length(worldPos - AnchorWorldPos) : dist;
 
     // 0. r17 4-Pillar Hardware-Masked Physical Thin Snow Shading:
-    // Strictly requires all 4 verified pillars (RoofMap + MatID>=128 + fresh PreWaterDepth + World Slope).
-    // Inherits FF14's exact scene irradiance (shadows, AO, lanterns, sunset, moonlight) via AlbedoTex recovery
-    // so snow blends seamlessly into cobblestone grooves and real shadows with zero flat whitewash!
+    // Near field (0..~25m): 100% exact FF14 3D RoofMap PCF + MatID>=128 + fresh PreWaterDepth + World Slope.
+    // Far field (~25m..220m): seamless edge-feathered outdoor continuity (still gated by MatID>=128,
+    // relative-precision PreWaterDepth, stricter upward slope, and 3-tap upward screen-space blocker check)
+    // so the entire landscape shares one unified winter look with ZERO 25m "snow bubble" split!
     if (SnowAccumulationAmount > 0.005 &&
         HasRoofMap > 0.5 &&
         HasMaterialTex > 0.5 &&
         HasShaderTypeTable > 0.5 &&
         HasDepthWithWater > 0.5 &&
-        dist < 32.0)
+        dist < 240.0)
     {
         float3 wNormSnow = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
         float slopeMask = smoothstep(0.46, 0.86, wNormSnow.y);
@@ -669,13 +671,52 @@ void main(uint3 tid : SV_DispatchThreadID)
                 !dmSnow.IsSkin && !dmSnow.IsHair && dmSnow.Metallic < 0.55)
             {
                 float dWaterCmp = DepthWithWaterTex.SampleLevel(LinearClamp, uv, 0.0).x;
-                if (abs(dWaterCmp - rawDepth) <= 0.00003)
+                float waterEps = max(rawDepth * 0.004, 0.000002);
+                if (abs(dWaterCmp - rawDepth) <= waterEps)
                 {
                     float3 upV = float3(camera[0].y, camera[1].y, camera[2].y);
                     bool roofValid = false;
                     float edgeFade = 0.0;
-                    float roofOpen = SampleFf14RoofOpenPcfWithEdge(viewPos + upV * 1.15, roofValid, edgeFade);
-                    if (roofValid && roofOpen * edgeFade > 0.01)
+                    float nearRoofOpen = SampleFf14RoofOpenPcfWithEdge(viewPos + upV * 1.15, roofValid, edgeFade);
+
+                    // Seamless far-field continuity outside FF14's ~28m RoofMap box:
+                    // Only evaluated when near or beyond the RoofMap edge (edgeFade < 0.99 -> zero near-field cost!).
+                    float effectiveRoofOpen = nearRoofOpen;
+                    if (!roofValid || edgeFade < 0.99)
+                    {
+                        float farOpen = smoothstep(0.50, 0.88, wNormSnow.y) / max(slopeMask, 0.01);
+                        farOpen = saturate(farOpen);
+
+                        // 3-tap upward screen-space overhead blocker check catches distant bridges, archways & overhangs
+                        // without letting unrelated foreground poles/characters cast false dry cutouts on distant hills.
+                        static const float UpHeights[3] = { 2.0, 5.0, 9.5 };
+                        [unroll] for (int uh = 0; uh < 3; ++uh)
+                        {
+                            float3 probeVP = viewPos + upV * UpHeights[uh];
+                            float2 puv;
+                            if (ProjectViewToUV(probeVP, puv))
+                            {
+                                float pd = DepthTex.SampleLevel(LinearClamp, puv, 0.0).x;
+                                if (pd > 1e-5)
+                                {
+                                    float3 hitVP = ReconstructViewPos(puv, pd);
+                                    float blocker = hitVP.z - probeVP.z; // >0 means solid geometry closer than probe point
+                                    if (blocker > 0.35 && blocker < 9.0)
+                                    {
+                                        float occW = smoothstep(0.35, 1.6, blocker) * (1.0 - smoothstep(6.0, 9.0, blocker));
+                                        farOpen *= (1.0 - occW * 0.72);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Softly fade far-field snow into horizon fog past 140m
+                        float horizonFade = 1.0 - smoothstep(140.0, 240.0, dist);
+                        farOpen *= horizonFade * 0.92;
+                        effectiveRoofOpen = roofValid ? lerp(farOpen, nearRoofOpen, edgeFade) : farOpen;
+                    }
+
+                    if (effectiveRoofOpen > 0.01)
                     {
                         float cov = saturate(SnowAccumulationAmount);
                         float boost = clamp(SnowAccumulationAmount, 0.0, 1.5);
@@ -683,7 +724,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                         // Organic world-space micro-drift so snow gathers naturally in soft patches rather than uniform paint
                         float macroDrift = ValueNoise2W(worldPos.xz * 0.35 + float2(7.1, 3.4));
                         float microGrain = ValueNoise2W(worldPos.xz * 2.40 + float2(19.3, 11.7));
-                        float driftBias = lerp(0.76, 1.14, macroDrift * 0.72 + microGrain * 0.28);
+                        float driftBias = lerp(0.78, 1.14, macroDrift * 0.72 + microGrain * 0.28);
 
                         // Recover FF14's real-time incoming illumination (shadows, AO, warm lanterns, moonlight) from AlbedoTex
                         float3 albSrgb = (HasAlbedoTex > 0.5)
@@ -695,7 +736,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
                         // Keep dark cobblestone cracks & narrow joints slightly exposed under thin snow for crisp depth
                         float creviceKeep = smoothstep(0.012, 0.11, albLuma + 0.055 * cov);
-                        float snowWeight = saturate(slopeMask * roofOpen * edgeFade * driftBias * creviceKeep * boost * 0.76);
+                        float snowWeight = saturate(slopeMask * effectiveRoofOpen * driftBias * creviceKeep * boost * 0.76);
 
                         if (snowWeight > 0.005)
                         {
