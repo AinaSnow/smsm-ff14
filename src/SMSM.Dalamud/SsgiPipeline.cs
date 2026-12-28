@@ -79,7 +79,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float HasShaderTypeTable, DebugMaterialClassify, LocalMaskEnable, LocalMaskPreview;
         public float LocalMaskRadius, LocalMaskFeather, LocalSubjectEv, LocalBackgroundEv;
         public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
-        public float LensRainAmount, FroxelEnable, HasRoofMap, PadR0;
+        public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -211,6 +211,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool HasRoofMap => _gbuffer.HasRoofMap;
     public int RoofMissedFrames => _gbuffer.RoofMissedFrames;
     public string RoofMapInfo => _gbuffer.RoofMapInfo;
+    public bool HasWaterCompareDepth => _gbuffer.HasWaterCompareDepth;
+    public string DepthWithWaterInfo => _gbuffer.DepthWithWaterInfo;
     public bool CapturedThisFrame => _gbuffer.CapturedThisFrame;
     public bool CapturedPriorityThisFrame => _gbuffer.CapturedPriorityThisFrame;
     public uint HalfWidth => _targets.HalfWidth;
@@ -463,15 +465,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
             ID3D11ComputeShader* savedCs = null;
             ID3D11SamplerState* savedCsSampler = null;
             var savedCsCbs = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
-            var savedCsSrvs = stackalloc ID3D11ShaderResourceView*[9] { null, null, null, null, null, null, null, null, null };
-            var clearCsSrvs = stackalloc ID3D11ShaderResourceView*[9] { null, null, null, null, null, null, null, null, null };
+            var savedCsSrvs = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
+            var clearCsSrvs = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
             ID3D11UnorderedAccessView* savedCsUav = null;
             if (anyCompute)
             {
                 context->CSGetShader(&savedCs, null, null);
                 context->CSGetSamplers(0, 1, &savedCsSampler);
                 context->CSGetConstantBuffers(0, 6, savedCsCbs);
-                context->CSGetShaderResources(0, 9, savedCsSrvs);
+                context->CSGetShaderResources(0, 10, savedCsSrvs);
                 context->CSGetUnorderedAccessViews(0, 1, &savedCsUav);
             }
 
@@ -553,7 +555,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var hasStt = matSrv != null && _gbuffer.HasShaderTypeTable;
                 var hasObjVel = hasVel && _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
                 var hasRoofMap = _gbuffer.HasRoofMap;
-                UpdateStudioCb(context, studioCfg, fullW, fullH, matSrv != null, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap);
+                var waterCompareSrv = _gbuffer.WaterCompareDepthSrv;
+                var hasDww = _gbuffer.HasWaterCompareDepth && waterCompareSrv != null;
+                UpdateStudioCb(context, studioCfg, fullW, fullH, matSrv != null, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww);
                 var cbs = stackalloc ID3D11Buffer*[6]
                 {
                     _gbuffer.CameraSnapshotCb,
@@ -564,7 +568,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     hasRoofMap ? _gbuffer.RoofMatParamSnapshotCb : null,
                 };
                 var nullCbs6 = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
-                var srvs = stackalloc ID3D11ShaderResourceView*[9]
+                var srvs = stackalloc ID3D11ShaderResourceView*[10]
                 {
                     hdrSrv,
                     _gbuffer.DepthSrv,
@@ -575,19 +579,20 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     hasObjVel ? _gbuffer.VelocitySrv : _targets.FallbackSrv,
                     froxelRan ? _targets.FroxelSrv : null,
                     hasRoofMap ? _gbuffer.RoofMapSrv : _targets.FallbackSrv,
+                    hasDww ? waterCompareSrv : _targets.FallbackSrv,
                 };
-                var nullSrvs9 = stackalloc ID3D11ShaderResourceView*[9] { null, null, null, null, null, null, null, null, null };
+                var nullSrvs10 = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
                 var uav = _targets.Studio.Uav;
 
                 context->CSSetShader(_studioCs, null, 0);
                 context->CSSetSamplers(0, 1, &sampler);
                 context->CSSetConstantBuffers(0, 6, cbs);
-                context->CSSetShaderResources(0, 9, srvs);
+                context->CSSetShaderResources(0, 10, srvs);
                 context->CSSetUnorderedAccessViews(0, 1, &uav, null);
                 context->Dispatch(fullGroupsX, fullGroupsY, 1);
 
                 context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                context->CSSetShaderResources(0, 9, nullSrvs9);
+                context->CSSetShaderResources(0, 10, nullSrvs10);
                 context->CSSetConstantBuffers(0, 6, nullCbs6);
 
                 var sSrv = _targets.Studio.Srv;
@@ -928,9 +933,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 if (anyCompute)
                 {
                     // Restore caller's CS bindings cleanly (clear SRVs before restoring UAVs to avoid DX11 hazard warnings).
-                    context->CSSetShaderResources(0, 9, clearCsSrvs);
+                    context->CSSetShaderResources(0, 10, clearCsSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &savedCsUav, null);
-                    context->CSSetShaderResources(0, 9, savedCsSrvs);
+                    context->CSSetShaderResources(0, 10, savedCsSrvs);
                     context->CSSetConstantBuffers(0, 6, savedCsCbs);
                     context->CSSetSamplers(0, 1, &savedCsSampler);
                     context->CSSetShader(savedCs, null, 0);
@@ -940,7 +945,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     if (savedCsUav != null) savedCsUav->Release();
                     for (var i = 0; i < 6; i++)
                         if (savedCsCbs[i] != null) savedCsCbs[i]->Release();
-                    for (var i = 0; i < 9; i++)
+                    for (var i = 0; i < 10; i++)
                         if (savedCsSrvs[i] != null) savedCsSrvs[i]->Release();
                 }
             }
@@ -1020,7 +1025,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         });
     }
 
-    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap)
+    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap, bool hasDepthWithWater)
     {
         WriteCb(context, _studioParamsCb, new StudioAtmoParamsCb
         {
@@ -1073,6 +1078,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             LensRainAmount = Math.Clamp(cfg.LensRainAmount, 0f, 1.5f),
             FroxelEnable = froxelActive ? 1f : 0f,
             HasRoofMap = hasRoofMap ? 1f : 0f,
+            HasDepthWithWater = hasDepthWithWater ? 1f : 0f,
         });
     }
 

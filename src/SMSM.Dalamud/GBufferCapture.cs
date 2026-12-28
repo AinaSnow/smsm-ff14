@@ -36,6 +36,11 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private ID3D11ShaderResourceView* _roofMapSrv;
     private ID3D11Buffer* _roofMatrixSnapshotCb;
     private ID3D11Buffer* _roofMatParamSnapshotCb;
+    private ID3D11Texture2D* _preWaterDepthTex;
+    private ID3D11ShaderResourceView* _preWaterDepthSrv;
+    private uint _preWaterW;
+    private uint _preWaterH;
+    private DXGI_FORMAT _preWaterTexFmt;
     private uint _cameraSnapshotSize;
     private uint _lightSnapshotSize;
     private uint _lightDrawSnapshotSize;
@@ -63,6 +68,10 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public ID3D11ShaderResourceView* RoofMapSrv => _roofMapSrv;
     public ID3D11Buffer* RoofMatrixSnapshotCb => _roofMatrixSnapshotCb;
     public ID3D11Buffer* RoofMatParamSnapshotCb => _roofMatParamSnapshotCb;
+    // Comparing live _depthSrv (post-water at ToneMapping) against _preWaterDepthSrv (snapshotted during directionallighting
+    // BEFORE water.shpk writes water depth) isolates 100% of water surfaces without hooking character.shpk.
+    public ID3D11ShaderResourceView* WaterCompareDepthSrv => _preWaterDepthSrv;
+    public bool HasWaterCompareDepth => _preWaterDepthSrv != null && (_capturedThisFrame || _missedFrames <= 2);
 
     public bool HasCaptured => _depthSrv != null && _normalSrv != null && _cameraSnapshotCb != null;
     public bool HasLightSnapshot => _hasLightSnapshot && _lightSnapshotCb != null;
@@ -72,7 +81,10 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public bool HasRoofMap => _roofMapSrv != null && _roofMatrixSnapshotCb != null && _roofMatParamSnapshotCb != null && _roofMissedFrames <= 2;
     public int RoofMissedFrames => _roofMissedFrames;
     public string VelocityInfo { get; private set; } = "尚未捕获（等待 GlareSource / DoF）";
-    public string RoofMapInfo { get; private set; } = "待机（雨雪天气由 weather.shpk 自动激活）";
+    public string RoofMapInfo { get; private set; } = "待机（由 weather.shpk 自动激活）";
+    public string DepthWithWaterInfo => _preWaterDepthSrv != null
+        ? $"{_preWaterW}x{_preWaterH} {_preWaterTexFmt.ToString().Replace("DXGI_FORMAT_", "")} [PreWaterSnap vs LiveDepth]"
+        : "待机（等待 directionallighting 深度快照）";
     public ID3D11ShaderResourceView* MaterialSrv => _probedSlots[4].MatchesFullRes ? _probeSrvs[4] : null;
     public ID3D11ShaderResourceView* AlbedoSrv => _probedSlots[5].MatchesFullRes ? _probeSrvs[5] : null;
     public bool HasMaterialBuffer => MaterialSrv != null;
@@ -179,6 +191,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
                 TryCaptureLightCb(context);
                 TryCaptureLightDrawCb(context);
                 ProbeMaterialSlots(context, dw, dh);
+                TrySnapshotPreWaterDepth(context, depth);
             }
 
             _capturedThisFrame = true;
@@ -222,6 +235,79 @@ internal sealed unsafe class GBufferCapture : IDisposable
 
         // 2-frame grace window absorbs high-FPS / multi-context frame boundary jitter without flicker.
         canUse3D = (freshGBuffer || _missedFrames <= 2) && HasCaptured;
+    }
+
+    private void TrySnapshotPreWaterDepth(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depthSrv)
+    {
+        if (_device == null || depthSrv == null)
+            return;
+
+        ID3D11Resource* srcRes = null;
+        depthSrv->GetResource(&srcRes);
+        if (srcRes == null)
+            return;
+
+        try
+        {
+            D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
+            depthSrv->GetDesc(&srvDesc);
+            var srcTex = (ID3D11Texture2D*)srcRes;
+            D3D11_TEXTURE2D_DESC texDesc;
+            srcTex->GetDesc(&texDesc);
+            if (texDesc.Width < 640 || texDesc.Height < 360 || texDesc.SampleDesc.Count > 1)
+                return;
+
+            if (_preWaterDepthTex == null || _preWaterW != texDesc.Width || _preWaterH != texDesc.Height || _preWaterTexFmt != texDesc.Format)
+            {
+                ReleasePreWaterDepth();
+                var copyDesc = new D3D11_TEXTURE2D_DESC
+                {
+                    Width = texDesc.Width,
+                    Height = texDesc.Height,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = texDesc.Format,
+                    SampleDesc = texDesc.SampleDesc,
+                    Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+                    BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
+                };
+                ID3D11Texture2D* tex = null;
+                ID3D11ShaderResourceView* srv = null;
+                if (_device->CreateTexture2D(&copyDesc, null, &tex).FAILED || tex == null)
+                    return;
+                var newSrvDesc = new D3D11_SHADER_RESOURCE_VIEW_DESC
+                {
+                    Format = srvDesc.Format,
+                    ViewDimension = D3D_SRV_DIMENSION.D3D_SRV_DIMENSION_TEXTURE2D,
+                };
+                newSrvDesc.Anonymous.Texture2D.MipLevels = 1;
+                if (_device->CreateShaderResourceView((ID3D11Resource*)tex, &newSrvDesc, &srv).FAILED || srv == null)
+                {
+                    tex->Release();
+                    return;
+                }
+                _preWaterDepthTex = tex;
+                _preWaterDepthSrv = srv;
+                _preWaterW = texDesc.Width;
+                _preWaterH = texDesc.Height;
+                _preWaterTexFmt = texDesc.Format;
+            }
+
+            context->CopyResource((ID3D11Resource*)_preWaterDepthTex, srcRes);
+        }
+        finally
+        {
+            srcRes->Release();
+        }
+    }
+
+    private void ReleasePreWaterDepth()
+    {
+        if (_preWaterDepthSrv != null) { _preWaterDepthSrv->Release(); _preWaterDepthSrv = null; }
+        if (_preWaterDepthTex != null) { _preWaterDepthTex->Release(); _preWaterDepthTex = null; }
+        _preWaterW = 0;
+        _preWaterH = 0;
+        _preWaterTexFmt = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN;
     }
 
     public void TryCaptureRoofMap(ID3D11DeviceContext* context, uint roofSrvSlot, uint matCbSlot, uint vsRoofMatrixSlot)
@@ -615,6 +701,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
         ReleaseCapturedSrvs();
         ReleaseVelocitySrvs();
         ReleaseRoofResources();
+        ReleasePreWaterDepth();
         ReleaseCameraBuffers();
         ReleaseLightBuffer();
         ReleaseLightDrawBuffer();

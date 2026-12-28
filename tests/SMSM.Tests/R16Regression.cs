@@ -184,7 +184,7 @@ internal static class R16Regression
         VerifyComputeShader(assert, Path.Combine(shaderDir, "ssr_compute.bin"), "ssr_compute.bin",
             expectedBindings: ["b0=", "b1=", "b2=", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "studio_fx_compute.bin"), "studio_fx_compute.bin",
-            expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "t6=", "t7=FroxelTex", "t8=RoofMapTex", "u0="]);
+            expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "t6=", "t7=FroxelTex", "t8=RoofMapTex", "t9=DepthWithWaterTex", "u0="]);
     }
 
     private static void VerifyComputeShader(

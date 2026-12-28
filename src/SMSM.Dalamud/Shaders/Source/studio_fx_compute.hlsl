@@ -56,7 +56,7 @@ cbuffer StudioAtmoParams : register(b1)
     float  LensRainAmount;    // r16 0..1.5 roof-aware sliding raindrops on lens outer edges
     float  FroxelEnable;      // r16 >0.5 when 160x90x64 3D Froxel volumetric fog Texture3D is bound at t7
     float  HasRoofMap;        // r16 >0.5 when FF14 native weather.shpk 3D Roof Map (t8 + b4 + b5) is bound
-    float  PadR0;
+    float  HasDepthWithWater; // r17 >0.5 when FF14 native g_SamplerDepthWithWater (t9) is bound
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -104,15 +104,17 @@ Texture2D<float4> MaterialTex : register(t3); // FF14 g_SamplerGBuffer1 (r=matId
 Texture2D<float4> AlbedoTex   : register(t4); // FF14 g_SamplerGBuffer2 (rgb=unlit albedo)
 StructuredBuffer<Ff14ShaderTypeParam> ShaderTypeTable : register(t5); // FF14 t2 g_ShaderTypeParameter (stride 128B)
 Texture2D<float4> VelocityTex : register(t6); // FF14 sVelocity.T (prevUV - curUV, camera + object)
-Texture3D<float4> FroxelTex   : register(t7); // r16 160x90x64 3D Froxel volumetric fog (rgb=scatter, a=transmittance)
-Texture2D<float4> RoofMapTex  : register(t8); // r16 FF14 native weather.shpk g_RoofSampler.T (3D top-down roof map)
-SamplerState LinearClamp      : register(s0);
+Texture3D<float4> FroxelTex         : register(t7); // r16 160x90x64 3D Froxel volumetric fog (rgb=scatter, a=transmittance)
+Texture2D<float4> RoofMapTex        : register(t8); // r16 FF14 native weather.shpk g_RoofSampler.T (3D top-down roof map)
+Texture2D<float4> DepthWithWaterTex : register(t9); // r17 FF14 native character.shpk g_SamplerDepthWithWater (water surface exclusion!)
+SamplerState LinearClamp            : register(s0);
 
 struct DecodedMaterial
 {
     bool  IsUnlit;
     bool  IsHair;
     bool  IsSkin;
+    bool  IsEnvironment; // FF14 7.x G-Buffer bit 7: bg.shpk & terrain.shpk write MatId >= 128; character.shpk writes MatId 32..63!
     float Roughness;
     float Metallic;
     float Wetness;
@@ -125,6 +127,7 @@ DecodedMaterial DecodeFf14Material(float2 uv)
     dm.IsUnlit = false;
     dm.IsHair = false;
     dm.IsSkin = false;
+    dm.IsEnvironment = true;
     dm.Roughness = 0.85;
     dm.Metallic = 0.0;
     dm.Wetness = 0.0;
@@ -143,6 +146,7 @@ DecodedMaterial DecodeFf14Material(float2 uv)
         float idFloat = lerp(normA, mat.r, LightDrawCtrl.x);
         uint matId = min((uint)(idFloat * 255.0 + 0.5), 255u);
         dm.MatId = matId;
+        dm.IsEnvironment = (matId >= 128u);
         Ff14ShaderTypeParam st = ShaderTypeTable[matId];
         dm.IsUnlit = (st.ShaderModel == 2u);
         dm.IsHair = (!dm.IsUnlit) && ((st.HasHairAniso > 0.0) || (st.ShaderModel == 1u));
@@ -221,7 +225,7 @@ float ValueNoise2W(float2 p)
 }
 
 // Helper: evaluate one point in FF14's native 3D top-down Roof Map (weather.shpk).
-// Returns explicit valid flag so out-of-bounds projections are never blindly treated as open sky.
+// Uses 4-tap PCF over the 256x256 8-bit roof height map for smooth eave edges and returns explicit valid flag.
 float SampleFf14RoofOpenAt(float3 viewPosOffset, out bool valid)
 {
     valid = false;
@@ -235,16 +239,26 @@ float SampleFf14RoofOpenAt(float3 viewPosOffset, out bool valid)
         return 0.0;
 
     float3 rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
-    if (!all(rCoord.xy > 0.005) || !all(rCoord.xy < 0.995))
+    if (!all(rCoord.xy > 0.008) || !all(rCoord.xy < 0.992))
         return 0.0;
 
-    float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, rCoord.xy, 0.0).xy, 1e-4, 0.9999);
-    // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
-    float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
     float2 chW = RoofMatParam[3].xy;
-    float roofH = (dot(chW, chW) > 1e-4) ? dot(chW, decR) : decR.x;
+    bool useWeights = (dot(chW, chW) > 1e-4);
+    static const float2 PcfOff[4] = {
+        float2(-0.0020, -0.0020), float2( 0.0020, -0.0020),
+        float2(-0.0020,  0.0020), float2( 0.0020,  0.0020)
+    };
+    float openSum = 0.0;
+    [unroll] for (int p = 0; p < 4; ++p)
+    {
+        float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, rCoord.xy + PcfOff[p], 0.0).xy, 1e-4, 0.9999);
+        // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
+        float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
+        float roofH = useWeights ? dot(chW, decR) : decR.x;
+        openSum += smoothstep(-0.004, 0.005, roofH - rCoord.z);
+    }
     valid = true;
-    return smoothstep(-0.004, 0.006, roofH - rCoord.z);
+    return openSum * 0.25;
 }
 
 // Helper: one layer of photorealistic gravity-sliding glass teardrops + evaporating wake micro-beads (aspect-corrected!).
@@ -474,12 +488,13 @@ void main(uint3 tid : SV_DispatchThreadID)
         else if (DebugMaterialClassify < 3.5)
         {
             // Mode 2 (Roof Exposure) & Mode 3 (Snow Candidate Mask):
-            // Lift surface test point +0.35m straight up in world space to avoid roof/ground self-occlusion.
+            // Lift test point +1.15m straight up in world space: clears the 256x256 8-bit RoofMap quantization step (~0.35m)
+            // so open ground/rooftops are 100% solid white, while still well below any walkable roof/canopy (>= 2.3m)!
             float3 vp = ReconstructViewPos(uv, rawDepth);
             float3 upV = float3(camera[0].y, camera[1].y, camera[2].y);
             bool roofValid = false;
             float roofOpen = (HasRoofMap > 0.5)
-                ? SampleFf14RoofOpenAt(vp + upV * 0.35, roofValid)
+                ? SampleFf14RoofOpenAt(vp + upV * 1.15, roofValid)
                 : 0.0;
 
             if (DebugMaterialClassify < 2.5)
@@ -492,9 +507,13 @@ void main(uint3 tid : SV_DispatchThreadID)
             else
             {
                 // Mode 3: Final Snow Candidate Mask (White=Snowable, Black=Excluded, Magenta=Unknown Occlusion).
+                // FF14 MatId >= 128 strictly selects environment (bg/terrain) and 100% excludes ALL characters, NPCs, clothes, armor, skin & hair!
+                // FF14 water surface exclusion: compare pre-water vs post-water depth (works whether DepthWithWater is same-tex or separate-tex!).
+                float dWaterCmp = (HasDepthWithWater > 0.5) ? DepthWithWaterTex.SampleLevel(LinearClamp, uv, 0.0).x : rawDepth;
+                bool isWaterSurface = (HasDepthWithWater > 0.5) && (abs(dWaterCmp - rawDepth) > 0.00003);
                 float3 wNorm = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
                 float slopeMask = smoothstep(0.42, 0.86, wNorm.y);
-                bool matExcluded = dm.IsUnlit || dm.IsSkin || dm.IsHair || dm.Metallic > 0.60;
+                bool matExcluded = dm.IsUnlit || !dm.IsEnvironment || dm.IsSkin || dm.IsHair || dm.Metallic > 0.60 || isWaterSurface;
                 float cand = matExcluded ? 0.0 : slopeMask;
 
                 if (cand <= 0.01)

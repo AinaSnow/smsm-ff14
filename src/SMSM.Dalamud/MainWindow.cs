@@ -1192,6 +1192,7 @@ public sealed class MainWindow : Window
         ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo} | ToneExec：Imm={hook.ToneExecImmCount} Def={hook.ToneExecDefCount}");
         ImGui.TextDisabled($"r15 Motion Vector：{hook.Ssgi.VelocityInfo}");
         ImGui.TextDisabled($"r16/r17 3D 屋顶图：{hook.Ssgi.RoofMapInfo} | 缺帧：{hook.Ssgi.RoofMissedFrames} | 地图：{_plugin.CurrentZoneName} (#{_plugin.CurrentTerritoryId}) | 天气：{_plugin.CurrentWeatherName} (#{_plugin.CurrentWeatherId})");
+        ImGui.TextDisabled($"r17 水面深度图：{hook.Ssgi.DepthWithWaterInfo}");
 
         if (ImGui.BeginTable("##SmsmShaderTable", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
         {
