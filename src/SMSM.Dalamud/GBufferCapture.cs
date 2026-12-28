@@ -52,8 +52,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private volatile bool _hasLightDrawSnapshot;
     private volatile bool _velocityCapturedThisFrame;
     private volatile bool _roofCapturedThisFrame;
-    private volatile bool _roofCapturedAfterGBuffer;
-    private volatile bool _lastToneRoofAfterGBuffer;
+    private RoofCaptureRank _roofCaptureRankThisFrame;
+    private RoofCaptureRank _lastValidRoofCaptureRank;
+    private RoofCaptureRank _lastToneRoofRank;
     private int _missedFrames;
     private int _velocityMissedFrames;
     private int _roofMissedFrames = 10;
@@ -85,7 +86,8 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public bool HasVelocityBuffer => _velocitySrv != null && _velocityMissedFrames <= 2;
     public bool HasPrevDepthBuffer => _prevDepthSrv != null && _velocityMissedFrames <= 2;
     public bool HasRoofMap => _roofMapSrv != null && _roofMatrixSnapshotCb != null && _roofMatParamSnapshotCb != null && _roofMissedFrames <= 2;
-    public bool LastToneRoofAfterGBuffer => _lastToneRoofAfterGBuffer;
+    public RoofCaptureRank LastToneRoofRank => _lastToneRoofRank;
+    public bool LastToneRoofAfterGBuffer => _lastToneRoofRank == RoofCaptureRank.AfterPriorityDL;
     public int RoofMissedFrames => _roofMissedFrames;
     public string VelocityInfo { get; private set; } = "尚未捕获（等待 GlareSource / DoF）";
     public string RoofMapInfo { get; private set; } = "待机（由 weather.shpk 自动激活）";
@@ -253,12 +255,17 @@ internal sealed unsafe class GBufferCapture : IDisposable
         _velocityCapturedThisFrame = false;
 
         if (_roofCapturedThisFrame)
+        {
             _roofMissedFrames = 0;
+            _lastValidRoofCaptureRank = _roofCaptureRankThisFrame;
+        }
         else if (_roofMissedFrames < 10)
+        {
             _roofMissedFrames++;
-        _lastToneRoofAfterGBuffer = _roofCapturedAfterGBuffer;
+        }
+        _lastToneRoofRank = _roofCapturedThisFrame ? _roofCaptureRankThisFrame : _lastValidRoofCaptureRank;
         _roofCapturedThisFrame = false;
-        _roofCapturedAfterGBuffer = false;
+        _roofCaptureRankThisFrame = RoofCaptureRank.None;
 
         // 2-frame grace window absorbs high-FPS / multi-context frame boundary jitter without flicker.
         canUse3D = (freshGBuffer || _missedFrames <= 2) && HasCaptured;
@@ -353,9 +360,12 @@ internal sealed unsafe class GBufferCapture : IDisposable
     {
         if (_device == null)
             return;
-        // Allow a Post-GBuffer (Frame N main scene) weather.shpk draw to supersede an earlier Pre-GBuffer draw!
-        var afterGBuffer = _capturedThisFrame;
-        if (_roofCapturedAfterGBuffer || (_roofCapturedThisFrame && !afterGBuffer))
+        // F13: 3-tier priority rank (PreGBuffer < AfterAutoGBuffer < AfterPriorityDL) ensures an early
+        // Post-Auto weather draw never blocks the true Post-DirectionalLighting main-scene RoofMap!
+        var rank = _capturedPriorityThisFrame
+            ? RoofCaptureRank.AfterPriorityDL
+            : (_capturedThisFrame ? RoofCaptureRank.AfterAutoGBuffer : RoofCaptureRank.PreGBuffer);
+        if (rank <= _roofCaptureRankThisFrame)
             return;
 
         ID3D11ShaderResourceView* roofSrv = null;
@@ -397,9 +407,10 @@ internal sealed unsafe class GBufferCapture : IDisposable
             _roofMapSrv = roofSrv;
 
             _roofCapturedThisFrame = true;
-            _roofCapturedAfterGBuffer = afterGBuffer;
+            _roofCaptureRankThisFrame = rank;
+            _lastValidRoofCaptureRank = rank;
             _roofMissedFrames = 0;
-            RoofMapInfo = $"{rw}x{rh} {rFmt.ToString().Replace("DXGI_FORMAT_", "")} [weather.shpk t{roofSrvSlot}/cb{vsRoofMatrixSlot} {(afterGBuffer ? "PostDL" : "PreDL")}]";
+            RoofMapInfo = $"{rw}x{rh} {rFmt.ToString().Replace("DXGI_FORMAT_", "")} [weather.shpk t{roofSrvSlot}/cb{vsRoofMatrixSlot} {RoofTemporalTracker.FormatRank(rank)}]";
         }
         finally
         {
@@ -447,8 +458,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
     public void InvalidateRoofMap()
     {
         _roofCapturedThisFrame = false;
-        _roofCapturedAfterGBuffer = false;
-        _lastToneRoofAfterGBuffer = false;
+        _roofCaptureRankThisFrame = RoofCaptureRank.None;
+        _lastValidRoofCaptureRank = RoofCaptureRank.None;
+        _lastToneRoofRank = RoofCaptureRank.None;
         _roofMissedFrames = 10;
         _preWaterTracker.Invalidate();
         if (_roofMapSrv != null) { _roofMapSrv->Release(); _roofMapSrv = null; }
@@ -771,6 +783,9 @@ internal sealed unsafe class GBufferCapture : IDisposable
         _capturedPriorityThisFrame = false;
         _velocityCapturedThisFrame = false;
         _roofCapturedThisFrame = false;
+        _roofCaptureRankThisFrame = RoofCaptureRank.None;
+        _lastValidRoofCaptureRank = RoofCaptureRank.None;
+        _lastToneRoofRank = RoofCaptureRank.None;
         _missedFrames = 0;
         _velocityMissedFrames = 0;
         _roofMissedFrames = 10;

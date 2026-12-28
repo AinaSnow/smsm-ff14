@@ -453,6 +453,76 @@ internal static class R16Regression
                 suite6.SavedPresets, PresetForDawn: suite6.PresetForDawn, IsSnowing: true, PresetForSnow: suite6.PresetForSnow));
             assert(dSnow.Kind == PresetRuleActionKind.ApplyPreset && dSnow.PresetName == "官方·雪境冬日",
                 "r17 PresetRuleEvaluator prioritizes Snow preset during snowy weather");
+
+            // 3.12. r17 F11 + F13: RoofTemporalTracker multi-capture-per-frame continuity & 3-tier camera pairing
+            {
+                // F11: 120 consecutive frames with 2 G-Buffer captures per frame (deltaSeq = +2 each frame) MUST hit 119/120!
+                var rt = new RoofTemporalTracker();
+                uint prevCamFrame = 0;
+                uint prevCamSeq = 0;
+                uint seq = 0;
+                for (uint f = 1; f <= 120; f++)
+                {
+                    seq += 2; // Simulates [Auto] + [DL] or partial [DL] + full [DL] within one frame
+                    var dec = rt.Evaluate(
+                        currentFrame: f,
+                        currentCaptureSeq: seq,
+                        freshGBuffer: true,
+                        hasPrevCamera: prevCamFrame != 0,
+                        lastPrevCameraFrame: prevCamFrame,
+                        lastPrevCameraCaptureSeq: prevCamSeq,
+                        roofAgeFrames: 0,
+                        roofRank: RoofCaptureRank.AfterPriorityDL,
+                        dtSeconds: 1f / 144f,
+                        targetRecreated: false);
+                    rt.RecordDispatch(f, seq, in dec, historyCopied: dec.CanWriteHistory);
+                    prevCamFrame = f;
+                    prevCamSeq = seq;
+                }
+                assert(rt.TotalDispatches == 120 && rt.HistoryHits == 119 && rt.LastCaptureSeqDelta == 2,
+                    $"F11 120 frames with 2 captures/frame hits 119/120 (actual {rt.HistoryHits}/{rt.TotalDispatches})");
+
+                // F11 rejection cases: stale deltaSeq=0, skipped ToneMapping frame, camera cut, target recreated, mismatched prevCamSeq
+                var staleSeq = rt.Evaluate(121, seq, freshGBuffer: true, hasPrevCamera: true, prevCamFrame, prevCamSeq, 0, RoofCaptureRank.AfterPriorityDL, 1f / 60f, false);
+                assert(!staleSeq.CanUseHistory, "F11 Stale captureSeq (deltaSeq=0) rejects temporal history");
+
+                var skippedFrame = rt.Evaluate(122, seq + 2, freshGBuffer: true, hasPrevCamera: true, prevCamFrame, prevCamSeq, 0, RoofCaptureRank.AfterPriorityDL, 1f / 60f, false);
+                assert(!skippedFrame.CanUseHistory, "F11 Skipped ToneMapping frame rejects temporal history");
+
+                var cameraCut = rt.Evaluate(121, seq + 2, freshGBuffer: true, hasPrevCamera: false, prevCamFrame, prevCamSeq, 0, RoofCaptureRank.AfterPriorityDL, 1f / 60f, false);
+                assert(!cameraCut.CanUseHistory, "F11 Camera cut (hasPrevCamera=false) rejects temporal history");
+
+                var mismatchedPrev = rt.Evaluate(121, seq + 2, freshGBuffer: true, hasPrevCamera: true, prevCamFrame, prevCamSeq - 1, 0, RoofCaptureRank.AfterPriorityDL, 1f / 60f, false);
+                assert(!mismatchedPrev.CanUseHistory, "F11 Mismatched RoofHistory/PrevCamera captureSeq rejects temporal history");
+
+                var missedCapture = rt.Evaluate(121, seq + 2, freshGBuffer: false, hasPrevCamera: true, prevCamFrame, prevCamSeq, 0, RoofCaptureRank.AfterPriorityDL, 1f / 60f, false);
+                assert(!missedCapture.CanUseHistory && !missedCapture.CanWriteHistory,
+                    "F11 Non-fresh G-Buffer rejects history use and blocks history write");
+
+                // F13: 3-tier RoofCaptureRank & age camera pairing
+                assert(RoofTemporalTracker.ResolveCameraPairing(0, RoofCaptureRank.AfterPriorityDL, false) == RoofCameraPairing.CurrentCamera,
+                    "F13 age=0 PostDL pairs with CurrentCamera even without PrevCamera");
+                assert(RoofTemporalTracker.ResolveCameraPairing(0, RoofCaptureRank.PreGBuffer, true) == RoofCameraPairing.PrevCamera,
+                    "F13 age=0 PreDL pairs with PrevCamera");
+                assert(RoofTemporalTracker.ResolveCameraPairing(0, RoofCaptureRank.AfterAutoGBuffer, true) == RoofCameraPairing.PrevCamera,
+                    "F13 age=0 PostAuto pairs with PrevCamera (does not masquerade as PostDL)");
+                assert(RoofTemporalTracker.ResolveCameraPairing(1, RoofCaptureRank.AfterPriorityDL, true) == RoofCameraPairing.PrevCamera,
+                    "F13 age=1 PostDL pairs cleanly with PrevCamera");
+                assert(RoofTemporalTracker.ResolveCameraPairing(1, RoofCaptureRank.PreGBuffer, true) == RoofCameraPairing.OutOfRange,
+                    "F13 age=1 PreDL (2 frames old) is OutOfRange");
+                assert(RoofTemporalTracker.ResolveCameraPairing(2, RoofCaptureRank.AfterPriorityDL, true) == RoofCameraPairing.OutOfRange,
+                    "F13 age=2 PostDL is OutOfRange and never pollutes history");
+
+                var outOfRange = rt.Evaluate(121, seq + 2, freshGBuffer: true, hasPrevCamera: true, prevCamFrame, prevCamSeq, 2, RoofCaptureRank.AfterPriorityDL, 1f / 60f, false);
+                assert(!outOfRange.CanDispatch && !outOfRange.CanWriteHistory && !rt.HasValidHistory,
+                    "F13 OutOfRange RoofMap skips temporal dispatch and invalidates history");
+
+                // High-FPS time-constant check (144 FPS & 240 FPS stay near 140ms instead of collapsing at 0.93 cap)
+                var b144 = RoofTemporalTracker.ComputeBlend(1f / 144f);
+                var b240 = RoofTemporalTracker.ComputeBlend(1f / 240f);
+                assert(b144 > 0.945f && b144 < 0.960f && b240 > 0.965f && b240 <= RoofTemporalTracker.MaxBlend,
+                    $"r17 High-FPS temporal blend preserves ~140ms window (144fps={b144:F4}, 240fps={b240:F4})");
+            }
         }
 
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification
@@ -464,7 +534,7 @@ internal static class R16Regression
         VerifyComputeShader(assert, Path.Combine(shaderDir, "ssr_compute.bin"), "ssr_compute.bin",
             expectedBindings: ["b0=", "b1=", "b2=", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "roof_temporal.bin"), "roof_temporal.bin",
-            expectedBindings: ["b0=", "b1=", "b2=", "b3=RoofMatrixCb", "b4=RoofMatParamCb", "t0=", "t1=RoofMapTex", "t2=PrevRoofTex", "t3=VelocityTex", "u0="]);
+            expectedBindings: ["b0=", "b1=", "b2=", "b3=RoofMatrixCb", "b4=RoofMatParamCb", "t0=", "t1=RoofMapTex", "t2=PrevRoofTex", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "studio_fx_compute.bin"), "studio_fx_compute.bin",
             expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "t6=", "t7=FroxelTex", "t8=RoofMapTex", "t9=DepthWithWaterTex", "t10=StabilizedRoofTex", "u0="]);
     }

@@ -88,7 +88,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private struct RoofTemporalParamsCb
     {
         public float InvHalfW, InvHalfH, TemporalBlend, HasHistory;
-        public float HasVelocityTex, RoofUsesPrevCamera, Pad0, Pad1;
+        public float RoofUsesPrevCamera, Pad0, Pad1, Pad2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -160,6 +160,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private readonly GpuTargetSet _targets = new();
     private readonly GpuProfiler _profiler = new();
     private readonly TemporalHistoryTracker _historyTracker = new();
+    private readonly RoofTemporalTracker _roofTemporalTracker = new();
 
     private ID3D11ComputeShader* _computeCs;
     private ID3D11ComputeShader* _blurCs;
@@ -185,9 +186,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11Buffer* _roofTemporalCb;
     private ID3D11Buffer* _filmCb;
     private bool _hasValidSsrHistory;
-    private bool _hasValidRoofHistory;
-    private uint _lastRoofHistoryFrame;
-    private uint _lastRoofHistoryCaptureSeq;
     private long _lastRoofFrameTimestamp;
     private long _roofTemporalIdleSinceTimestamp;
     private long _froxelIdleSinceTimestamp;
@@ -232,6 +230,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public bool HasRoofMap => _gbuffer.HasRoofMap;
     public int RoofMissedFrames => _gbuffer.RoofMissedFrames;
     public string RoofMapInfo => _gbuffer.RoofMapInfo;
+    public string RoofTemporalDiagInfo => _roofTemporalTracker.FormatDiagSummary();
     public bool HasWaterCompareDepth => LastSnowMaskDiagnostic.HasWaterCompareDepth;
     public SnowMaskDiagnosticSnapshot LastSnowMaskDiagnostic =>
         SnowMaskDiagnosticSnapshot.FromBits(Volatile.Read(ref _snowMaskDiagBits));
@@ -310,9 +309,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         {
             _historyTracker.InvalidateAll();
             _hasValidSsrHistory = false;
-            _hasValidRoofHistory = false;
-            _lastRoofHistoryFrame = 0;
-            _lastRoofHistoryCaptureSeq = 0;
+            _roofTemporalTracker.Invalidate();
         }
     }
 
@@ -321,9 +318,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         lock (_gpuLock)
         {
             _gbuffer.InvalidateRoofMap();
-            _hasValidRoofHistory = false;
-            _lastRoofHistoryFrame = 0;
-            _lastRoofHistoryCaptureSeq = 0;
+            _roofTemporalTracker.Invalidate();
         }
     }
 
@@ -341,9 +336,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _targets.ReleaseRoofTemporal();
                 _roofTemporalIdleSinceTimestamp = 0;
             }
-            _hasValidRoofHistory = false;
-            _lastRoofHistoryFrame = 0;
-            _lastRoofHistoryCaptureSeq = 0;
+            _roofTemporalTracker.Invalidate();
             if (_gbuffer.HasPreWaterResource)
             {
                 _gbuffer.ReleasePreWaterDepth();
@@ -666,12 +659,14 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
 
             // Pass A0b (r17): On-demand Half-Res Temporal Roof-Openness Stabilizer (zero VRAM when snow/probe off).
-            // Eliminates FF14 256x256 RoofMapTex camera-orbit eave flicker while reducing RoofMap fetches 4x!
+            // F11+F12+F13: True 21-tap Compare-Before-Interpolate PCF + multi-capture-safe ToneMapping frame continuity
+            // + 3-tier PostDL/PostAuto/PreDL camera pairing + analytical PrevCamera reprojection.
             var hasVel = _gbuffer.HasVelocityBuffer && _gbuffer.VelocitySrv != null;
             var hasPrevDepth = _gbuffer.HasPrevDepthBuffer && _gbuffer.PrevDepthSrv != null;
             var hasRoofMapForPass = _gbuffer.HasRoofMap;
             var hasPrevCamForPass = _historyTracker.HasValidPrevCamera && _gbuffer.PrevCameraSnapshotCb != null;
-            var roofUsesPrevCamForPass = hasRoofMapForPass && !_gbuffer.LastToneRoofAfterGBuffer && hasPrevCamForPass;
+            var roofPairing = RoofTemporalTracker.ResolveCameraPairing(_gbuffer.RoofMissedFrames, _gbuffer.LastToneRoofRank, hasPrevCamForPass);
+            var roofUsesPrevCamForPass = hasRoofMapForPass && roofPairing == RoofCameraPairing.PrevCamera;
             var wantRoofTemporal = runStudio && hasRoofMapForPass && IsRoofTemporalReady &&
                                    (studioCfg.SnowAccumulationAmount > 0.005f || studioCfg.DebugViewMode is 2 or 3);
             var roofTemporalRan = false;
@@ -681,79 +676,71 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var rH = Math.Max(fullH / 2, 1u);
                 if (_targets.EnsureRoofTemporal(rW, rH, out var roofRecreated))
                 {
-                    if (roofRecreated)
-                    {
-                        _hasValidRoofHistory = false;
-                        _lastRoofHistoryFrame = 0;
-                        _lastRoofHistoryCaptureSeq = 0;
-                    }
-                    var useRoofHistory = _hasValidRoofHistory &&
-                                         freshGBuffer &&
-                                         hasPrevCamForPass &&
-                                         _targets.RoofHistorySrv != null &&
-                                         _frameIndex == unchecked(_lastRoofHistoryFrame + 1u) &&
-                                         captureSeq == unchecked(_lastRoofHistoryCaptureSeq + 1u);
                     var nowTs = Stopwatch.GetTimestamp();
                     var dtRoof = _lastRoofFrameTimestamp > 0
                         ? Math.Clamp((float)((nowTs - _lastRoofFrameTimestamp) / (double)Stopwatch.Frequency), 0.001f, 0.1f)
                         : (1f / 60f);
                     _lastRoofFrameTimestamp = nowTs;
-                    // FPS-independent ~140ms stabilization window (60fps≈0.89, 120/144fps≈0.93, 30fps≈0.79)
-                    var roofBlend = Math.Clamp(MathF.Exp(-dtRoof / 0.14f), 0.75f, 0.93f);
 
-                    WriteCb(context, _roofTemporalCb, new RoofTemporalParamsCb
-                    {
-                        InvHalfW = 1f / rW,
-                        InvHalfH = 1f / rH,
-                        TemporalBlend = roofBlend,
-                        HasHistory = useRoofHistory ? 1f : 0f,
-                        HasVelocityTex = hasVel ? 1f : 0f,
-                        RoofUsesPrevCamera = roofUsesPrevCamForPass ? 1f : 0f,
-                    });
-                    var rtCbs = stackalloc ID3D11Buffer*[5]
-                    {
-                        _roofTemporalCb,
-                        _gbuffer.CameraSnapshotCb,
-                        (useRoofHistory || roofUsesPrevCamForPass) ? _gbuffer.PrevCameraSnapshotCb : null,
-                        _gbuffer.RoofMatrixSnapshotCb,
-                        _gbuffer.RoofMatParamSnapshotCb,
-                    };
-                    var nullCbs5 = stackalloc ID3D11Buffer*[5] { null, null, null, null, null };
-                    var rtSrvs = stackalloc ID3D11ShaderResourceView*[4]
-                    {
-                        _gbuffer.DepthSrv,
-                        _gbuffer.RoofMapSrv,
-                        _targets.RoofHistorySrv,
-                        hasVel ? _gbuffer.VelocitySrv : _targets.FallbackSrv,
-                    };
-                    var nullSrvs4 = stackalloc ID3D11ShaderResourceView*[4] { null, null, null, null };
-                    var rtUav = _targets.RoofTemporal.Uav;
+                    var decision = _roofTemporalTracker.Evaluate(
+                        currentFrame: _frameIndex,
+                        currentCaptureSeq: captureSeq,
+                        freshGBuffer: freshGBuffer,
+                        hasPrevCamera: hasPrevCamForPass && _targets.RoofHistorySrv != null,
+                        lastPrevCameraFrame: _historyTracker.LastPrevCameraFrame,
+                        lastPrevCameraCaptureSeq: _historyTracker.LastPrevCameraCaptureSeq,
+                        roofAgeFrames: _gbuffer.RoofMissedFrames,
+                        roofRank: _gbuffer.LastToneRoofRank,
+                        dtSeconds: dtRoof,
+                        targetRecreated: roofRecreated);
 
-                    context->CSSetShader(_roofTemporalCs, null, 0);
-                    context->CSSetSamplers(0, 1, &sampler);
-                    context->CSSetConstantBuffers(0, 5, rtCbs);
-                    context->CSSetShaderResources(0, 4, rtSrvs);
-                    context->CSSetUnorderedAccessViews(0, 1, &rtUav, null);
-                    context->Dispatch((rW + 7u) / 8u, (rH + 7u) / 8u, 1);
-
-                    context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                    context->CSSetShaderResources(0, 4, nullSrvs4);
-                    context->CSSetConstantBuffers(0, 5, nullCbs5);
-
-                    if (freshGBuffer && _targets.RoofHistoryTex != null && _targets.RoofTemporal.Tex != null)
+                    if (decision.CanDispatch)
                     {
-                        context->CopyResource((ID3D11Resource*)_targets.RoofHistoryTex, (ID3D11Resource*)_targets.RoofTemporal.Tex);
-                        _hasValidRoofHistory = true;
-                        _lastRoofHistoryFrame = _frameIndex;
-                        _lastRoofHistoryCaptureSeq = captureSeq;
+                        WriteCb(context, _roofTemporalCb, new RoofTemporalParamsCb
+                        {
+                            InvHalfW = 1f / rW,
+                            InvHalfH = 1f / rH,
+                            TemporalBlend = decision.EffectiveBlend,
+                            HasHistory = decision.CanUseHistory ? 1f : 0f,
+                            RoofUsesPrevCamera = decision.UsePrevCameraForRoof ? 1f : 0f,
+                        });
+                        var rtCbs = stackalloc ID3D11Buffer*[5]
+                        {
+                            _roofTemporalCb,
+                            _gbuffer.CameraSnapshotCb,
+                            (decision.CanUseHistory || decision.UsePrevCameraForRoof) ? _gbuffer.PrevCameraSnapshotCb : null,
+                            _gbuffer.RoofMatrixSnapshotCb,
+                            _gbuffer.RoofMatParamSnapshotCb,
+                        };
+                        var nullCbs5 = stackalloc ID3D11Buffer*[5] { null, null, null, null, null };
+                        var rtSrvs = stackalloc ID3D11ShaderResourceView*[3]
+                        {
+                            _gbuffer.DepthSrv,
+                            _gbuffer.RoofMapSrv,
+                            _targets.RoofHistorySrv,
+                        };
+                        var rtUav = _targets.RoofTemporal.Uav;
+
+                        context->CSSetShader(_roofTemporalCs, null, 0);
+                        context->CSSetSamplers(0, 1, &sampler);
+                        context->CSSetConstantBuffers(0, 5, rtCbs);
+                        context->CSSetShaderResources(0, 3, rtSrvs);
+                        context->CSSetUnorderedAccessViews(0, 1, &rtUav, null);
+                        context->Dispatch((rW + 7u) / 8u, (rH + 7u) / 8u, 1);
+
+                        context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                        context->CSSetShaderResources(0, 3, nullSrvs);
+                        context->CSSetConstantBuffers(0, 5, nullCbs5);
+
+                        var copiedHistory = false;
+                        if (decision.CanWriteHistory && _targets.RoofHistoryTex != null && _targets.RoofTemporal.Tex != null)
+                        {
+                            context->CopyResource((ID3D11Resource*)_targets.RoofHistoryTex, (ID3D11Resource*)_targets.RoofTemporal.Tex);
+                            copiedHistory = true;
+                        }
+                        _roofTemporalTracker.RecordDispatch(_frameIndex, captureSeq, in decision, copiedHistory);
+                        roofTemporalRan = true;
                     }
-                    else
-                    {
-                        _hasValidRoofHistory = false;
-                        _lastRoofHistoryFrame = 0;
-                        _lastRoofHistoryCaptureSeq = 0;
-                    }
-                    roofTemporalRan = true;
                 }
             }
             if (roofTemporalRan)
@@ -762,9 +749,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
             else
             {
-                _hasValidRoofHistory = false;
-                _lastRoofHistoryFrame = 0;
-                _lastRoofHistoryCaptureSeq = 0;
+                _roofTemporalTracker.Invalidate();
                 if (_targets.HasRoofTemporalTarget)
                 {
                     var nowTs = Stopwatch.GetTimestamp();
@@ -1467,9 +1452,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         {
             IsReady = false;
             _hasValidSsrHistory = false;
-            _hasValidRoofHistory = false;
-            _lastRoofHistoryFrame = 0;
-            _lastRoofHistoryCaptureSeq = 0;
+            _roofTemporalTracker.Invalidate();
             _profiler.Dispose();
             _gbuffer.Dispose();
             _historyTracker.InvalidateAll();

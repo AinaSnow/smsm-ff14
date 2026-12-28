@@ -327,36 +327,50 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, out bool valid, out fl
     float edgeDist = min(min(rCoord.x, 1.0 - rCoord.x), min(rCoord.y, 1.0 - rCoord.y));
     edgeFade = smoothstep(0.014, 0.085, edgeDist);
 
+    uint rw, rh;
+    RoofMapTex.GetDimensions(rw, rh);
+    float2 size = float2(rw, rh);
+    int2 maxTex = int2(rw, rh) - 1;
+
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
     // Gentle world-space organic domain warp (±0.9 RoofMap texels, ~11cm) locked to world XZ
     float2 driftWarp = float2(
         ValueNoise2W(wpWarp.xz * 1.15 + float2(3.7, 9.1)) - 0.5,
-        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / 256.0);
-    float2 baseUv = rCoord.xy + driftWarp;
+        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / size);
 
-    // 12-tap gap-free bilinear octagon: 0.5/256 = 0.001953125, 1.5/256 = 0.005859375 (weights sum = 16)
-    static const float3 Oct12[12] = {
-        float3(-0.001953125, -0.001953125, 2.0), float3( 0.001953125, -0.001953125, 2.0),
-        float3(-0.001953125,  0.001953125, 2.0), float3( 0.001953125,  0.001953125, 2.0),
-        float3(-0.005859375, -0.001953125, 1.0), float3(-0.005859375,  0.001953125, 1.0),
-        float3( 0.005859375, -0.001953125, 1.0), float3( 0.005859375,  0.001953125, 1.0),
-        float3(-0.001953125, -0.005859375, 1.0), float3( 0.001953125, -0.005859375, 1.0),
-        float3(-0.001953125,  0.005859375, 1.0), float3( 0.001953125,  0.005859375, 1.0)
+    // F12: True Compare-Before-Interpolate 21-tap discrete RoofMap PCF (exact Oct12 kernel weights).
+    float2 pos = (rCoord.xy + driftWarp) * size;
+    int2 anchor = int2(floor(pos));
+    float2 f = frac(pos);
+    static const float K[25] = {
+        0.0, 1.0, 1.0, 0.0, 0.0,
+        1.0, 2.0, 2.0, 1.0, 0.0,
+        1.0, 2.0, 2.0, 1.0, 0.0,
+        0.0, 1.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0
     };
     float openSum = 0.0;
-    [unroll] for (int p = 0; p < 12; ++p)
+    [unroll] for (int y = 0; y < 5; ++y)
     {
-        float2 suv = clamp(baseUv + Oct12[p].xy, 0.002, 0.998);
-        float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, suv, 0.0).xy, 1e-4, 0.9999);
-        // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
-        float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
-        float roofH = useWeights ? dot(chW, decR) : decR.x;
-        openSum += smoothstep(-0.007, 0.009, roofH - rCoord.z) * Oct12[p].z;
+        [unroll] for (int x = 0; x < 5; ++x)
+        {
+            if ((x == 0 || x == 4) && (y == 0 || y == 4))
+                continue;
+            int i = 5 * y + x;
+            int j = 5 * y + (x + 4) % 5;
+            float w = lerp(lerp(K[i], K[j], f.x),
+                           lerp(K[(i + 20) % 25], K[(j + 20) % 25], f.x), f.y);
+            int2 q = clamp(anchor + int2(x - 2, y - 2), int2(0, 0), maxTex);
+            float2 rawR = clamp(RoofMapTex.Load(int3(q, 0)).xy, 1e-4, 0.9999);
+            // Exact inverse-sigmoid decode from FF14 weather_ps_0: 0.5 - log2(1/raw - 1) * 0.069315
+            float2 decR = 0.5 - log2(1.0 / rawR - 1.0) * 0.069315;
+            float roofH = useWeights ? dot(chW, decR) : decR.x;
+            openSum += w * smoothstep(-0.007, 0.009, roofH - rCoord.z);
+        }
     }
     valid = true;
-    // Across a 4x4 texel footprint, 1-to-2 texel rotating eave lips/ropes stay >= 0.56 -> rock-steady 1.0!
-    return smoothstep(0.05, 0.54, openSum * (1.0 / 16.0));
+    return smoothstep(0.06, 0.66, openSum * (1.0 / 16.0));
 }
 
 float SampleFf14RoofOpenPcf(float3 viewPosOffset, out bool valid)
@@ -668,7 +682,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                 // NEVER outputs trusted White when any required input (Material/MatID, PreWaterDepth, or RoofMap) is missing!
                 // Black = Excluded, Amber = Missing MatID/ShaderTypeTable, Cyan = Missing WaterDepth, Magenta = Roof Unknown/OOB, White = Verified Snowable.
                 float3 wNorm = normalize(NormalTex.SampleLevel(LinearClamp, uv, 0.0).xyz - 0.5 + 1e-6);
-                float slopeMask = smoothstep(0.42, 0.86, wNorm.y);
+                float slopeMask = smoothstep(0.46, 0.86, wNorm.y);
                 if (slopeMask <= 0.01)
                 {
                     OutScene[tid.xy] = float4(0.04, 0.04, 0.05, 1.0);
@@ -679,7 +693,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                     OutScene[tid.xy] = float4(float3(0.92, 0.72, 0.12) * (0.25 + 0.75 * slopeMask), 1.0);
                     return;
                 }
-                if (dm.IsUnlit || !dm.IsEnvironment || dm.IsSkin || dm.IsHair || dm.Metallic > 0.60)
+                if (dm.IsUnlit || !dm.IsEnvironment || dm.IsSkin || dm.IsHair || dm.Metallic >= 0.55)
                 {
                     OutScene[tid.xy] = float4(0.04, 0.04, 0.05, 1.0);
                     return;

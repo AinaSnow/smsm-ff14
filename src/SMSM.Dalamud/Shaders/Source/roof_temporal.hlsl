@@ -1,17 +1,17 @@
-// SMSM r17 — Motion-Vector-Driven Half-Res Temporal Roof-Openness Stabilizer (cs_5_0)
-// Eliminates frame-to-frame camera-orbit rasterization flicker in FF14's 256x256 top-down RoofMapTex
-// by reprojecting previous-frame roof openness along sVelocity.T / PrevCamera with strict linear-distance
-// disocclusion rejection (zero lag, zero ghosting, 4x fewer RoofMap fetches than full-res PCF!).
+// SMSM r17 — Analytical Matrix-Reprojected Half-Res Temporal Roof-Openness Stabilizer (cs_5_0)
+// F12: True PCF (compare-before-interpolate via 21 discrete RoofMapTex.Load texels with exact Oct12 weights)
+//      eliminates 10x sub-texel height-interpolation cliff amplification along sharp roof eaves.
+// F11+F13: Reprojects static world geometry directly via PrevCamera matrices (immune to missing/zero sVelocity.T
+//      under FXAA/no-TAA) with strict linear-distance disocclusion rejection.
 // Output RGBA16F: r = stabilized roofOpen [0..1], g = edgeFade [0..1], b = linearDist (meters), a = valid (0 or 1).
 
 cbuffer RoofTemporalParams : register(b0)
 {
     float2 InvHalfRes;
-    float  TemporalBlend;      // 0..0.94 (FPS-independent ~140ms stabilization window)
+    float  TemporalBlend;      // 0..0.975 (FPS-independent ~140ms stabilization window up to 240 FPS)
     float  HasHistory;         // >0.5 when PrevRoofTex & PrevCamera are valid
-    float  HasVelocityTex;     // >0.5 when FF14 native sVelocity.T (prevUV - curUV) is bound at t3
-    float  RoofUsesPrevCamera; // >0.5 when weather.shpk ran PreDL (reproject world point via prevCam)
-    float2 Pad;
+    float  RoofUsesPrevCamera; // >0.5 when RoofMap matches PrevCamera (PreDL / PostAuto / age=1 PostDL)
+    float3 Pad;
 }
 
 cbuffer CurCamera : register(b1)
@@ -37,7 +37,6 @@ cbuffer RoofMatParamCb : register(b4)
 Texture2D<float4> DepthTex    : register(t0);
 Texture2D<float4> RoofMapTex  : register(t1);
 Texture2D<float4> PrevRoofTex : register(t2);
-Texture2D<float4> VelocityTex : register(t3); // FF14 sVelocity.T (prevUV - curUV)
 SamplerState LinearClamp      : register(s0);
 
 RWTexture2D<float4> OutRoof   : register(u0);
@@ -90,6 +89,8 @@ float ValueNoise2W(float2 p)
         f.y);
 }
 
+// F12: True Compare-Before-Interpolate 21-tap discrete RoofMap PCF (exact Oct12 kernel weights).
+// Never linearly interpolates encoded roof heights across eave cliffs before thresholding!
 float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, float3 wpWarp, out bool valid, out float edgeFade)
 {
     valid = false;
@@ -116,31 +117,48 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, float3 wpWarp, out boo
     float edgeDist = min(min(rCoord.x, 1.0 - rCoord.x), min(rCoord.y, 1.0 - rCoord.y));
     edgeFade = smoothstep(0.014, 0.085, edgeDist);
 
+    uint rw, rh;
+    RoofMapTex.GetDimensions(rw, rh);
+    float2 size = float2(rw, rh);
+    int2 maxTex = int2(rw, rh) - 1;
+
     float2 chW = RoofMatParam[3].xy;
     bool useWeights = (dot(chW, chW) > 1e-4);
     // Gentle world-space organic domain warp (±0.9 RoofMap texels, ~11cm) locked to world XZ
     float2 driftWarp = float2(
         ValueNoise2W(wpWarp.xz * 1.15 + float2(3.7, 9.1)) - 0.5,
-        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / 256.0);
-    float2 baseUv = rCoord.xy + driftWarp;
+        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / size);
 
-    // 12-tap gap-free bilinear octagon: 0.5/256 = 0.001953125, 1.5/256 = 0.005859375 (weights sum = 16)
-    static const float3 Oct12[12] = {
-        float3(-0.001953125, -0.001953125, 2.0), float3( 0.001953125, -0.001953125, 2.0),
-        float3(-0.001953125,  0.001953125, 2.0), float3( 0.001953125,  0.001953125, 2.0),
-        float3(-0.005859375, -0.001953125, 1.0), float3(-0.005859375,  0.001953125, 1.0),
-        float3( 0.005859375, -0.001953125, 1.0), float3( 0.005859375,  0.001953125, 1.0),
-        float3(-0.001953125, -0.005859375, 1.0), float3( 0.001953125, -0.005859375, 1.0),
-        float3(-0.001953125,  0.005859375, 1.0), float3( 0.001953125,  0.005859375, 1.0)
+    // All 12 half-texel Oct12 taps share the same fractional texel offset f = frac(pos),
+    // collapsing 48 bilinear taps into 21 unique discrete RoofMapTex.Load calls (4 corners have 0 weight).
+    float2 pos = (rCoord.xy + driftWarp) * size;
+    int2 anchor = int2(floor(pos));
+    float2 f = frac(pos);
+    static const float K[25] = {
+        0.0, 1.0, 1.0, 0.0, 0.0,
+        1.0, 2.0, 2.0, 1.0, 0.0,
+        1.0, 2.0, 2.0, 1.0, 0.0,
+        0.0, 1.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0
     };
+
     float openSum = 0.0;
-    [unroll] for (int p = 0; p < 12; ++p)
+    [unroll] for (int y = 0; y < 5; ++y)
     {
-        float2 suv = clamp(baseUv + Oct12[p].xy, 0.002, 0.998);
-        float2 rawR = clamp(RoofMapTex.SampleLevel(LinearClamp, suv, 0.0).xy, 1e-4, 0.9999);
-        float2 decR = -log2(1.0 / rawR - 1.0) * 0.069315 + 0.5;
-        float roofH = useWeights ? dot(chW, decR) : decR.x;
-        openSum += smoothstep(-0.007, 0.009, roofH - rCoord.z) * Oct12[p].z;
+        [unroll] for (int x = 0; x < 5; ++x)
+        {
+            if ((x == 0 || x == 4) && (y == 0 || y == 4))
+                continue;
+            int i = 5 * y + x;
+            int j = 5 * y + (x + 4) % 5;
+            float w = lerp(lerp(K[i], K[j], f.x),
+                           lerp(K[(i + 20) % 25], K[(j + 20) % 25], f.x), f.y);
+            int2 q = clamp(anchor + int2(x - 2, y - 2), int2(0, 0), maxTex);
+            float2 rawR = clamp(RoofMapTex.Load(int3(q, 0)).xy, 1e-4, 0.9999);
+            float2 decR = 0.5 - log2(1.0 / rawR - 1.0) * 0.069315;
+            float roofH = useWeights ? dot(chW, decR) : decR.x;
+            openSum += w * smoothstep(-0.007, 0.009, roofH - rCoord.z);
+        }
     }
     valid = true;
     return smoothstep(0.06, 0.66, openSum * (1.0 / 16.0));
@@ -179,30 +197,16 @@ void main(uint3 tid : SV_DispatchThreadID)
     float finalOpen = curOpen;
     if (HasHistory > 0.5 && TemporalBlend > 0.01)
     {
+        // Analytical PrevCamera reprojection for static world surfaces (immune to FXAA/zero/stale sVelocity.T)
         float4 w4 = float4(worldPos, 1.0);
         float3 prevViewPos = float3(dot(prevCam[0], w4), dot(prevCam[1], w4), dot(prevCam[2], w4));
         float expectedPrevDist = length(prevViewPos);
 
         float2 prevUV = uv;
-        bool validReproj = false;
-        if (HasVelocityTex > 0.5)
-        {
-            float2 vel = VelocityTex.SampleLevel(LinearClamp, uv, 0.0).xy;
-            if (!any(isnan(vel)) && !any(isinf(vel)) && dot(vel, vel) < 0.25)
-            {
-                prevUV = uv + vel;
-                validReproj = all(prevUV > 0.002) && all(prevUV < 0.998);
-            }
-        }
-        if (!validReproj)
-        {
-            validReproj = ProjectPrevViewToUV(prevViewPos, prevUV);
-        }
-
-        if (validReproj)
+        if (ProjectPrevViewToUV(prevViewPos, prevUV))
         {
             float4 prevHist = PrevRoofTex.SampleLevel(LinearClamp, prevUV, 0.0);
-            if (!any(isnan(prevHist)) && !any(isinf(prevHist)) && prevHist.a > 0.92)
+            if (prevHist.a > 0.92 && prevHist.b > 0.0 && prevHist.b < 1e4)
             {
                 // Strict linear-distance continuity rejects disoccluded ground behind moving characters/pillars!
                 float relDist = abs(prevHist.b - expectedPrevDist) / max(expectedPrevDist, 0.5);
@@ -210,7 +214,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                 if (distMatch > 0.02)
                 {
                     float alpha = saturate(TemporalBlend) * distMatch;
-                    finalOpen = lerp(curOpen, prevHist.r, alpha);
+                    finalOpen = lerp(curOpen, saturate(prevHist.r), alpha);
                 }
             }
         }

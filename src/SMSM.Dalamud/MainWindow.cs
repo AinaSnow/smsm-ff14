@@ -759,6 +759,7 @@ public sealed class MainWindow : Window
 
             var snowDiag = hook.Ssgi.LastSnowMaskDiagnostic;
             ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 实时积雪：{_plugin.LiveSnowCoverage * 100f:F0}% | 遮罩状态：{snowDiag.FormatStatusText()}");
+            ImGui.TextDisabled(hook.Ssgi.RoofTemporalDiagInfo);
             ImGui.TextDisabled("说明：仅在露天环境平面薄覆，自动排除人物/NPC、河面水面与房檐室内；晴天零深度拷贝、零额外显存。");
 
             var autoSnow = config.AutoSnowAccumulationEnabled;
@@ -1243,6 +1244,7 @@ public sealed class MainWindow : Window
         ImGui.TextDisabled($"G-Buffer：{hook.Ssgi.CaptureInfo} | ToneExec：Imm={hook.ToneExecImmCount} Def={hook.ToneExecDefCount}");
         ImGui.TextDisabled($"r15 Motion Vector：{hook.Ssgi.VelocityInfo}");
         ImGui.TextDisabled($"r16/r17 3D 屋顶图：{hook.Ssgi.RoofMapInfo} | 缺帧：{hook.Ssgi.RoofMissedFrames} | 地图：{_plugin.CurrentZoneName} (#{_plugin.CurrentTerritoryId}) | 天气：{_plugin.CurrentWeatherName} (#{_plugin.CurrentWeatherId})");
+        ImGui.TextDisabled($"r17 {hook.Ssgi.RoofTemporalDiagInfo}");
         var snowDiag = hook.Ssgi.LastSnowMaskDiagnostic;
         ImGui.TextDisabled($"r17 水面快照：{hook.Ssgi.DepthWithWaterInfo} | 覆雪输入状态：{snowDiag.FormatStatusText()}");
 
