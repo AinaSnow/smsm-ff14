@@ -160,6 +160,10 @@ public sealed class Configuration : IPluginConfiguration
     public Vector3 ShadowTint { get; set; } = new(0.82f, 0.90f, 1.0f);
     public Vector3 HighlightTint { get; set; } = new(1.0f, 0.93f, 0.84f);
 
+    // r17 Continuous ET & Weather Adaptive Film Tone (non-destructive offset over manual grading)
+    public bool AdaptiveToneEnabled { get; set; } = true;
+    public float AdaptiveToneStrength { get; set; } = 0.65f;
+
     public bool LutEnabled { get; set; } = false;
     public int BuiltInLutIndex { get; set; } = 0; // 0 = custom .cube file, 1..6 = built-in film LUTs
     public string LutFilePath { get; set; } = string.Empty;
@@ -318,11 +322,14 @@ public sealed class Configuration : IPluginConfiguration
         Vignette = 0f;
         FilmGrain = 0f;
         SplitStrength = 0f;
+        AdaptiveToneEnabled = true;
+        AdaptiveToneStrength = 0.65f;
     }
 
     public void ApplyPerformancePreset()
     {
         ApplyDefaultPreset();
+        AdaptiveToneEnabled = false;
         SharpenLevel = SharpenLevel.Off;
         RadialSmsmEnabled = false;
         NormalShadowEnabled = false;
@@ -385,6 +392,7 @@ public sealed class Configuration : IPluginConfiguration
         // 1. Day: Crisp, airy daylight with real-sun God Rays, subtle Froxel air, Skin SSSS & Material-Aware SSR.
         var day = new Configuration();
         day.ApplyDefaultPreset();
+        day.AdaptiveToneEnabled = false;
         day.SsgiEnabled = true; day.SsgiBounceIntensity = 0.80f; day.SsgiAoIntensity = 0.65f;
         day.ContactShadowEnabled = true; day.ContactShadowIntensity = 0.42f;
         day.SsssEnabled = true; day.SsssIntensity = 0.40f; day.SsssRadius = 1.10f;
@@ -405,6 +413,7 @@ public sealed class Configuration : IPluginConfiguration
         // 2. Dusk: Golden hour warmth, vivid sunset God Rays, golden Froxel scattering, warm SSSS & 35mm film halation.
         var dusk = new Configuration();
         dusk.ApplyDefaultPreset();
+        dusk.AdaptiveToneEnabled = false;
         dusk.SsgiEnabled = true; dusk.SsgiBounceIntensity = 0.95f; dusk.SsgiAoIntensity = 0.68f;
         dusk.ContactShadowEnabled = true; dusk.ContactShadowIntensity = 0.45f;
         dusk.SsssEnabled = true; dusk.SsssIntensity = 0.46f; dusk.SsssRadius = 1.15f;
@@ -425,6 +434,7 @@ public sealed class Configuration : IPluginConfiguration
         // 3. Night: Rich deep blacks, moonlight shafts, Froxel lamp scattering, GI bounce & CineStill 800T halation.
         var night = new Configuration();
         night.ApplyDefaultPreset();
+        night.AdaptiveToneEnabled = false;
         night.SsgiEnabled = true; night.SsgiBounceIntensity = 1.10f; night.SsgiAoIntensity = 0.72f;
         night.ContactShadowEnabled = true; night.ContactShadowIntensity = 0.45f;
         night.SsssEnabled = true; night.SsssIntensity = 0.38f; night.SsssRadius = 1.10f;
@@ -445,6 +455,7 @@ public sealed class Configuration : IPluginConfiguration
         // 4. Rain: Roof-aware wet-stone Compute SSR puddles, rain ripples, 3D roof-aware lens raindrops & atmospheric Froxel mist.
         var rain = new Configuration();
         rain.ApplyDefaultPreset();
+        rain.AdaptiveToneEnabled = false;
         rain.SsgiEnabled = true; rain.SsgiBounceIntensity = 0.90f; rain.SsgiAoIntensity = 0.75f;
         rain.ContactShadowEnabled = true; rain.ContactShadowIntensity = 0.48f;
         rain.SsssEnabled = true; rain.SsssIntensity = 0.36f; rain.SsssRadius = 1.05f;

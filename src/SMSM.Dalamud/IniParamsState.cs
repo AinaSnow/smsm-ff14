@@ -32,7 +32,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         out FilmGradingSettings filmGrading,
         float liveRainPrecipitation = 0f,
         float liveSnowCoverage = 0f,
-        float liveGodRayWeatherFactor = 1f)
+        float liveGodRayWeatherFactor = 1f,
+        float eorzeaHour = 12f,
+        byte weatherId = 1)
     {
         shouldBypassAll = !config.Enabled;
 
@@ -192,17 +194,49 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             RippleStrength = config.RainRipplesEnabled ? Math.Clamp(config.RainRippleStrength * activePrecip, 0f, 1.5f) : 0f,
         };
 
+        var finalTemp = config.ColorTemp;
+        var finalTint = config.ColorTint;
+        var finalSat = config.Saturation;
+        var finalCon = config.Contrast;
+        var finalSplit = config.SplitStrength;
+        var finalShadow = config.ShadowTint;
+        var finalHighlight = config.HighlightTint;
+
+        if (active && config.AdaptiveToneEnabled && config.AdaptiveToneStrength > 0.005f)
+        {
+            var adaptive = AdaptiveToneEvaluator.Evaluate(
+                eorzeaHour,
+                weatherId,
+                liveRainWetness,
+                liveSnowCoverage,
+                config.AdaptiveToneStrength);
+            finalTemp = Math.Clamp(finalTemp + adaptive.TempOffset, -1f, 1f);
+            finalTint = Math.Clamp(finalTint + adaptive.TintOffset, -1f, 1f);
+            finalSat = Math.Clamp(finalSat + adaptive.SatOffset, 0.4f, 1.6f);
+            finalCon = Math.Clamp(finalCon + adaptive.ContrastOffset, 0.7f, 1.4f);
+
+            var addedSplit = adaptive.SplitBoost;
+            if (addedSplit > 0.001f)
+            {
+                var totalSplit = Math.Clamp(finalSplit + addedSplit, 0f, 1f);
+                var blendW = addedSplit / MathF.Max(finalSplit + addedSplit, 1e-4f);
+                finalShadow = Vector3.Lerp(finalShadow, adaptive.ShadowTint, blendW);
+                finalHighlight = Vector3.Lerp(finalHighlight, adaptive.HighlightTint, blendW);
+                finalSplit = totalSplit;
+            }
+        }
+
         filmGrading = new FilmGradingSettings
         {
-            ColorTemp = config.ColorTemp,
-            ColorTint = config.ColorTint,
-            Saturation = config.Saturation,
-            Contrast = config.Contrast,
+            ColorTemp = finalTemp,
+            ColorTint = finalTint,
+            Saturation = finalSat,
+            Contrast = finalCon,
             Vignette = config.Vignette,
             FilmGrain = config.FilmGrain,
-            ShadowTint = config.ShadowTint,
-            SplitStrength = config.SplitStrength,
-            HighlightTint = config.HighlightTint,
+            ShadowTint = finalShadow,
+            SplitStrength = finalSplit,
+            HighlightTint = finalHighlight,
             LutEnabled = config.LutEnabled,
             LutIntensity = config.LutIntensity,
             SplitCompareX = config.SplitCompareEnabled ? Math.Clamp(config.SplitCompareX, 0.01f, 0.99f) : 0f,

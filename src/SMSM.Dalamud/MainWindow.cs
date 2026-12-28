@@ -1018,6 +1018,19 @@ public sealed class MainWindow : Window
             }
 
             ImGui.Spacing();
+            var adaptTone = config.AdaptiveToneEnabled;
+            if (ImGui.Checkbox("r17 自适应氛围色调（随 ET 昼夜与晴/阴/雨/雪平滑微调，不改写下方滑块）", ref adaptTone)) { config.AdaptiveToneEnabled = adaptTone; changed = true; }
+            if (config.AdaptiveToneEnabled)
+            {
+                var at = _plugin.CurrentAdaptiveTone;
+                ImGui.TextDisabled($"当前氛围：{at.MoodLabel}（色温 {at.TempOffset:+0.00;-0.00;0.00} | 饱和 {at.SatOffset:+0.00;-0.00;0.00} | 对比 {at.ContrastOffset:+0.00;-0.00;0.00} | 分离色调 +{at.SplitBoost:F2}）");
+                if (config.EnableEnvAutoPresets)
+                    ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "提示：你同时开启了四时自动切预设，可将融合强度调低避免叠加过重");
+                var adaptStr = config.AdaptiveToneStrength;
+                if (ImGui.SliderFloat("自适应色调融合强度", ref adaptStr, 0f, 1.5f, "%.2f")) { config.AdaptiveToneStrength = adaptStr; changed = true; }
+            }
+
+            ImGui.Spacing();
             var temp = config.ColorTemp;
             if (ImGui.SliderFloat("色温（冷 ←→ 暖）", ref temp, -1f, 1f, "%.2f")) { config.ColorTemp = temp; changed = true; }
             var tint = config.ColorTint;

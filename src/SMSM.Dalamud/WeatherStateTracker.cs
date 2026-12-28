@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace SMSM.Dalamud;
 
 /// <summary>
@@ -132,5 +134,146 @@ public sealed class WeatherStateTracker
         LiveSnowCoverage = 0f;
         LiveGodRayWeatherFactor = 1.0f;
         _hasInitialGodRayWeather = false;
+    }
+}
+
+/// <summary>
+/// Non-destructive film grading offsets computed continuously from Eorzea Time (ET) and live weather.
+/// Applied only at GPU constant-buffer assembly time so user sliders &amp; saved presets are never mutated.
+/// </summary>
+public readonly record struct AdaptiveToneResult(
+    float TempOffset,
+    float TintOffset,
+    float SatOffset,
+    float ContrastOffset,
+    float SplitBoost,
+    Vector3 ShadowTint,
+    Vector3 HighlightTint,
+    string MoodLabel);
+
+public static class AdaptiveToneEvaluator
+{
+    private static float CyclicBell(float hour, float center, float halfWidth)
+    {
+        var d = MathF.Abs(hour - center);
+        if (d > 12f) d = 24f - d;
+        var u = Math.Clamp(1f - d / Math.Max(halfWidth, 0.01f), 0f, 1f);
+        return u * u * (3f - 2f * u);
+    }
+
+    public static AdaptiveToneResult Evaluate(
+        float eorzeaHour,
+        byte weatherId,
+        float liveRainWetness,
+        float liveSnowCoverage,
+        float strength)
+    {
+        var s = Math.Clamp(strength, 0f, 1.5f);
+        if (s <= 0.001f)
+        {
+            return new AdaptiveToneResult(
+                0f, 0f, 0f, 0f, 0f,
+                new Vector3(0.85f, 0.91f, 1.0f),
+                new Vector3(1.0f, 0.96f, 0.90f),
+                "已关闭");
+        }
+
+        var h = eorzeaHour % 24f;
+        if (h < 0f) h += 24f;
+
+        // Smooth 24-hour cyclic weights (zero sudden jumps at hour boundaries or across 24 -> 0 midnight!)
+        var wDawn = CyclicBell(h, 6.0f, 2.2f);
+        var wDay = CyclicBell(h, 12.0f, 5.2f);
+        var wDusk = CyclicBell(h, 18.0f, 2.4f);
+        var wNight = CyclicBell(h, 0.0f, 5.5f);
+        var wSum = MathF.Max(wDawn + wDay + wDusk + wNight, 1e-4f);
+        wDawn /= wSum;
+        wDay /= wSum;
+        wDusk /= wSum;
+        wNight /= wSum;
+
+        // Base time-of-day cinematic palette (subtle & tasteful)
+        var temp = wDawn * 0.06f + wDay * -0.02f + wDusk * 0.16f + wNight * -0.08f;
+        var tint = wDawn * 0.02f + wDay * -0.01f + wDusk * 0.02f + wNight * 0.01f;
+        var sat = wDawn * 0.03f + wDay * 0.03f + wDusk * 0.05f + wNight * 0.01f;
+        var con = wDawn * 0.01f + wDay * 0.02f + wDusk * 0.04f + wNight * 0.05f;
+        var split = wDawn * 0.16f + wDay * 0.08f + wDusk * 0.26f + wNight * 0.22f;
+
+        var shadow =
+            new Vector3(0.84f, 0.90f, 1.00f) * wDawn +
+            new Vector3(0.88f, 0.94f, 1.00f) * wDay +
+            new Vector3(0.76f, 0.82f, 0.98f) * wDusk +
+            new Vector3(0.72f, 0.82f, 1.00f) * wNight;
+
+        var highlight =
+            new Vector3(1.00f, 0.92f, 0.86f) * wDawn +
+            new Vector3(1.00f, 0.99f, 0.96f) * wDay +
+            new Vector3(1.00f, 0.86f, 0.68f) * wDusk +
+            new Vector3(1.00f, 0.94f, 0.84f) * wNight;
+
+        var mood = (wDusk >= wDawn && wDusk >= wDay && wDusk >= wNight) ? "黄金日落"
+            : (wDawn >= wDay && wDawn >= wNight) ? "清晨朝霞"
+            : (wNight >= wDay) ? "星夜微凉"
+            : "晴日通透";
+
+        // Smooth weather modulation layered gently over time-of-day
+        var rainW = Math.Clamp(liveRainWetness, 0f, 1f);
+        var snowW = Math.Clamp(liveSnowCoverage, 0f, 1f);
+        var overcastW = (weatherId is 3 or 4) ? 0.55f : (weatherId is 17 or 18 or 19 or 20 ? 0.70f : 0f);
+        var heatW = weatherId == 14 ? 0.60f : 0f;
+
+        if (overcastW > 0.01f)
+        {
+            temp = temp * (1f - overcastW * 0.65f) - 0.04f * overcastW;
+            sat -= 0.04f * overcastW;
+            con -= 0.01f * overcastW;
+            shadow = Vector3.Lerp(shadow, new Vector3(0.80f, 0.88f, 0.98f), overcastW * 0.55f);
+            highlight = Vector3.Lerp(highlight, new Vector3(0.95f, 0.97f, 1.00f), overcastW * 0.55f);
+            if (rainW < 0.25f && snowW < 0.25f)
+                mood = weatherId == 4 ? "薄雾柔和" : "阴云微凉";
+        }
+
+        if (heatW > 0.01f)
+        {
+            temp += 0.09f * heatW;
+            sat += 0.03f * heatW;
+            highlight = Vector3.Lerp(highlight, new Vector3(1.00f, 0.90f, 0.74f), heatW * 0.50f);
+            mood = "灼热暖阳";
+        }
+
+        if (rainW > 0.01f)
+        {
+            temp = temp * (1f - rainW * 0.75f) - 0.10f * rainW;
+            tint = tint * (1f - rainW * 0.50f) - 0.02f * rainW;
+            sat -= 0.06f * rainW;
+            con += 0.04f * rainW;
+            split = MathF.Max(split, 0.22f * rainW);
+            shadow = Vector3.Lerp(shadow, new Vector3(0.72f, 0.85f, 0.98f), rainW * 0.70f);
+            highlight = Vector3.Lerp(highlight, new Vector3(0.94f, 0.98f, 1.00f), rainW * 0.65f);
+            if (rainW >= 0.25f)
+                mood = "雨幕青灰";
+        }
+
+        if (snowW > 0.01f)
+        {
+            temp = temp * (1f - snowW * 0.70f) - 0.08f * snowW;
+            sat -= 0.04f * snowW;
+            con += 0.02f * snowW;
+            split = MathF.Max(split, 0.18f * snowW);
+            shadow = Vector3.Lerp(shadow, new Vector3(0.76f, 0.87f, 1.00f), snowW * 0.65f);
+            highlight = Vector3.Lerp(highlight, new Vector3(0.98f, 0.99f, 1.00f), snowW * 0.60f);
+            if (snowW >= 0.25f)
+                mood = "雪境清冽";
+        }
+
+        return new AdaptiveToneResult(
+            TempOffset: Math.Clamp(temp * s, -0.35f, 0.35f),
+            TintOffset: Math.Clamp(tint * s, -0.15f, 0.15f),
+            SatOffset: Math.Clamp(sat * s, -0.25f, 0.25f),
+            ContrastOffset: Math.Clamp(con * s, -0.15f, 0.15f),
+            SplitBoost: Math.Clamp(split * s, 0f, 0.45f),
+            ShadowTint: shadow,
+            HighlightTint: highlight,
+            MoodLabel: mood);
     }
 }

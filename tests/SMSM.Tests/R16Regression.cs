@@ -368,6 +368,42 @@ internal static class R16Regression
                 liveRainPrecipitation: 1f, liveSnowCoverage: 0f, liveGodRayWeatherFactor: 0f);
             assert(bloomRain.GodRayIntensity == 0f,
                 "r17 IniParamsBuffer zeroes GodRayIntensity when liveGodRayWeatherFactor is 0");
+
+            // 3.10. r17 Continuous ET & Weather Adaptive Film Tone
+            var toneZero = AdaptiveToneEvaluator.Evaluate(18f, 1, 0f, 0f, 0f);
+            assert(toneZero.TempOffset == 0f && toneZero.SplitBoost == 0f,
+                "r17 AdaptiveTone strength=0 yields exact zero offsets");
+
+            var toneDusk = AdaptiveToneEvaluator.Evaluate(18f, 1, 0f, 0f, 1f);
+            var toneNight = AdaptiveToneEvaluator.Evaluate(0f, 1, 0f, 0f, 1f);
+            var toneRain = AdaptiveToneEvaluator.Evaluate(12f, 7, 1f, 0f, 1f);
+            var toneSnow = AdaptiveToneEvaluator.Evaluate(12f, 15, 0f, 1f, 1f);
+            assert(toneDusk.TempOffset > 0.10f && toneDusk.MoodLabel == "黄金日落",
+                "r17 AdaptiveTone warms dusk golden hour");
+            assert(toneNight.TempOffset < -0.04f && toneNight.MoodLabel == "星夜微凉",
+                "r17 AdaptiveTone cools midnight while preserving warm lamp highlights");
+            assert(toneRain.TempOffset < -0.06f && toneRain.SatOffset < 0f && toneRain.MoodLabel == "雨幕青灰",
+                "r17 AdaptiveTone shifts rain toward cool slate mood");
+            assert(toneSnow.TempOffset < -0.05f && toneSnow.MoodLabel == "雪境清冽",
+                "r17 AdaptiveTone shifts snow toward crisp winter air");
+
+            // Midnight 23.99 -> 0.01 wrap continuity
+            var beforeMid = AdaptiveToneEvaluator.Evaluate(23.99f, 1, 0f, 0f, 1f);
+            var afterMid = AdaptiveToneEvaluator.Evaluate(0.01f, 1, 0f, 0f, 1f);
+            assert(MathF.Abs(beforeMid.TempOffset - afterMid.TempOffset) < 0.005f,
+                "r17 AdaptiveTone wraps seamlessly across midnight without jumps");
+
+            // Non-destructive application: Configuration sliders remain untouched
+            snowCfg.AdaptiveToneEnabled = true;
+            snowCfg.AdaptiveToneStrength = 1.0f;
+            snowCfg.ColorTemp = 0f;
+            IniParamsBuffer.FromConfiguration(
+                snowCfg, SceneMode.Normal, liveRainWetness: 0f, trackedTargetDistance: null,
+                out _, out _, out _, out _, out _, out _, out var filmDusk,
+                liveRainPrecipitation: 0f, liveSnowCoverage: 0f, liveGodRayWeatherFactor: 1f,
+                eorzeaHour: 18f, weatherId: 1);
+            assert(filmDusk.ColorTemp > 0.10f && snowCfg.ColorTemp == 0f,
+                "r17 AdaptiveTone shifts FilmGrading non-destructively without mutating Configuration");
         }
 
         // 4. P2-4: Compiled r16 Compute Shader DXBC reflection & resource slot verification
