@@ -46,6 +46,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         var cinemaBokeh = config.CinemaBokehEnabled;
         var normalShadow = config.NormalShadowEnabled;
         var ssgiEnabled = config.SsgiEnabled;
+        var dutyReduceHeavyFx = false;
         var computeDofActive = config.ComputeDofEnabled && (!config.ComputeDofOnlyInGPose || sceneMode == SceneMode.GPose);
         var studioAllowed = !config.StudioOnlyInGPose || sceneMode == SceneMode.GPose;
 
@@ -61,9 +62,13 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                         if (config.AutoDisableShadowsInDuty)
                             normalShadow = false;
                         if (config.AutoDisableSsgiInDuty)
+                        {
                             ssgiEnabled = false;
+                            dutyReduceHeavyFx = true;
+                        }
                     }
-                    computeDofActive = false;
+                    if (config.AutoDisableSsgiInDuty || config.AutoBypassInDuty)
+                        computeDofActive = false;
                     break;
 
                 case SceneMode.GPose:
@@ -147,9 +152,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             FogMaxOpacity = Math.Clamp(config.FogMaxOpacity * Math.Clamp(effFogScale, 0.55f, 1.35f), 0f, 0.85f),
             FogColor = effFogColor,
             FogHeightFalloff = Math.Clamp(config.FogHeightFalloff, 0f, 1f),
-            ContactShadowEnabled = active && config.ContactShadowEnabled && sceneMode != SceneMode.Duty,
+            ContactShadowEnabled = active && config.ContactShadowEnabled && !dutyReduceHeavyFx,
             ContactShadowIntensity = Math.Clamp(config.ContactShadowIntensity, 0f, 1f),
-            SsssEnabled = active && config.SsssEnabled && sceneMode != SceneMode.Duty,
+            SsssEnabled = active && config.SsssEnabled && !dutyReduceHeavyFx,
             SsssIntensity = Math.Clamp(config.SsssIntensity, 0f, 1.5f),
             SsssRadius = Math.Clamp(config.SsssRadius, 0.5f, 2.5f),
             LocalMaskEnabled = active && config.LocalMaskEnabled,
@@ -160,15 +165,15 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             LocalSkyExposure = Math.Clamp(config.LocalSkyExposure, -1.5f, 1.5f),
             ObjectMotionBlurEnabled = active && config.ObjectMotionBlurEnabled && sceneMode != SceneMode.GPose,
             ObjectMotionBlurStrength = Math.Clamp(config.ObjectMotionBlurStrength, 0f, 1.5f),
-            LensRainAmount = (active && config.LensRaindropsEnabled && sceneMode != SceneMode.Duty)
+            LensRainAmount = (active && config.LensRaindropsEnabled && !dutyReduceHeavyFx)
                 ? Math.Clamp(activePrecip * config.LensRaindropStrength, 0f, 1.5f)
                 : 0f,
-            FroxelFogEnabled = active && config.FroxelFogEnabled && sceneMode != SceneMode.Duty,
+            FroxelFogEnabled = active && config.FroxelFogEnabled && !dutyReduceHeavyFx,
             FroxelDensity = Math.Clamp(config.FroxelDensity * effFogScale, 0f, 1.5f),
             FroxelAnisotropy = Math.Clamp(config.FroxelAnisotropy, 0.1f, 0.90f),
             FroxelLightScatter = Math.Clamp(config.FroxelLightScatter, 0f, 2.0f),
             FroxelNoiseFlow = Math.Clamp(config.FroxelNoiseFlow, 0f, 1f),
-            SnowAccumulationAmount = (active && sceneMode != SceneMode.Duty)
+            SnowAccumulationAmount = (active && !dutyReduceHeavyFx)
                 ? Math.Clamp(effectiveSnow * Math.Clamp(config.SnowAccumulationStrength, 0f, 1.5f), 0f, 1.5f)
                 : 0f,
             SnowSparkleIntensity = Math.Clamp(config.SnowSparkleIntensity, 0f, 1f),
@@ -192,7 +197,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
 
         ssrCompute = new SsrSettings
         {
-            Enabled = active && config.SsrEnabled && sceneMode != SceneMode.Duty,
+            Enabled = active && config.SsrEnabled && !dutyReduceHeavyFx,
             Wetness = Math.Clamp(effectiveWetness, 0f, 1f),
             Strength = Math.Clamp(config.SsrStrength, 0f, 1.5f),
             MaxDistance = Math.Clamp(config.SsrMaxDistance, 4f, 40f),

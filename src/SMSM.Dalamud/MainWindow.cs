@@ -213,7 +213,7 @@ public sealed class MainWindow : Window
             changed = true;
         }
         var dutySsgiOff = config.AutoDisableSsgiInDuty;
-        if (ImGui.Checkbox("进入副本自动关闭 Compute SSGI", ref dutySsgiOff))
+        if (ImGui.Checkbox("进入副本自动暂停重度特效（SSGI / SSR / 体素雾 / 积雪 / SSSS / 接触阴影）", ref dutySsgiOff))
         {
             config.AutoDisableSsgiInDuty = dutySsgiOff;
             changed = true;
@@ -691,8 +691,8 @@ public sealed class MainWindow : Window
         {
             if (_plugin.PerfGuardThrottled)
                 ImGui.TextColored(new Vector4(1.0f, 0.68f, 0.25f, 1.0f), "已由帧率保护自动暂停 SSR");
-            else if (_plugin.CurrentSceneMode == SceneMode.Duty)
-                ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "副本模式下已自动暂停 SSR 以保障帧率");
+            else if (_plugin.CurrentSceneMode == SceneMode.Duty && config.EnableAutoProfiles && (config.AutoDisableSsgiInDuty || config.AutoBypassInDuty))
+                ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "副本模式下已按设置自动暂停 SSR 以保障帧率");
             ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 实时降雨：{_plugin.LiveRainPrecipitation * 100f:F0}% | 地面湿润：{_plugin.LiveRainWetness * 100f:F0}% | 材质通道：{(hook.Ssgi.HasMaterialBuffer ? "已就绪 (t4/t5)" : "回退法线")} | SSR 调度：{hook.Ssgi.SsrDispatchCount} 次");
             var ssrOn = config.SsrEnabled;
             if (ImGui.Checkbox("启用半分辨率 Compute SSR 屏幕空间反射", ref ssrOn)) { config.SsrEnabled = ssrOn; changed = true; }
@@ -754,8 +754,8 @@ public sealed class MainWindow : Window
         {
             if (_plugin.PerfGuardThrottled)
                 ImGui.TextColored(new Vector4(1.0f, 0.68f, 0.25f, 1.0f), "已由帧率保护自动暂停薄雪着色");
-            else if (_plugin.CurrentSceneMode == SceneMode.Duty)
-                ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "副本模式下已自动暂停薄雪以保障帧率");
+            else if (_plugin.CurrentSceneMode == SceneMode.Duty && config.EnableAutoProfiles && (config.AutoDisableSsgiInDuty || config.AutoBypassInDuty))
+                ImGui.TextColored(new Vector4(1.0f, 0.78f, 0.35f, 1.0f), "副本模式下已按设置自动暂停薄雪以保障帧率");
 
             var snowDiag = hook.Ssgi.LastSnowMaskDiagnostic;
             ImGui.TextDisabled($"当前天气：{_plugin.CurrentWeatherName} | 实时积雪：{_plugin.LiveSnowCoverage * 100f:F0}% | 遮罩状态：{snowDiag.FormatStatusText()}");

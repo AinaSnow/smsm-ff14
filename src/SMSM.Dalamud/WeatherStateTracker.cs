@@ -237,6 +237,10 @@ public static class AdaptiveToneEvaluator
         var overcastW = (weatherId is 3 or 4) ? 0.55f : (weatherId is 17 or 18 or 19 or 20 ? 0.70f : 0f);
         var heatW = weatherId == 14 ? 0.60f : 0f;
 
+        // Scale weather fog brightness down smoothly at night so nighttime snow/rain/fog stays deep indigo
+        // instead of washing bright daytime gray-white haze over starry skies!
+        var nightFogLum = 1.0f - wNight * 0.74f;
+
         if (overcastW > 0.01f)
         {
             temp = temp * (1f - overcastW * 0.65f) - 0.04f * overcastW;
@@ -244,7 +248,7 @@ public static class AdaptiveToneEvaluator
             con -= 0.01f * overcastW;
             shadow = Vector3.Lerp(shadow, new Vector3(0.80f, 0.88f, 0.98f), overcastW * 0.55f);
             highlight = Vector3.Lerp(highlight, new Vector3(0.95f, 0.97f, 1.00f), overcastW * 0.55f);
-            fogColor = Vector3.Lerp(fogColor, new Vector3(0.70f, 0.76f, 0.84f), overcastW * 0.60f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.70f, 0.76f, 0.84f) * nightFogLum, overcastW * 0.60f);
             if (rainW < 0.25f && snowW < 0.25f)
                 mood = weatherId == 4 ? "薄雾柔和" : "阴云微凉";
         }
@@ -254,7 +258,7 @@ public static class AdaptiveToneEvaluator
             temp += 0.09f * heatW;
             sat += 0.03f * heatW;
             highlight = Vector3.Lerp(highlight, new Vector3(1.00f, 0.90f, 0.74f), heatW * 0.50f);
-            fogColor = Vector3.Lerp(fogColor, new Vector3(0.92f, 0.80f, 0.62f), heatW * 0.45f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.92f, 0.80f, 0.62f) * nightFogLum, heatW * 0.45f);
             mood = "灼热暖阳";
         }
 
@@ -267,7 +271,7 @@ public static class AdaptiveToneEvaluator
             split = MathF.Max(split, 0.22f * rainW);
             shadow = Vector3.Lerp(shadow, new Vector3(0.72f, 0.85f, 0.98f), rainW * 0.70f);
             highlight = Vector3.Lerp(highlight, new Vector3(0.94f, 0.98f, 1.00f), rainW * 0.65f);
-            fogColor = Vector3.Lerp(fogColor, new Vector3(0.42f, 0.52f, 0.64f), rainW * 0.75f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.42f, 0.52f, 0.64f) * nightFogLum, rainW * 0.75f);
             fogDensityScale = fogDensityScale + (1.18f - fogDensityScale) * rainW * 0.65f;
             if (rainW >= 0.25f)
                 mood = "雨幕青灰";
@@ -281,7 +285,7 @@ public static class AdaptiveToneEvaluator
             split = MathF.Max(split, 0.18f * snowW);
             shadow = Vector3.Lerp(shadow, new Vector3(0.76f, 0.87f, 1.00f), snowW * 0.65f);
             highlight = Vector3.Lerp(highlight, new Vector3(0.98f, 0.99f, 1.00f), snowW * 0.60f);
-            fogColor = Vector3.Lerp(fogColor, new Vector3(0.76f, 0.84f, 0.94f), snowW * 0.75f);
+            fogColor = Vector3.Lerp(fogColor, new Vector3(0.76f, 0.84f, 0.94f) * nightFogLum, snowW * 0.75f);
             fogDensityScale = fogDensityScale + (1.28f - fogDensityScale) * snowW * 0.65f;
             if (snowW >= 0.25f)
                 mood = "雪境清冽";

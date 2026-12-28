@@ -332,13 +332,33 @@ internal static class R16Regression
             assert(studioSnowing.SnowAccumulationAmount > 0.45f && studioSnowing.NeedsPreWaterDepth,
                 "r17 Active snow drives SnowAccumulationAmount and enables on-demand PreWaterDepth");
 
-            // Duty mode disables snow & PreWaterDepth copy for max FPS
+            // Duty mode with AutoDisableSsgiInDuty=true disables heavy FX & PreWaterDepth copy for max FPS
             IniParamsBuffer.FromConfiguration(
                 snowCfg, SceneMode.Duty, liveRainWetness: 0f, trackedTargetDistance: null,
                 out _, out _, out _, out var studioDuty, out _, out _, out _,
                 liveRainPrecipitation: 0f, liveSnowCoverage: 1.0f);
             assert(studioDuty.SnowAccumulationAmount == 0f && !studioDuty.NeedsPreWaterDepth,
-                "r17 Duty mode suppresses snow accumulation and PreWaterDepth copying");
+                "r17 Duty mode suppresses snow accumulation and PreWaterDepth copying when AutoDisableSsgiInDuty=true");
+
+            // Duty/Eureka mode with AutoDisableSsgiInDuty=false MUST respect user choice and keep Snow/SSR/Froxel/SSSS active!
+            var eurekaCfg = new Configuration();
+            eurekaCfg.ApplyDefaultPreset();
+            eurekaCfg.AutoDisableSsgiInDuty = false;
+            eurekaCfg.SsrEnabled = true;
+            eurekaCfg.FroxelFogEnabled = true;
+            IniParamsBuffer.FromConfiguration(
+                eurekaCfg, SceneMode.Duty, liveRainWetness: 0f, trackedTargetDistance: null,
+                out _, out var ssgiEureka, out _, out var studioEureka, out _, out var ssrEureka, out _,
+                liveRainPrecipitation: 0f, liveSnowCoverage: 1.0f);
+            assert(ssgiEureka.Enabled && ssrEureka.Enabled && studioEureka.FroxelFogEnabled &&
+                   studioEureka.SsssEnabled && studioEureka.SnowAccumulationAmount > 0.5f,
+                "r17 Duty/Eureka keeps SSGI, SSR, Froxel, SSSS, and Snow active when user unchecks duty auto-disable");
+
+            // Nighttime snow fog stays deep winter indigo (not bright daytime milky white!)
+            var snowNoonFog = AdaptiveToneEvaluator.Evaluate(12f, 15, 0f, 1f, 1f).FogColor;
+            var snowNightFog = AdaptiveToneEvaluator.Evaluate(0f, 15, 0f, 1f, 1f).FogColor;
+            assert(snowNightFog.Z < snowNoonFog.Z * 0.55f && snowNightFog.X < 0.30f,
+                "r17 Nighttime snow fog scales down brightness to deep indigo instead of milky haze");
 
             // 3.9. r17 Weather-Aware God Rays: rain/snow/storms suppress shafts, clear/clouds scale smoothly
             assert(WeatherClassifier.GetGodRayWeatherFactor(1) == 1.0f && WeatherClassifier.GetGodRayWeatherFactor(2) == 1.0f,
