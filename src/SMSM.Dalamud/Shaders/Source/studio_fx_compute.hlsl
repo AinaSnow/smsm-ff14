@@ -991,8 +991,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    // 2.5 Screen-Space Contact Shadows (10-step short-range raymarch toward Eorzea Sun/Moon to ground feet & crevices).
-    // Protect character skin (IsSkin) completely so eye sockets/nose/bangs never cast harsh under-eye smudges!
+    // 2.5 Screen-Space Contact Shadows (12-step full-jitter short-range raymarch toward Eorzea Sun/Moon).
+    // Full 1.0-step IGN jitter + multi-step hit accumulation eliminates thin-rod/fishing-rod "comb stripe" echoes,
+    // while skin exemption keeps character faces completely clean!
     if (ContactShadowInt > 0.001 && dist < 35.0)
     {
         float csMatScale = 1.0;
@@ -1012,11 +1013,12 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (ndotl > 0.05)
             {
                 float jitter = Ign(float2(tid.xy));
-                float rayLen = lerp(0.28, 0.65, saturate(dist / 20.0));
-                float occ = 0.0;
-                [unroll] for (int s = 0; s < 10; ++s)
+                float rayLen = lerp(0.18, 0.42, saturate(dist / 20.0));
+                float occSum = 0.0;
+                [unroll] for (int s = 0; s < 12; ++s)
                 {
-                    float t = ((float)s + 0.35 + 0.5 * jitter) / 10.0;
+                    // Full [0..1] step jitter eliminates fixed dead zones between consecutive ray steps!
+                    float t = ((float)s + 0.15 + 0.85 * jitter) / 12.0;
                     float3 sampleVP = viewPos + sunV * (t * t * rayLen);
                     float2 suv;
                     if (!ProjectViewToUV(sampleVP, suv))
@@ -1027,12 +1029,15 @@ void main(uint3 tid : SV_DispatchThreadID)
                     float3 hitVP = ReconstructViewPos(suv, sDepth);
                     // In FF14 right-handed view space, closer = less negative Z, so hitVP.z > sampleVP.z means hit is closer to camera.
                     float blocker = hitVP.z - sampleVP.z;
-                    if (blocker > 0.018 && blocker < 0.22)
+                    float thickW = smoothstep(0.014, 0.032, blocker) * (1.0 - smoothstep(0.065, 0.125, blocker));
+                    if (thickW > 0.001)
                     {
-                        float fade = saturate(1.0 - t * 0.75) * saturate(1.0 - (blocker - 0.018) / 0.20);
-                        occ = max(occ, fade);
+                        float fade = saturate(1.0 - t * 0.72);
+                        occSum += thickW * fade;
                     }
                 }
+                // Require genuine solid contact (2+ overlapping steps) so 2px floating fishing rods/spears never stamp comb echoes!
+                float occ = smoothstep(0.45, 1.45, occSum);
                 float distFade = saturate(1.0 - smoothstep(22.0, 35.0, dist));
                 float shadowFactor = 1.0 - occ * saturate(ContactShadowInt) * csMatScale * distFade * 0.52;
                 lin *= shadowFactor;
