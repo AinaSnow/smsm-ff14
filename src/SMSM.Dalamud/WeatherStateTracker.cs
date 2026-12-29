@@ -22,12 +22,41 @@ public static class WeatherClassifier
         16;    // Blizzards (吹雪)
 
     /// <summary>
+    /// Exotic / cosmic / aetherial storm weathers where normal Eorzea daytime sun/fog presets clash with the zone's art direction.
+    /// </summary>
+    public static bool IsExoticWeather(byte weatherId) => weatherId is
+        17 or  // Gloom (妖雾)
+        49 or  // Umbral Wind (灵风)
+        50 or  // Umbral Static (灵电)
+        66 or  // Dragonstorms
+        112 or // Geostorms
+        134 or // Umbral Duststorms
+        144 or // Firestorms
+        148 or // Moon Dust (月尘)
+        149 or // Astromagnetic Storms (磁暴 / 磁気嵐)
+        194 or // Meteor Showers
+        202;   // Glass Storms
+
+    /// <summary>
+    /// Cosmic, deep-sea, or otherworldly territories without standard Eorzea solar skyboxes (verified TerritoryType IDs).
+    /// </summary>
+    public static bool IsExoticTerritory(uint territoryId) => territoryId is
+        816 or  // The Tempest (黑风海)
+        960 or  // Mare Lamentorum (叹息海 · 月球)
+        961 or  // Ultima Thule (天外天垓 · 宇宙尽头)
+        1188 or // Heritage Found (遗产之地 · 永雷)
+        1189;   // Living Memory (活着的记忆)
+
+    public static bool IsExoticEnvironment(uint territoryId, byte weatherId) =>
+        IsExoticTerritory(territoryId) || IsExoticWeather(weatherId);
+
+    /// <summary>
     /// Weather-driven solar transmittance for 3D God Rays (verified against FF14 7.x Weather.exd).
-    /// Blocks fake sunbeams in rain/snow/storms/gloom while letting soft crepuscular rays peek through clouds/fog.
+    /// Blocks fake sunbeams in rain/snow/storms/gloom/exotic space while letting soft crepuscular rays peek through clouds/fog.
     /// </summary>
     public static float GetGodRayWeatherFactor(byte weatherId)
     {
-        if (IsRainWeather(weatherId) || IsSnowWeather(weatherId))
+        if (IsRainWeather(weatherId) || IsSnowWeather(weatherId) || IsExoticWeather(weatherId))
             return 0f;
 
         return weatherId switch

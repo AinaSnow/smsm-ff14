@@ -436,10 +436,14 @@ internal static class R16Regression
             var suite6 = new Configuration();
             suite6.InstallOfficialEnvPresetSuite();
             assert(suite6.SavedPresets.ContainsKey("官方·清晨朝霞") && suite6.SavedPresets.ContainsKey("官方·雪境冬日") &&
-                   suite6.SavedPresets.ContainsKey("官方·薄雾幽林") &&
+                   suite6.SavedPresets.ContainsKey("官方·薄雾幽林") && suite6.SavedPresets.ContainsKey("官方·异界星海") &&
                    suite6.PresetForDawn == "官方·清晨朝霞" && suite6.PresetForSnow == "官方·雪境冬日" &&
-                   suite6.PresetForFog == "官方·薄雾幽林",
-                "r17 Official 7-scene suite installs and binds Dawn, Snow, and Fog presets alongside Day/Dusk/Night/Rain");
+                   suite6.PresetForFog == "官方·薄雾幽林" && suite6.PresetForExotic == "官方·异界星海",
+                "r17 Official 8-scene suite installs and binds Dawn, Snow, Fog, and Exotic presets alongside Day/Dusk/Night/Rain");
+
+            assert(WeatherClassifier.IsExoticEnvironment(961, 1) && WeatherClassifier.IsExoticEnvironment(960, 2) &&
+                   WeatherClassifier.IsExoticEnvironment(129, 149) && WeatherClassifier.GetGodRayWeatherFactor(149) == 0f,
+                "r17 Exotic detector recognizes Ultima Thule (961), Mare Lamentorum (960), and Astromagnetic Storms (#149) and zeroes fake sun GodRays");
 
             // Verify ApplyDefaultPreset cleanly resets LUT, Studio Rig lights, Halation, and ManualSnowCoverage
             var dirtyCfg = new Configuration();
@@ -481,6 +485,14 @@ internal static class R16Regression
                 IsFoggy: true, PresetForFog: suite6.PresetForFog));
             assert(dFog.Kind == PresetRuleActionKind.ApplyPreset && dFog.PresetName == "官方·薄雾幽林",
                 "r17 PresetRuleEvaluator selects Fog preset during Fog weather (#4)");
+
+            var dExotic = ev6.Evaluate(new PresetRuleInputs(
+                false, false, "", false, 961, new Dictionary<uint, string>(),
+                true, false, 7.57f, suite6.PresetForDay, suite6.PresetForDusk, suite6.PresetForNight, suite6.PresetForRain,
+                suite6.SavedPresets, PresetForDawn: suite6.PresetForDawn, IsSnowing: false, PresetForSnow: suite6.PresetForSnow,
+                IsFoggy: false, PresetForFog: suite6.PresetForFog, IsExotic: true, PresetForExotic: suite6.PresetForExotic));
+            assert(dExotic.Kind == PresetRuleActionKind.ApplyPreset && dExotic.PresetName == "官方·异界星海",
+                "r17 PresetRuleEvaluator selects Exotic preset in Ultima Thule (ET 07:34) instead of daytime blue-sky preset");
 
             // 3.12. r17 F11 + F13: RoofTemporalTracker multi-capture-per-frame continuity & 3-tier camera pairing
             {

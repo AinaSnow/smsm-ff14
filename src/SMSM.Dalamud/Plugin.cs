@@ -743,7 +743,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             IsSnowing: IsSnowing,
             PresetForSnow: Config.PresetForSnow,
             IsFoggy: CurrentWeatherId is 3 or 4,
-            PresetForFog: Config.PresetForFog);
+            PresetForFog: Config.PresetForFog,
+            IsExotic: WeatherClassifier.IsExoticEnvironment(CurrentTerritoryId, CurrentWeatherId),
+            PresetForExotic: Config.PresetForExotic);
 
         var decision = _baseline.EvaluateAutoRules(in inputs, code => Config.TryDeserializeShareCode(code, out _));
         if (decision.Kind == PresetRuleActionKind.ApplyPreset)

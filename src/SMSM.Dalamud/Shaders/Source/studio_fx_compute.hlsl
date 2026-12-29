@@ -1216,7 +1216,12 @@ void main(uint3 tid : SV_DispatchThreadID)
             }
             float skyConf = saturate(skyW / 2.5);
             if (skyW > 0.5)
-                fogLin = lerp(fogLin * lerp(0.68, 1.0, skyConf), clamp(skyAccum / skyW, 0.002, 0.48) * 0.75, 0.80 * skyConf);
+            {
+                float3 liveSkyLin = clamp(skyAccum / skyW, 0.002, 0.48);
+                float skyLuma = dot(liveSkyLin, float3(0.2126, 0.7152, 0.0722));
+                float3 calmSkyLin = lerp(float3(skyLuma, skyLuma, skyLuma), liveSkyLin, 0.55);
+                fogLin = lerp(fogLin * lerp(0.68, 1.0, skyConf), calmSkyLin * 0.75, 0.76 * skyConf);
+            }
             else
                 fogLin *= 0.68;
         }

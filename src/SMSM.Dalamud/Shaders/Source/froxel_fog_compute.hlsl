@@ -142,8 +142,11 @@ void main(uint3 tid : SV_DispatchThreadID)
         if (skyW > 0.5)
         {
             float3 liveSkyLin = clamp(skyAccum / skyW, 0.002, 0.52);
-            baseFogLin = lerp(baseFogLin * lerp(0.68, 1.0, skyConf), liveSkyLin * 0.72, 0.80 * skyConf);
-            sunTintLin = lerp(baseFogLin, liveSkyLin * 1.15, 0.65 * skyConf);
+            // Restrain extreme neon sky chroma (e.g. Ultima Thule magenta/purple) so fog never turns garish
+            float skyLuma = dot(liveSkyLin, float3(0.2126, 0.7152, 0.0722));
+            float3 calmSkyLin = lerp(float3(skyLuma, skyLuma, skyLuma), liveSkyLin, 0.55);
+            baseFogLin = lerp(baseFogLin * lerp(0.68, 1.0, skyConf), calmSkyLin * 0.72, 0.76 * skyConf);
+            sunTintLin = lerp(baseFogLin, calmSkyLin * 1.15, 0.62 * skyConf);
         }
         else
         {

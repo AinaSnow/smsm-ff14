@@ -31,7 +31,9 @@ public readonly record struct PresetRuleInputs(
     bool IsSnowing = false,
     string PresetForSnow = "",
     bool IsFoggy = false,
-    string PresetForFog = "");
+    string PresetForFog = "",
+    bool IsExotic = false,
+    string PresetForExotic = "");
 
 /// <summary>
 /// Deterministic priority evaluator for Cutscene > Zone > Env (Rain > Dusk > Night > Day) > Manual Baseline (S02).
@@ -158,7 +160,7 @@ public sealed class PresetRuleEvaluator
             return ($"zone:{input.TerritoryId}:{zName}", zName, zCode);
         }
 
-        // Priority 3: ET / Weather Auto Preset (Rain > Snow > Fog > Dawn > Dusk > Night > Day)
+        // Priority 3: ET / Weather Auto Preset (Rain > Snow > Exotic > Fog > Dawn > Dusk > Night > Day)
         if (input.EnableEnvAutoPresets && input.SavedPresets.Count > 0)
         {
             string bucket;
@@ -172,6 +174,11 @@ public sealed class PresetRuleEvaluator
             {
                 bucket = "Snow";
                 envPreset = input.PresetForSnow;
+            }
+            else if (input.IsExotic && !string.IsNullOrWhiteSpace(input.PresetForExotic))
+            {
+                bucket = "Exotic";
+                envPreset = input.PresetForExotic;
             }
             else if (input.IsFoggy && !string.IsNullOrWhiteSpace(input.PresetForFog))
             {

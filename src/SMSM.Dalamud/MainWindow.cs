@@ -278,11 +278,11 @@ public sealed class MainWindow : Window
         ImGui.SameLine(0, 12f);
         ImGui.PushStyleColor(ImGuiCol.Button, AccentSoftCol);
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, AccentHoverCol);
-        if (ImGui.SmallButton("一键载入官方七景套组"))
+        if (ImGui.SmallButton("一键载入官方八景套组"))
         {
             config.InstallOfficialEnvPresetSuite();
             _plugin.ResetEnvPresetLatch();
-            _presetFeedback = "已载入并绑定官方七景套组（朝霞 / 晴日 / 日落 / 星夜 / 雨夜 / 雪境 / 薄雾）";
+            _presetFeedback = "已载入并绑定官方八景套组（朝霞 / 晴日 / 日落 / 星夜 / 雨夜 / 雪境 / 薄雾 / 异界星海）";
             changed = true;
         }
         ImGui.PopStyleColor(2);
@@ -318,14 +318,16 @@ public sealed class MainWindow : Window
                 ImGui.TableNextColumn();
                 changed |= DrawCompactPresetCombo("薄雾/阴云", arr, config.PresetForFog, v => config.PresetForFog = v);
                 ImGui.TableNextColumn();
-                ImGui.SetNextItemWidth(-1f);
-                var transSec = config.PresetTransitionSeconds;
-                if (ImGui.SliderFloat("##TransSec", ref transSec, 0f, 6f, transSec < 0.08f ? "渐变：瞬间" : "渐变：%.1f 秒"))
-                {
-                    config.PresetTransitionSeconds = transSec;
-                    changed = true;
-                }
+                changed |= DrawCompactPresetCombo("宇宙/异界/磁暴", arr, config.PresetForExotic, v => config.PresetForExotic = v);
                 ImGui.EndTable();
+            }
+
+            ImGui.SetNextItemWidth(220f);
+            var transSec = config.PresetTransitionSeconds;
+            if (ImGui.SliderFloat("预设渐变时长 (秒)", ref transSec, 0f, 6f, transSec < 0.08f ? "瞬间切换" : "%.1f 秒"))
+            {
+                config.PresetTransitionSeconds = transSec;
+                changed = true;
             }
 
             if (_plugin.IsCrossfadingPreset)
@@ -548,7 +550,7 @@ public sealed class MainWindow : Window
             }
             else if (officialEntries.Count == 0)
             {
-                ImGui.TextColored(MutedCol, "暂无已保存预设，点击上方「一键载入官方七景套组」即可立刻体验。");
+                ImGui.TextColored(MutedCol, "暂无已保存预设，点击上方「一键载入官方八景套组」即可立刻体验。");
             }
 
             ImGui.Unindent(6f);

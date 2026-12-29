@@ -251,6 +251,7 @@ public sealed class Configuration : IPluginConfiguration
     public string PresetForRain { get; set; } = string.Empty;
     public string PresetForSnow { get; set; } = string.Empty;
     public string PresetForFog { get; set; } = string.Empty;
+    public string PresetForExotic { get; set; } = string.Empty;
 
     // Saved named presets (Name -> ShareCode)
     public Dictionary<string, string> SavedPresets { get; set; } = new();
@@ -266,6 +267,7 @@ public sealed class Configuration : IPluginConfiguration
         new("官方·雨夜镜面", "雨天自动切换", "屋檐感知镜面水洼、雨滴涟漪与镜头滑落雨滴"),
         new("官方·雪境冬日", "雪天自动切换", "冷冽冬日空气、四支柱硬件薄雪与近景冰晶微闪"),
         new("官方·薄雾幽林", "薄雾/阴云切换", "通透柔雾层次、轻柔林间散射与干净暗部反差"),
+        new("官方·异界星海", "宇宙/异界/磁暴", "零日光灰雾干扰、保真原生星海黑位与通透人像"),
     ];
 
     public void ApplyDefaultPreset()
@@ -505,6 +507,7 @@ public sealed class Configuration : IPluginConfiguration
         const string nameRain = "官方·雨夜镜面";
         const string nameSnow = "官方·雪境冬日";
         const string nameFog = "官方·薄雾幽林";
+        const string nameExotic = "官方·异界星海";
 
         // 0. Dawn (05:00-07:30): Soft rose-blue morning mist, crisp sunrise God Rays, fresh morning air.
         var dawn = new Configuration();
@@ -656,6 +659,28 @@ public sealed class Configuration : IPluginConfiguration
         fog.ObjectMotionBlurEnabled = false;
         SavedPresets[nameFog] = fog.ExportShareCode();
 
+        // 7. Exotic / Cosmic / Otherworldly (Ultima Thule, Mare Lamentorum, The Tempest, Heritage Found, Astromagnetic Storms):
+        // Preserves FF14's original alien/space palette with zero daytime sunbeams or hazy blue/violet fog washout.
+        var exotic = new Configuration();
+        exotic.ApplyDefaultPreset();
+        exotic.AdaptiveToneEnabled = false;
+        exotic.FogAutoAdaptEnabled = false;
+        exotic.SsgiEnabled = true; exotic.SsgiBounceIntensity = 0.72f; exotic.SsgiAoIntensity = 0.65f;
+        exotic.ContactShadowEnabled = true; exotic.ContactShadowIntensity = 0.38f;
+        exotic.SsssEnabled = true; exotic.SsssIntensity = 0.40f; exotic.SsssRadius = 1.08f;
+        exotic.GodRayEnabled = false;
+        exotic.FogEnabled = false;
+        exotic.FroxelFogEnabled = false;
+        exotic.BloomEnabled = true; exotic.BloomIntensity = 0.28f; exotic.BloomThreshold = 1.28f; exotic.BloomRadius = 1.75f;
+        exotic.AnamorphicStrength = 0.14f; exotic.AnamorphicTint = new Vector3(0.66f, 0.84f, 1.0f); exotic.HalationStrength = 0.18f;
+        exotic.ColorTemp = 0.0f; exotic.ColorTint = 0.0f; exotic.Saturation = 1.02f; exotic.Contrast = 1.04f; exotic.Vignette = 0.12f;
+        exotic.SplitStrength = 0.08f; exotic.ShadowTint = new Vector3(0.86f, 0.90f, 1.0f); exotic.HighlightTint = new Vector3(1.0f, 0.98f, 0.98f);
+        exotic.SsrEnabled = true; exotic.SsrMaterialAware = true; exotic.SsrDryStrength = 0.58f;
+        exotic.SsrAutoRainWetness = true; exotic.SsrManualWetness = 0f; exotic.SsrStrength = 0.68f;
+        exotic.RainRipplesEnabled = true; exotic.RainRippleStrength = 0.75f; exotic.LensRaindropsEnabled = false;
+        exotic.ObjectMotionBlurEnabled = false;
+        SavedPresets[nameExotic] = exotic.ExportShareCode();
+
         PresetForDawn = nameDawn;
         PresetForDay = nameDay;
         PresetForDusk = nameDusk;
@@ -663,6 +688,7 @@ public sealed class Configuration : IPluginConfiguration
         PresetForRain = nameRain;
         PresetForSnow = nameSnow;
         PresetForFog = nameFog;
+        PresetForExotic = nameExotic;
         EnableEnvAutoPresets = true;
     }
 
@@ -733,6 +759,7 @@ public sealed class Configuration : IPluginConfiguration
         nameof(PresetForRain),
         nameof(PresetForSnow),
         nameof(PresetForFog),
+        nameof(PresetForExotic),
         nameof(ShowCompareLabel),
         nameof(DiagnosticBokehPurple),
         nameof(DiagnosticStripDirectSun),

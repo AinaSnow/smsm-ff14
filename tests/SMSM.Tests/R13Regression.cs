@@ -186,14 +186,14 @@ internal static class R13Regression
         string[] names = """
             Version Enabled SavedPresets EnableAutoProfiles AutoBypassInDuty AutoDisableShadowsInDuty
             AutoDisableSsgiInDuty AutoBoostInGPose EnableEnvAutoPresets PresetTransitionSeconds
-            PresetForDawn PresetForDay PresetForDusk PresetForNight PresetForRain PresetForSnow PresetForFog ShowCompareLabel DiagnosticBokehPurple
+            PresetForDawn PresetForDay PresetForDusk PresetForNight PresetForRain PresetForSnow PresetForFog PresetForExotic ShowCompareLabel DiagnosticBokehPurple
             DiagnosticStripDirectSun SsgiDebugMode SplitCompareEnabled SplitCompareX ComputeDofOnlyInGPose
             ComputeDofTrackTarget StudioOnlyInGPose StudioAnchorMode StudioRimDirMode ShowLightGizmo LutFilePath
             CutsceneCinemaEnabled CutsceneLetterboxHeight PresetForCutscene EnableZoneAutoPresets ZonePresets
             EnableHotkeys EnableDynamicPerfGuard PerfGuardMinFps AllowPathSignatureFallback
             """.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        check(names.Length == 39 && Configuration.PreservedPreferencePropertyNames.SetEquals(names),
-            "S02 preserved property set matches all 39 expected names");
+        check(names.Length == 40 && Configuration.PreservedPreferencePropertyNames.SetEquals(names),
+            "S02 preserved property set matches all 40 expected names");
         var initial = new Configuration();
         var code = initial.ExportShareCode();
         foreach (var name in names)
