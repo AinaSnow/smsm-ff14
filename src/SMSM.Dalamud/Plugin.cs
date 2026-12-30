@@ -9,6 +9,7 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Environment;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
 
 namespace SMSM.Dalamud;
@@ -623,10 +624,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void UpdateCutsceneAndZoneState(float dt)
     {
-        // 1. Cutscene Cinema Mode
-        IsInCutscene = _condition[ConditionFlag.OccupiedInCutSceneEvent] ||
-                       _condition[ConditionFlag.WatchingCutscene] ||
-                       _condition[ConditionFlag.WatchingCutscene78];
+        // 1. Cutscene Cinema Mode: ignore OccupiedInCutSceneEvent (fires during Cosmo Liner / chocobo flight / transit)
+        // and reject any transit sequence where regular gameplay HUD (HP/CP bar or minimap) remains visible.
+        var betweenAreas = _condition[ConditionFlag.BetweenAreas] || _condition[ConditionFlag.BetweenAreas51];
+        IsInCutscene = CutsceneStateClassifier.IsCinematicCutscene(
+            watchingCutscene: _condition[ConditionFlag.WatchingCutscene],
+            watchingCutscene78: _condition[ConditionFlag.WatchingCutscene78],
+            betweenAreas: betweenAreas,
+            gameplayHudVisible: IsGameplayHudVisible());
 
         var targetBar = (Config.CutsceneCinemaEnabled && IsInCutscene)
             ? Math.Clamp(Config.CutsceneLetterboxHeight, 0f, 0.20f)
@@ -646,6 +651,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
             _weatherState.OnTerritoryChanged();
             ShaderHook.Ssgi.InvalidateRoofMap();
         }
+    }
+
+    private bool IsGameplayHudVisible()
+    {
+        return IsAddonVisible("_ParameterWidget") || IsAddonVisible("_NaviMap");
+    }
+
+    private bool IsAddonVisible(string name)
+    {
+        var ptr = _gameGui.GetAddonByName(name, 1);
+        if (ptr.Address == nint.Zero)
+            return false;
+        var unit = (AtkUnitBase*)ptr.Address;
+        return unit->IsVisible;
     }
 
     private void UpdateCameraCutDetection()

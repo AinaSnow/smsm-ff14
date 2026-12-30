@@ -494,6 +494,18 @@ internal static class R16Regression
             assert(dExotic.Kind == PresetRuleActionKind.ApplyPreset && dExotic.PresetName == "官方·异界星海",
                 "r17 PresetRuleEvaluator selects Exotic preset in Ultima Thule (ET 07:34) instead of daytime blue-sky preset");
 
+            // Cutscene classifier: genuine cutscenes hide HUD; flight/transit locks with visible HUD or loading screens never trigger letterbox
+            assert(CutsceneStateClassifier.IsCinematicCutscene(watchingCutscene: true, watchingCutscene78: false, betweenAreas: false, gameplayHudVisible: false),
+                "r17 Standard story cutscene with hidden HUD triggers cinema mode");
+            assert(CutsceneStateClassifier.IsCinematicCutscene(watchingCutscene: false, watchingCutscene78: true, betweenAreas: false, gameplayHudVisible: false),
+                "r17 WatchingCutscene78 with hidden HUD triggers cinema mode");
+            assert(!CutsceneStateClassifier.IsCinematicCutscene(watchingCutscene: false, watchingCutscene78: false, betweenAreas: false, gameplayHudVisible: false),
+                "r17 OccupiedInCutSceneEvent alone without WatchingCutscene never triggers cinema mode");
+            assert(!CutsceneStateClassifier.IsCinematicCutscene(watchingCutscene: true, watchingCutscene78: true, betweenAreas: false, gameplayHudVisible: true),
+                "r17 Flight/transit sequence with visible HP/minimap HUD never triggers cutscene letterbox");
+            assert(!CutsceneStateClassifier.IsCinematicCutscene(watchingCutscene: true, watchingCutscene78: false, betweenAreas: true, gameplayHudVisible: false),
+                "r17 BetweenAreas loading transition does not trigger cutscene letterbox");
+
             // 3.12. r17 F11 + F13: RoofTemporalTracker multi-capture-per-frame continuity & 3-tier camera pairing
             {
                 // F11: 120 consecutive frames with 2 G-Buffer captures per frame (deltaSeq = +2 each frame) MUST hit 119/120!

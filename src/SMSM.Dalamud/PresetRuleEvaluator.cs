@@ -1,5 +1,25 @@
 namespace SMSM.Dalamud;
 
+public static class CutsceneStateClassifier
+{
+    /// <summary>
+    /// Distinguishes genuine cinematic story cutscenes from scripted movement/flight/transit locks
+    /// (such as Cosmic Exploration Cosmo Liner flights, chocobo porters, or dungeon jump pads).
+    /// OccupiedInCutSceneEvent fires on many non-cinematic transit events, and any state where
+    /// normal exploration HUD (HP/CP bar or minimap) remains visible is NOT a cinematic cutscene.
+    /// </summary>
+    public static bool IsCinematicCutscene(
+        bool watchingCutscene,
+        bool watchingCutscene78,
+        bool betweenAreas,
+        bool gameplayHudVisible)
+    {
+        if (betweenAreas || gameplayHudVisible)
+            return false;
+        return watchingCutscene || watchingCutscene78;
+    }
+}
+
 public enum PresetRuleActionKind
 {
     NoChange = 0,
