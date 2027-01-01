@@ -20,7 +20,7 @@ SMSM 同时面向日常玩家、摄影玩家、视频作者和 Shader 创作者�
 | 基线 | 已有内容 | 边界 |
 |---|---|---|
 | main / r12.7 | 原生 DX11 接入、UI 前合成、SSGI、SSR、景深、泛光、预设与追踪 | 稳定版，保留为回归对照 |
-| next/r13 ~ next/r16 | 已完成相机重投影与接触阴影、皮肤 SSSS、材质感知 Temporal SSR、原生 Motion Vector 与逐物体运动模糊、160×90×64 3D Froxel 体积雾、雨天水洼涟漪与 3D 屋顶图镜头雨滴、官方四时预设套件及四支柱硬件覆雪遮罩探针（124 FPS / ~1.3 ms 实测通过） | 仅推分支待统一发版；正式物理薄雪着色切入 `next/r17` |
+| next/r13 ~ next/r17 | 已完成相机重投影与接触阴影、皮肤 SSSS、材质感知 Temporal SSR、原生 Motion Vector 与逐物体运动模糊、160×90×64 3D Froxel 体积雾、雨天水洼涟漪与 3D 屋顶图镜头雨滴、四支柱硬件遮罩物理薄雪 + 真 PCF 屋顶图时域稳像、天气/昼夜自适应光影雾色与官方八景预设套件（含异界星海）、Studio 新版界面与过场防误触修复 | 仅推分支待统一发版；`main` 保持 `1.12.7` 未动 |
 
 ### r13 发布前验收
 
@@ -68,14 +68,10 @@ SMSM 同时面向日常玩家、摄影玩家、视频作者和 Shader 创作者�
 
 ## 4. FF14 8.0 适配专项
 
-[Evercold Benchmark](https://na.finalfantasyxiv.com/benchmark) 已发布。本轮未分析其资源，暂缓样本比对。**目前没有 8.0 Shader 变化比例、失配数量或恢复工期的实测结论。**
+已完成 **7.x 正式服 vs 8.0 Evercold Benchmark** 离线全量着色器静态审计，完整明细与分步计划见 [AUDIT-8.0-EVERCOLD.md](AUDIT-8.0-EVERCOLD.md)。
 
-当前 [六个替换目标](../src/SMSM.Dalamud/DxbcInspector.cs) 为 ToneMapping、Vignetting、RadialBlur、GPose DoF 和两种太阳法线阴影。另有七个自研 Compute Shader。优先检查 [ToneMapping 调度入口](../src/SMSM.Dalamud/Dx11ShaderHook.cs)、最终合成和 [Lighting 捕获](../src/SMSM.Dalamud/ResourceShaderScanner.cs)。单个入口失配可能影响整条管线。
-
-1. **准备 7.x 基线**。复用 [ShaderAudit](../tools/ShaderAudit/Program.cs)，记录客户端版本、资源路径或资源标识、字节码、输入输出签名、CB 布局、SRV、纹理格式与使用阶段。分开记录静态信息和运行时观测。
-2. **有 Benchmark 样本后**。按可比资源范围标记未变、字节码变化、布局变化、未收录、新增和待确认。Benchmark 缺少某资源不能证明正式版删除了它。路径只作候选线索。
-3. **正式版可用后**。复核入口、曝光、深度、法线、相机与 UI 绘制顺序。分别验证不同缩放、抗锯齿和场景设置。按实际依赖逐项恢复，输出可用、降级、禁用及原因。
-4. **适配验收**。单独统计原生目标匹配、自研算法修改、运行时功能可用性。无可靠合成入口时保留原生画面与诊断能力，禁止盲用旧布局。
+- **实测结论**：`ToneMapping`、`Vignetting`、`RadialBlur`、`DepthOfFieldDiscBlur_Update`、`weather.shpk`、`water.shpk`、原生运动矢量链路及 `g_CameraParameter`（944B）在 8.0 Benchmark 中**全部逐字节未变**；唯一影响 SMSM 的变动为 `directionallighting.shpk` 将 `g_ShaderTypeParameter`（32768B）从 `t2`（SRV）移至 `b2`（CB），导致其内部 `t2..t7` 与 `b2..b7` 对称平移 1 槽，且 2 枚太阳法线阴影目标哈希更新（S03 布局保护已验证可准确拦截）。
+- **落地节奏**：当前先保留计划不改生产代码，待 8.0 正式版与 Dalamud 就绪后，按 [AUDIT-8.0-EVERCOLD.md](AUDIT-8.0-EVERCOLD.md) 执行 `GBufferCapture` 7.x/8.0 双布局自动探测、重打 2 枚阴影补丁并做全套实机复核。
 
 ## 5. 全局分层与局部蒙版
 
