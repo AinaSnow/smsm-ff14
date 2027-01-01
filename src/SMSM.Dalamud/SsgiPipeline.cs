@@ -81,7 +81,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
         public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
         public float SnowAccumulationAmount, SnowSparkleIntensity, FogAutoSkyMatch, RoofUsesPrevCamera;
-        public float HasStabilizedRoof, PadRoof0, PadRoof1, PadRoof2;
+        public float HasStabilizedRoof, EaveDripAmount, EaveDripDebug, PadRoof2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1323,6 +1323,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
             FogAutoSkyMatch = cfg.FogAutoSkyMatch ? 1f : 0f,
             RoofUsesPrevCamera = roofUsesPrevCamera ? 1f : 0f,
             HasStabilizedRoof = hasStabilizedRoof ? 1f : 0f,
+            EaveDripAmount = Math.Clamp(cfg.EaveDripAmount, 0f, 1.5f),
+            EaveDripDebug = cfg.EaveDripDebug ? 1f : 0f,
         });
     }
 

@@ -796,6 +796,25 @@ public sealed class MainWindow : Window
                 if (ImGui.SliderFloat("雨滴折射强度", ref lensStr, 0.1f, 1.5f, "%.2f")) { config.LensRaindropStrength = lensStr; changed = true; }
                 ImGui.Unindent(12f);
             }
+
+            ImGui.Spacing();
+            var eaveOn = config.EaveRainDripsEnabled;
+            if (ImGui.Checkbox("3D 屋檐雨帘与滴水（r18 实验原型）", ref eaveOn)) { config.EaveRainDripsEnabled = eaveOn; changed = true; }
+            HelpMark("基于游戏 3D 屋顶图高度断崖实时定位真实世界屋檐边缘，垂落 3D 细水帘与重力水珠（雨天自动生效，晴天可调高上方「手动湿润预览」配合已有屋顶图的区域测试）。");
+            if (config.EaveRainDripsEnabled)
+            {
+                ImGui.Indent(12f);
+                ImGui.TextColored(MutedCol, $"3D 屋顶图：{hook.Ssgi.RoofMapInfo}");
+                var eaveStr = config.EaveRainDripStrength;
+                if (ImGui.SliderFloat("屋檐滴水亮度/密度", ref eaveStr, 0.1f, 1.5f, "%.2f")) { config.EaveRainDripStrength = eaveStr; changed = true; }
+                var eaveDbg = _plugin.EaveDripDebugPreview;
+                if (ImGui.Checkbox("显示 3D 屋檐定位调试线（洋红=檐顶 / 金=地面 / 青=垂线）", ref eaveDbg))
+                {
+                    _plugin.EaveDripDebugPreview = eaveDbg;
+                    prefChanged = true;
+                }
+                ImGui.Unindent(12f);
+            }
             ImGui.Unindent(8f);
         }
 

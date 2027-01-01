@@ -115,6 +115,10 @@ public struct StudioAtmoSettings
     public float SnowAccumulationAmount;
     public float SnowSparkleIntensity;
 
+    // r18 Experimental 3D World-Locked Eave Rain Curtains & Falling Droplets
+    public float EaveDripAmount;
+    public bool EaveDripDebug;
+
     public readonly bool NeedsPreWaterDepth =>
         DebugViewMode == 3 || SnowAccumulationAmount > 0.005f;
 
@@ -128,6 +132,8 @@ public struct StudioAtmoSettings
         (ObjectMotionBlurEnabled && ObjectMotionBlurStrength > 0.001f) ||
         LensRainAmount > 0.005f ||
         SnowAccumulationAmount > 0.005f ||
+        EaveDripAmount > 0.005f ||
+        EaveDripDebug ||
         LocalMaskEnabled ||
         DebugViewMode != 0 ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;

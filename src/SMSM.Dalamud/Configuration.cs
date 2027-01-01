@@ -197,6 +197,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool LensRaindropsEnabled { get; set; } = false;
     public float LensRaindropStrength { get; set; } = 0.65f;
 
+    // r18 Experimental 3D World-Locked Eave Rain Curtains & Falling Droplets (driven by FF14 RoofMap height cliffs)
+    public bool EaveRainDripsEnabled { get; set; } = false;
+    public float EaveRainDripStrength { get; set; } = 0.85f;
+
     // r17 4-Pillar Hardware-Masked Physical Thin Snow (RoofMap + MatID>=128 + PreWaterDepth + Slope)
     public bool AutoSnowAccumulationEnabled { get; set; } = true;
     public float SnowAccumulationStrength { get; set; } = 0.65f;
@@ -363,6 +367,8 @@ public sealed class Configuration : IPluginConfiguration
         RainRippleStrength = 0.75f;
         LensRaindropsEnabled = false;
         LensRaindropStrength = 0.60f;
+        EaveRainDripsEnabled = false;
+        EaveRainDripStrength = 0.85f;
 
         AutoSnowAccumulationEnabled = true;
         SnowAccumulationStrength = 0.68f;
@@ -443,6 +449,7 @@ public sealed class Configuration : IPluginConfiguration
         FogEnabled = false;
         RainRipplesEnabled = false;
         LensRaindropsEnabled = false;
+        EaveRainDripsEnabled = false;
         AutoSnowAccumulationEnabled = false;
         ManualSnowCoverage = 0.0f;
         ObjectMotionBlurEnabled = false;

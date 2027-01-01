@@ -179,6 +179,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 ? Math.Clamp(effectiveSnow * Math.Clamp(config.SnowAccumulationStrength, 0f, 1.5f), 0f, 1.5f)
                 : 0f,
             SnowSparkleIntensity = Math.Clamp(config.SnowSparkleIntensity, 0f, 1f),
+            EaveDripAmount = (active && config.EaveRainDripsEnabled && !dutyReduceHeavyFx)
+                ? Math.Clamp(Math.Max(activePrecip, config.SsrManualWetness) * Math.Clamp(config.EaveRainDripStrength, 0f, 1.5f), 0f, 1.5f)
+                : 0f,
         };
 
         bloomCompute = new BloomSettings

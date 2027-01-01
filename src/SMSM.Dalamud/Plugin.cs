@@ -68,6 +68,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public bool PerfGuardThrottled { get; private set; }
     public int ProbeChannelMode { get; set; }
     public bool LocalMaskPreview { get; set; }
+    public bool EaveDripDebugPreview { get; set; }
     public bool IsCrossfadingPreset => _crossfadeActive;
     public float CrossfadeProgress => _crossfadeActive && _crossfadeDuration > 0.001f ? Math.Clamp(_crossfadeElapsed / _crossfadeDuration, 0f, 1f) : 1f;
 
@@ -833,6 +834,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
             : 0;
         studioCompute.LocalMaskPreview = LocalMaskPreview;
+        studioCompute.EaveDripDebug = Config.Enabled && !bypass && Config.EaveRainDripsEnabled && EaveDripDebugPreview;
 
         var rigActive = Config.Enabled && !bypass && Config.StudioRigEnabled &&
                         (!Config.StudioOnlyInGPose || CurrentSceneMode == SceneMode.GPose) &&
