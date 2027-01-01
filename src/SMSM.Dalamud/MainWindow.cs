@@ -7,6 +7,10 @@ namespace SMSM.Dalamud;
 public sealed class MainWindow : Window
 {
     private readonly Plugin _plugin;
+    private float previewSeconds;
+    private int previewWeather;
+    private static readonly string[] PreviewLabels = ["雨", "暴雨", "雷雨", "微风", "强风"];
+    private static readonly byte[] PreviewIds = [7, 8, 10, 5, 6];
 
     private static readonly string[] ToneLabels = ["R10（50% 混合基线）", "A（保色相高光 · 推荐）"];
     private static readonly string[] SharpenLabels = ["关", "轻（推荐）", "中", "强"];
@@ -87,7 +91,7 @@ public sealed class MainWindow : Window
                 if (ImGui.BeginTabItem("  环境与天气  "))
                 {
                     ImGui.BeginDisabled(!config.Enabled);
-                    DrawEnvironmentTab(config, hook, ref visualChanged, ref prefChanged);
+                    DrawEnvironmentTab(config, hook, ref visualChanged);
                     ImGui.EndDisabled();
                     ImGui.EndTabItem();
                 }
@@ -110,7 +114,7 @@ public sealed class MainWindow : Window
 
                 if (ImGui.BeginTabItem("  诊断与开发  "))
                 {
-                    DrawDiagnosticsTab(config, hook, ref prefChanged);
+                    DrawDiagnosticsTab(config, hook, ref visualChanged, ref prefChanged);
                     ImGui.EndTabItem();
                 }
 
@@ -565,7 +569,7 @@ public sealed class MainWindow : Window
         prefChanged |= changed;
     }
 
-    private void DrawEnvironmentTab(Configuration config, Dx11ShaderHook hook, ref bool visualChanged, ref bool prefChanged)
+    private void DrawEnvironmentTab(Configuration config, Dx11ShaderHook hook, ref bool visualChanged)
     {
         var changed = false;
 
@@ -573,7 +577,6 @@ public sealed class MainWindow : Window
         if (ImGui.CollapsingHeader("全局光照与接触阴影（SSGI / SSAO）", ImGuiTreeNodeFlags.DefaultOpen))
         {
             ImGui.Indent(8f);
-            var ssgi = hook.Ssgi;
             var ssgiOn = config.SsgiEnabled;
             if (ImGui.Checkbox("启用半分辨率 SSGI 间接光与接触 AO", ref ssgiOn)) { config.SsgiEnabled = ssgiOn; changed = true; }
             HelpMark("实时计算环境反弹光（GI）与缝隙接触遮蔽（AO），基于游戏深度与法线缓冲，不污染 UI。");
@@ -737,7 +740,7 @@ public sealed class MainWindow : Window
         {
             ImGui.Indent(8f);
             ImGui.TextColored(MutedCol,
-                $"天气：{_plugin.CurrentWeatherName}  ·  降雨 {_plugin.LiveRainPrecipitation * 100f:F0}%  ·  地面湿润 {_plugin.LiveRainWetness * 100f:F0}%");
+                $"天气：{_plugin.CurrentWeatherName}  ·  SMSM 模拟降雨 {_plugin.LiveRainPrecipitation * 100f:F0}%  ·  地面湿润 {_plugin.LiveRainWetness * 100f:F0}%");
 
             var ssrOn = config.SsrEnabled;
             if (ImGui.Checkbox("启用屏幕空间反射 (Compute SSR)", ref ssrOn)) { config.SsrEnabled = ssrOn; changed = true; }
@@ -797,24 +800,6 @@ public sealed class MainWindow : Window
                 ImGui.Unindent(12f);
             }
 
-            ImGui.Spacing();
-            var eaveOn = config.EaveRainDripsEnabled;
-            if (ImGui.Checkbox("3D 屋檐雨帘与滴水（r18 实验原型）", ref eaveOn)) { config.EaveRainDripsEnabled = eaveOn; changed = true; }
-            HelpMark("基于游戏 3D 屋顶图高度断崖实时定位真实世界屋檐边缘，垂落 3D 细水帘与重力水珠（雨天自动生效，晴天可调高上方「手动湿润预览」配合已有屋顶图的区域测试）。");
-            if (config.EaveRainDripsEnabled)
-            {
-                ImGui.Indent(12f);
-                ImGui.TextColored(MutedCol, $"3D 屋顶图：{hook.Ssgi.RoofMapInfo}");
-                var eaveStr = config.EaveRainDripStrength;
-                if (ImGui.SliderFloat("屋檐滴水亮度/密度", ref eaveStr, 0.1f, 1.5f, "%.2f")) { config.EaveRainDripStrength = eaveStr; changed = true; }
-                var eaveDbg = _plugin.EaveDripDebugPreview;
-                if (ImGui.Checkbox("显示 3D 屋檐定位调试线（洋红=檐顶 / 金=地面 / 青=垂线）", ref eaveDbg))
-                {
-                    _plugin.EaveDripDebugPreview = eaveDbg;
-                    prefChanged = true;
-                }
-                ImGui.Unindent(12f);
-            }
             ImGui.Unindent(8f);
         }
 
@@ -822,9 +807,8 @@ public sealed class MainWindow : Window
         if (ImGui.CollapsingHeader("物理薄雪积雪（露天环境自动覆雪）"))
         {
             ImGui.Indent(8f);
-            var snowDiag = hook.Ssgi.LastSnowMaskDiagnostic;
             ImGui.TextColored(MutedCol,
-                $"天气：{_plugin.CurrentWeatherName}  ·  实时积雪 {_plugin.LiveSnowCoverage * 100f:F0}%  ·  硬件遮罩：{snowDiag.FormatStatusText()}");
+                $"天气：{_plugin.CurrentWeatherName}  ·  实时积雪 {_plugin.LiveSnowCoverage * 100f:F0}%");
 
             var autoSnow = config.AutoSnowAccumulationEnabled;
             if (ImGui.Checkbox("下雪 / 暴雪天气自动平滑积雪（停雪自动融化）", ref autoSnow)) { config.AutoSnowAccumulationEnabled = autoSnow; changed = true; }
@@ -1368,8 +1352,85 @@ public sealed class MainWindow : Window
         visualChanged |= changed;
     }
 
-    private void DrawDiagnosticsTab(Configuration config, Dx11ShaderHook hook, ref bool prefChanged)
+    // Keep unapproved controls in Diagnostics until release. Probes stay here permanently.
+    private void DrawWindRainDevelopment(Configuration config, Dx11ShaderHook hook, ref bool visualChanged, ref bool prefChanged)
     {
+        var changed = false;
+        var title = _plugin.RainProbe.Recording ? "风雨实验室 · 采集中###WindRainLab" : "风雨实验室###WindRainLab";
+        if (ImGui.CollapsingHeader(title, ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            ImGui.Indent(8f);
+            ImGui.TextColored(MutedCol, $"天气：{_plugin.CurrentWeatherName}  ·  SMSM 模拟降雨 {_plugin.LiveRainPrecipitation:P0}  ·  地面湿润 {_plugin.LiveRainWetness:P0}");
+            var probe = _plugin.RainProbe;
+            if (ImGui.TreeNode(probe.Recording ? "原生雨量探针 · 采集中###RainProbe" : "原生雨量探针###RainProbe"))
+            {
+                ImGui.TextWrapped("Rain 为游戏原始值，含义待验证。约每秒 4 次，保留最近 2400 条。关闭面板后继续采集。");
+                if (probe.Recording)
+                {
+                    if (ImGui.Button("停止采集")) probe.Stop();
+                }
+                else if (ImGui.Button(probe.Count == 0 ? "开始采集" : "清空并重新采集"))
+                    probe.Start();
+                if (probe.Count > 0)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.Button($"复制 CSV（{probe.Count} 条）###RainCsv"))
+                        ImGui.SetClipboardText(probe.Csv());
+                }
+                if (probe.Available)
+                {
+                    var s = probe.Latest;
+                    ImGui.TextUnformatted($"末次 {s.Seconds:F1}s  区域 {s.Zone}  天气 {s.Weather}  Rain {s.Rain:G7}");
+                    ImGui.TextUnformatted($"本段 {probe.SegmentCount} 条  Rain 最小 {probe.MinRain:G7}  最大 {probe.MaxRain:G7}");
+                    ImGui.TextUnformatted($"过渡 Active {s.ActiveTime:G5}  Current {s.CurrentTime:G5}  Progress {s.Progress:G5}");
+                }
+                else if (probe.Recording) ImGui.TextUnformatted("等待有效环境数据…");
+                ImGui.TreePop();
+            }
+
+            if (ImGui.TreeNode("风雨模拟预览（仅数值）"))
+            {
+                ImGui.Combo("模拟天气", ref previewWeather, PreviewLabels, PreviewLabels.Length);
+                ImGui.SliderFloat("模拟时间", ref previewSeconds, 0, 300, "%.1f s");
+                var preview = WindRainPreview.At(PreviewIds[previewWeather], previewSeconds);
+                ImGui.TextUnformatted($"雨量 {preview.Rain:P0}  风力 {preview.WindXZ.Length():P0}  风力分量 X {preview.WindXZ.X:F2}  Z {preview.WindXZ.Y:F2}");
+                ImGui.TextWrapped("拖动时间查看假设曲线。风矢量为相对值，不读取游戏风速，不改变画面。");
+                ImGui.TreePop();
+            }
+
+            if (!config.Enabled)
+                ImGui.TextColored(WarnCol, "启用插件后可测试屋檐效果。采集和数值预览仍可使用。");
+            ImGui.BeginDisabled(!config.Enabled);
+            ImGui.Spacing();
+            var eaveOn = config.EaveRainDripsEnabled;
+            if (ImGui.Checkbox("3D 屋檐雨帘与滴水（r18 实验原型）", ref eaveOn)) { config.EaveRainDripsEnabled = eaveOn; changed = true; }
+            HelpMark("基于游戏 3D 屋顶图高度断崖估算屋檐边缘，垂落 3D 细水帘与重力水珠（雨天自动生效，晴天可调高「环境与天气 → 材质反射与雨天生态 → 手动湿润预览」配合已有屋顶图的区域测试）。");
+            if (config.EaveRainDripsEnabled)
+            {
+                ImGui.Indent(12f);
+                ImGui.TextColored(MutedCol, $"3D 屋顶图：{hook.Ssgi.RoofMapInfo}");
+                if (_plugin.EaveDripDebugPreview)
+                    ImGui.TextWrapped("定位线视距 32 米，绿色为 1 米参照网格（36 米内）。转动镜头时对照地砖检查网格和青线。");
+                var eaveStr = config.EaveRainDripStrength;
+                if (ImGui.SliderFloat("屋檐滴水亮度/密度", ref eaveStr, 0.1f, 1.5f, "%.2f")) { config.EaveRainDripStrength = eaveStr; changed = true; }
+                ImGui.TextColored(MutedCol, $"屋檐锚点缓存 · 双侧复核 · 上次采样：{hook.Ssgi.EavePairInfo}");
+                var eaveDbg = _plugin.EaveDripDebugPreview;
+                if (ImGui.Checkbox("显示 3D 屋檐定位调试线（洋红=檐顶 / 金=地面 / 青=垂线）", ref eaveDbg))
+                {
+                    _plugin.EaveDripDebugPreview = eaveDbg;
+                    prefChanged = true;
+                }
+                ImGui.Unindent(12f);
+            }
+            ImGui.EndDisabled();
+            ImGui.Unindent(8f);
+        }
+        visualChanged |= changed;
+    }
+
+    private void DrawDiagnosticsTab(Configuration config, Dx11ShaderHook hook, ref bool visualChanged, ref bool prefChanged)
+    {
+        DrawWindRainDevelopment(config, hook, ref visualChanged, ref prefChanged);
         var changed = false;
 
         ImGui.Spacing();

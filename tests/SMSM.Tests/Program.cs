@@ -199,6 +199,7 @@ Console.WriteLine("\n=== Built-in 3D LUT Generator Tests ===");
 }
 
 R16Regression.Run(Assert);
+R18Regression.Run(Assert);
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

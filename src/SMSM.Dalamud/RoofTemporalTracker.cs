@@ -57,6 +57,12 @@ public sealed class RoofTemporalTracker
     public uint LastCaptureSeqDelta => _lastCaptureSeqDelta;
     public string LastReason => _lastReason;
 
+    // Thin lines cannot tolerate the two-frame grace period used for soft masks.
+    // Several GBuffer captures can occur within one tone frame.
+    public static bool CanDrawEaves(bool fresh, RoofCameraPairing pairing, uint frame, uint prevFrame) =>
+        fresh && (pairing == RoofCameraPairing.CurrentCamera ||
+                  (pairing == RoofCameraPairing.PrevCamera && frame == unchecked(prevFrame + 1u)));
+
     public static RoofCameraPairing ResolveCameraPairing(int roofAgeFrames, RoofCaptureRank rank, bool hasPrevCamera)
     {
         if (rank == RoofCaptureRank.None || roofAgeFrames < 0)

@@ -41,6 +41,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     // Live environment & target tracking telemetry
     public float CurrentEorzeaHour { get; private set; } = 12f;
+    internal WeatherProbe RainProbe { get; } = new();
     public byte CurrentWeatherId => _weatherState.CurrentWeatherId;
     public string CurrentWeatherName { get; private set; } = "未知";
     public bool IsRaining => _weatherState.IsRaining;
@@ -284,7 +285,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var env = EnvManager.Instance();
         if (env == null)
+        {
+            RainProbe.Gap(dt);
             return;
+        }
 
         CurrentEorzeaHour = (env->DayTimeSeconds / 3600f) % 24f;
         if (CurrentEorzeaHour < 0f) CurrentEorzeaHour += 24f;
@@ -297,6 +301,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         // P1-1 + P2-1 + R16-F01: Explicit Weather ID classification + FPS-independent precipitation vs surface wetness.
         _weatherState.Update(weatherId, dt);
+        if (RainProbe.Recording)
+            RainProbe.Observe(dt, CurrentTerritoryId, weatherId, env->EnvState.Rain,
+                env->ActiveTransitionTime, env->CurrentTransitionTime, env->TransitionProgress,
+                LiveRainPrecipitation, LiveRainWetness);
     }
 
     private void UpdatePersistentBypassResourceReclaim(float dt)

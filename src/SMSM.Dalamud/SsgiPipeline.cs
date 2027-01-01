@@ -81,7 +81,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float LocalSkyEv, ObjectMotionBlur, HasVelocityTex, ElapsedTime;
         public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
         public float SnowAccumulationAmount, SnowSparkleIntensity, FogAutoSkyMatch, RoofUsesPrevCamera;
-        public float HasStabilizedRoof, EaveDripAmount, EaveDripDebug, PadRoof2;
+        public float HasStabilizedRoof, EaveDripAmount, EaveDripDebug, EaveDelta;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -167,6 +167,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     private ID3D11ComputeShader* _dofCs;
     private ID3D11ComputeShader* _dofTentCs;
     private ID3D11ComputeShader* _studioCs;
+    private ID3D11ComputeShader* _eaveCs;
+    private long _lastEaveTick;
     private ID3D11ComputeShader* _bloomCs;
     private ID3D11ComputeShader* _ssrCs;
     private ID3D11ComputeShader* _ssrTemporalCs;
@@ -229,6 +231,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
     public string VelocityInfo => _gbuffer.VelocityInfo;
     public bool HasRoofMap => _gbuffer.HasRoofMap;
     public int RoofMissedFrames => _gbuffer.RoofMissedFrames;
+    private volatile string _eavePairInfo = "尚未绘制";
+    public string EavePairInfo => _eavePairInfo;
     public string RoofMapInfo => _gbuffer.RoofMapInfo;
     public string RoofTemporalDiagInfo => _roofTemporalTracker.FormatDiagSummary();
     public bool HasWaterCompareDepth => LastSnowMaskDiagnostic.HasWaterCompareDepth;
@@ -277,6 +281,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
 
         _dofCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "dof_cinema_compute.bin"), _log);
         _dofTentCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "dof_cinema_tent.bin"), _log);
+        _eaveCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "eave_anchors.bin"), _log);
         _studioCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "studio_fx_compute.bin"), _log);
         _bloomCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "bloom_compute.bin"), _log);
         _ssrCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "ssr_compute.bin"), _log);
@@ -317,6 +322,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
     {
         lock (_gpuLock)
         {
+            _lastEaveTick = 0;
             _gbuffer.InvalidateRoofMap();
             _roofTemporalTracker.Invalidate();
         }
@@ -331,6 +337,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _targets.ReleaseFroxelVolume();
                 _froxelIdleSinceTimestamp = 0;
             }
+            _targets.ReleaseEaves();
+            _lastEaveTick = 0;
             if (_targets.HasRoofTemporalTarget)
             {
                 _targets.ReleaseRoofTemporal();
@@ -554,15 +562,15 @@ public sealed unsafe class SsgiPipeline : IDisposable
             ID3D11ComputeShader* savedCs = null;
             ID3D11SamplerState* savedCsSampler = null;
             var savedCsCbs = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
-            var savedCsSrvs = stackalloc ID3D11ShaderResourceView*[11] { null, null, null, null, null, null, null, null, null, null, null };
-            var clearCsSrvs = stackalloc ID3D11ShaderResourceView*[11] { null, null, null, null, null, null, null, null, null, null, null };
+            var savedCsSrvs = stackalloc ID3D11ShaderResourceView*[12] { null, null, null, null, null, null, null, null, null, null, null, null };
+            var clearCsSrvs = stackalloc ID3D11ShaderResourceView*[12] { null, null, null, null, null, null, null, null, null, null, null, null };
             ID3D11UnorderedAccessView* savedCsUav = null;
             if (anyCompute)
             {
                 context->CSGetShader(&savedCs, null, null);
                 context->CSGetSamplers(0, 1, &savedCsSampler);
                 context->CSGetConstantBuffers(0, 6, savedCsCbs);
-                context->CSGetShaderResources(0, 11, savedCsSrvs);
+                context->CSGetShaderResources(0, 12, savedCsSrvs);
                 context->CSGetUnorderedAccessViews(0, 1, &savedCsUav);
             }
 
@@ -788,7 +796,30 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     HasShaderTypeTable: hasSttTable,
                     HasRoofMap: hasRoofMap,
                     HasWaterCompareDepth: hasDww).ToBits());
-                UpdateStudioCb(context, studioCfg, fullW, fullH, hasMat, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww, roofUsesPrevCam, roofTemporalRan);
+                bool updateEaves = false;
+                float eaveDelta = 0;
+                long eaveTick = Stopwatch.GetTimestamp();
+                if (studioCfg.EaveDripDebug || studioCfg.EaveDripAmount > 0.005f)
+                {
+                    bool paired = hasRoofMap && RoofTemporalTracker.CanDrawEaves(
+                        freshGBuffer, roofPairing, _frameIndex, _historyTracker.LastPrevCameraFrame);
+                    _eavePairInfo = !hasRoofMap ? "缺屋顶图" : !paired ? "跳过未配对帧" :
+                        roofUsesPrevCam ? "上一帧相机" : "当前帧相机";
+                    updateEaves = paired && _eaveCs != null && _targets.EnsureEaves();
+                    if (paired && !updateEaves) _eavePairInfo = "锚点缓存不可用";
+                    if (updateEaves && _lastEaveTick != 0)
+                    {
+                        var seconds = (eaveTick - _lastEaveTick) / (double)Stopwatch.Frequency;
+                        if (seconds < 0.25) eaveDelta = (float)seconds;
+                    }
+                    if (!updateEaves)
+                    {
+                        studioCfg.EaveDripAmount = 0;
+                        studioCfg.EaveDripDebug = false;
+                    }
+                }
+                else _lastEaveTick = 0;
+                UpdateStudioCb(context, studioCfg, fullW, fullH, hasMat, albSrv != null, hasStt, hasObjVel, elapsedSec, froxelRan, hasRoofMap, hasDww, roofUsesPrevCam, roofTemporalRan, eaveDelta);
                 var cbs = stackalloc ID3D11Buffer*[6]
                 {
                     _gbuffer.CameraSnapshotCb,
@@ -799,7 +830,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     hasRoofMap ? _gbuffer.RoofMatParamSnapshotCb : null,
                 };
                 var nullCbs6 = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
-                var srvs = stackalloc ID3D11ShaderResourceView*[11]
+                var srvs = stackalloc ID3D11ShaderResourceView*[12]
                 {
                     hdrSrv,
                     _gbuffer.DepthSrv,
@@ -812,19 +843,38 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     hasRoofMap ? _gbuffer.RoofMapSrv : _targets.FallbackSrv,
                     hasDww ? waterCompareSrv : _targets.FallbackSrv,
                     roofTemporalRan ? _targets.RoofTemporal.Srv : _targets.FallbackSrv,
+                    null, // t11, bound after writing the anchor atlas
+
                 };
-                var nullSrvs11 = stackalloc ID3D11ShaderResourceView*[11] { null, null, null, null, null, null, null, null, null, null, null };
+                var nullSrvs12 = stackalloc ID3D11ShaderResourceView*[12] { null, null, null, null, null, null, null, null, null, null, null, null };
                 var uav = _targets.Studio.Uav;
 
+                if (updateEaves)
+                {
+                    // Same camera, roof resources and constants as Studio. Never bind
+                    // a texture for reading and writing in the same dispatch.
+                    var previous = eaveDelta > 0 ? _targets.EaveRead : null;
+                    var next = _targets.EaveWrite;
+                    context->CSSetShader(_eaveCs, null, 0);
+                    context->CSSetConstantBuffers(0, 6, cbs);
+                    context->CSSetShaderResources(8, 1, srvs + 8);
+                    context->CSSetShaderResources(11, 1, &previous);
+                    context->CSSetUnorderedAccessViews(0, 1, &next, null);
+                    context->Dispatch(GpuTargetSet.EaveSide / 8, GpuTargetSet.EaveSide / 8, 1);
+                    context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+                    _targets.SwapEaves();
+                    _lastEaveTick = eaveTick;
+                    srvs[11] = _targets.EaveRead;
+                }
                 context->CSSetShader(_studioCs, null, 0);
                 context->CSSetSamplers(0, 1, &sampler);
                 context->CSSetConstantBuffers(0, 6, cbs);
-                context->CSSetShaderResources(0, 11, srvs);
+                context->CSSetShaderResources(0, 12, srvs);
                 context->CSSetUnorderedAccessViews(0, 1, &uav, null);
                 context->Dispatch(fullGroupsX, fullGroupsY, 1);
 
                 context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                context->CSSetShaderResources(0, 11, nullSrvs11);
+                context->CSSetShaderResources(0, 12, nullSrvs12);
                 context->CSSetConstantBuffers(0, 6, nullCbs6);
 
                 var sSrv = _targets.Studio.Srv;
@@ -1172,9 +1222,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 if (anyCompute)
                 {
                     // Restore caller's CS bindings cleanly (clear SRVs before restoring UAVs to avoid DX11 hazard warnings).
-                    context->CSSetShaderResources(0, 11, clearCsSrvs);
+                    context->CSSetShaderResources(0, 12, clearCsSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &savedCsUav, null);
-                    context->CSSetShaderResources(0, 11, savedCsSrvs);
+                    context->CSSetShaderResources(0, 12, savedCsSrvs);
                     context->CSSetConstantBuffers(0, 6, savedCsCbs);
                     context->CSSetSamplers(0, 1, &savedCsSampler);
                     context->CSSetShader(savedCs, null, 0);
@@ -1184,7 +1234,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     if (savedCsUav != null) savedCsUav->Release();
                     for (var i = 0; i < 6; i++)
                         if (savedCsCbs[i] != null) savedCsCbs[i]->Release();
-                    for (var i = 0; i < 11; i++)
+                    for (var i = 0; i < 12; i++)
                         if (savedCsSrvs[i] != null) savedCsSrvs[i]->Release();
                 }
             }
@@ -1264,7 +1314,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         });
     }
 
-    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap, bool hasDepthWithWater, bool roofUsesPrevCamera, bool hasStabilizedRoof)
+    private void UpdateStudioCb(ID3D11DeviceContext* context, StudioAtmoSettings cfg, uint fullW, uint fullH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, bool hasVelocityTex, float elapsedSec, bool froxelActive, bool hasRoofMap, bool hasDepthWithWater, bool roofUsesPrevCamera, bool hasStabilizedRoof, float eaveDelta)
     {
         WriteCb(context, _studioParamsCb, new StudioAtmoParamsCb
         {
@@ -1324,6 +1374,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             RoofUsesPrevCamera = roofUsesPrevCamera ? 1f : 0f,
             HasStabilizedRoof = hasStabilizedRoof ? 1f : 0f,
             EaveDripAmount = Math.Clamp(cfg.EaveDripAmount, 0f, 1.5f),
+            EaveDelta = eaveDelta,
             EaveDripDebug = cfg.EaveDripDebug ? 1f : 0f,
         });
     }
@@ -1478,6 +1529,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             if (_ssrTemporalCs != null) { _ssrTemporalCs->Release(); _ssrTemporalCs = null; }
             if (_ssrCs != null) { _ssrCs->Release(); _ssrCs = null; }
             if (_bloomCs != null) { _bloomCs->Release(); _bloomCs = null; }
+            if (_eaveCs != null) { _eaveCs->Release(); _eaveCs = null; }
             if (_studioCs != null) { _studioCs->Release(); _studioCs = null; }
             if (_dofTentCs != null) { _dofTentCs->Release(); _dofTentCs = null; }
             if (_dofCs != null) { _dofCs->Release(); _dofCs = null; }

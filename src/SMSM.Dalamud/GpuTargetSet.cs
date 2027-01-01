@@ -5,7 +5,7 @@ using TerraFX.Interop.DirectX;
 namespace SMSM.Dalamud;
 
 /// <summary>
-/// Single reusable DX11 R16G16B16A16_FLOAT Texture2D + UAV + SRV compute render target.
+/// Single reusable DX11 floating-point Texture2D + UAV + SRV compute render target.
 /// </summary>
 internal unsafe struct GpuRenderTarget
 {
@@ -17,9 +17,11 @@ internal unsafe struct GpuRenderTarget
 
     public readonly bool IsAllocated => Tex != null && Uav != null && Srv != null;
 
-    public bool Ensure(ID3D11Device* device, uint width, uint height)
+    private DXGI_FORMAT _format;
+
+    public bool Ensure(ID3D11Device* device, uint width, uint height, DXGI_FORMAT format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT)
     {
-        if (IsAllocated && Width == width && Height == height)
+        if (IsAllocated && Width == width && Height == height && _format == format)
             return true;
 
         Release();
@@ -29,7 +31,7 @@ internal unsafe struct GpuRenderTarget
             Height = height,
             MipLevels = 1,
             ArraySize = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
+            Format = format,
             SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
             Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
             BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
@@ -55,6 +57,7 @@ internal unsafe struct GpuRenderTarget
             return false;
         }
         Srv = s;
+        _format = format;
         Width = width;
         Height = height;
         return true;
@@ -79,6 +82,22 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private ID3D11Device* _device;
 
     private GpuRenderTarget _studio;
+    private GpuRenderTarget _eaveRead, _eaveWrite;
+    public const uint EaveSide = 160;
+    public ID3D11ShaderResourceView* EaveRead => _eaveRead.Srv;
+    public ID3D11UnorderedAccessView* EaveWrite => _eaveWrite.Uav;
+    public bool EnsureEaves() => _device != null &&
+        _eaveRead.Ensure(_device, EaveSide, EaveSide, DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT) &&
+        _eaveWrite.Ensure(_device, EaveSide, EaveSide, DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT);
+
+    public void SwapEaves() => (_eaveRead, _eaveWrite) = (_eaveWrite, _eaveRead);
+
+    public void ReleaseEaves()
+    {
+        _eaveRead.Release();
+        _eaveWrite.Release();
+    }
+
     private GpuRenderTarget _dof;
     private GpuRenderTarget _dofSmooth;
     private GpuRenderTarget _ssgiRaw;
@@ -640,6 +659,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         ReleaseFroxelVolume();
         _dof.Release();
         _dofSmooth.Release();
+        ReleaseEaves();
         _studio.Release();
         _bloom.Release();
         _ssr.Release();

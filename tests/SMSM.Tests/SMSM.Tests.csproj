@@ -15,6 +15,8 @@
     <Compile Include="..\..\src\SMSM.Dalamud\RenderSettings.cs" Link="Shared\RenderSettings.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\Configuration.cs" Link="Shared\Configuration.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\IniParamsState.cs" Link="Shared\IniParamsState.cs" />
+    <Compile Include="..\..\src\SMSM.Dalamud\WeatherProbe.cs" Link="Shared\WeatherProbe.cs" />
+    <Compile Include="..\..\src\SMSM.Dalamud\WindRainPreview.cs" Link="Shared\WindRainPreview.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\WeatherStateTracker.cs" Link="Shared\WeatherStateTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\PreWaterDepthTracker.cs" Link="Shared\PreWaterDepthTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\RoofTemporalTracker.cs" Link="Shared\RoofTemporalTracker.cs" />
