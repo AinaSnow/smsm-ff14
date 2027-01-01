@@ -1414,7 +1414,7 @@ public sealed class MainWindow : Window
                 var eaveStr = config.EaveRainDripStrength;
                 if (ImGui.SliderFloat("屋檐滴水亮度/密度", ref eaveStr, 0.1f, 1.5f, "%.2f")) { config.EaveRainDripStrength = eaveStr; changed = true; }
                 ImGui.TextColored(MutedCol, $"动态雨量 {_plugin.LiveDynamicRainIntensity:P0} · 屋檐排水 {_plugin.LiveEaveDrainage:P0} · 模拟风力 {_plugin.LiveWindXZ.Length():P0}");
-                ImGui.TextColored(MutedCol, $"屋檐锚点缓存 v4 · 平面外推+树冠过滤 · 上次采样：{hook.Ssgi.EavePairInfo}");
+                ImGui.TextColored(MutedCol, $"屋檐锚点缓存 v5 · 檐底贴合+水珠质感 · 上次采样：{hook.Ssgi.EavePairInfo}");
                 var eaveDbg = _plugin.EaveDripDebugPreview;
                 if (ImGui.Checkbox("显示 3D 屋檐定位调试线（洋红=檐顶 / 金=地面 / 青=垂线）", ref eaveDbg))
                 {

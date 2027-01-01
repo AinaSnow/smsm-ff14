@@ -578,19 +578,20 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
             SampleRoofWorldY(rc0 - dN * stepOut1, camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hOut1) &&
             SampleRoofWorldY(rc0 - dN * stepOut2, camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hOut2))
         {
-            // 2. Planar roof extrapolation (supports flat, steep 55-deg pitched, and gently upturned Eastern eaves!).
+            // 2. Extrapolate roof plane all the way to the outer eave lip & step down to underside fascia (fixes drops starting up on rafters/tiles!).
             float slopeIn = hIn3 - hIn2;
-            float lipRatio = (stepMid - stepEdge * 0.5) / max(stepDeep - stepMid, 0.10);
-            float roofLip = hIn2 - clamp(slopeIn, 0.0, 0.55) * lipRatio;
-            float eaveY = max(hEdge, roofLip);
+            float slopePerM = clamp(slopeIn / max(stepDeep - stepMid, 0.15), 0.0, 1.35);
+            float lipDist = max(stepMid - 0.08, 0.25);
+            float roofLipTop = hIn2 - slopePerM * lipDist;
+            float eaveY = clamp(roofLipTop - 0.14, min(hEdge, roofLipTop) - 0.22, hIn2 - 0.10);
 
-            bool roofPlanarOk = (slopeIn >= -0.35 && slopeIn <= 0.78) &&
-                                (hEdge <= roofLip + 0.55 && hEdge >= roofLip - 1.25);
+            bool roofPlanarOk = (slopeIn >= -0.32 && slopeIn <= 0.72) &&
+                                (hEdge <= roofLipTop + 0.55 && hEdge >= roofLipTop - 1.25);
 
             // 3. Un-bled exterior ground floor detection (snaps Gold dots cleanly onto true floor; rejects stepped roof tiles!).
             bool groundOk = false;
             float groundY = hC;
-            if (hOut1 < eaveY - 1.50 && hOut2 < eaveY - 1.35)
+            if (hOut1 < eaveY - 1.40 && hOut2 < eaveY - 1.25)
             {
                 if (abs(hOut1 - hOut2) < 0.38 && hC > hOut1 && (hC - hOut1) < 1.35)
                 {
@@ -606,30 +607,38 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
 
             float cliff = eaveY - groundY;
             bool cliffOk = roofPlanarOk && groundOk &&
-                           (cliff > 1.75 && cliff < 22.0) &&
-                           (hC < eaveY - 1.25) &&
+                           (cliff > 1.65 && cliff < 22.0) &&
+                           (hC < eaveY - 1.10) &&
                            (hEdge > groundY + 1.15) &&
-                           (hIn2 > groundY + 1.70) &&
-                           (hIn3 > groundY + 1.60);
+                           (hIn2 > groundY + 1.65) &&
+                           (hIn3 > groundY + 1.55);
 
             if (cliffOk)
             {
-                // 4. Tangent straight/curved-eave continuity filter (kills trees & bushes; keeps curved Eastern eaves & 90-deg corners!).
+                // 4. Strict straight-eave 1.65m tangent + deep-roof solidity filter (kills wide pine trees & rock overhangs; keeps real roofs & corners!).
                 bool tangentOk = false;
                 [unroll] for (int side = 0; side < 2; ++side)
                 {
                     float s = (side == 0) ? 1.0 : -1.0;
-                    float hr1, hr2, hg1, hg2;
+                    float hr1, hr2, hr3, hr2Deep, hg1, hg2, hg3;
                     if (SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 0.55), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hr1) &&
                         SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 1.10), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hr2) &&
+                        SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 1.65), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hr3) &&
+                        SampleRoofWorldY(rc0 + dN * stepDeep + dT * (s * 1.10), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hr2Deep) &&
                         SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 0.55), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hg1) &&
-                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 1.10), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hg2))
+                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 1.10), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hg2) &&
+                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 1.65), camW.y, invDzPerMeter, roofSize, maxTex, chW, useWeights, hg3))
                     {
-                        if (abs(hr1 - hIn2) < 0.42 &&
-                            abs(hr2 - hIn2) < 0.65 &&
+                        float deepSlopeT = hr2Deep - hr2;
+                        if (abs(hr1 - hIn2) < 0.25 &&
+                            abs(hr2 - hIn2) < 0.36 &&
+                            abs(hr3 - hIn2) < 0.50 &&
+                            deepSlopeT >= -0.28 && deepSlopeT <= 0.72 &&
                             (hr1 - hg1) > 1.50 &&
-                            (hr2 - hg2) > 1.35 &&
-                            abs(hg1 - groundY) < 0.80)
+                            (hr2 - hg2) > 1.45 &&
+                            (hr3 - hg3) > 1.35 &&
+                            abs(hg1 - groundY) < 0.65 &&
+                            abs(hg2 - groundY) < 0.85)
                         {
                             tangentOk = true;
                         }
@@ -782,7 +791,7 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
                     float hitY = camW.y + rayDirW.y * t3D;
                     float eaveY = anchor.x;
                     float groundY = anchor.y;
-                    if (hitY <= eaveY + 0.08 && hitY >= groundY - 0.06)
+                    if (hitY <= eaveY + (debugOn ? 0.06 : 0.005) && hitY >= groundY - 0.06)
                     {
                         float distFade = smoothstep(0.0, 0.30, anchor.z) * (1.0 - smoothstep(debugOn ? 29.0 : 22.0, EAVE_RANGE, t3D)) * smoothstep(0.45, 0.95, t3D);
                         if (debugOn)
@@ -802,126 +811,156 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
                             float dropSpan = clamp(eaveY - groundY, 0.40, 22.0);
                             float belowEave = max(eaveY - hitY, 0.0);
                             float aboveGround = max(hitY - groundY, 0.0);
-                            float topSoft = smoothstep(0.0, 0.20, belowEave);
-                            float botSoft = smoothstep(0.0, 0.08, aboveGround);
-                            float densityGate = lerp(0.50, 1.0, saturate(EaveDripAmount / 1.15));
+                            float topSoft = smoothstep(0.0, 0.16, belowEave);
+                            float botSoft = smoothstep(0.0, 0.07, aboveGround);
+                            float densityGate = lerp(0.55, 1.0, saturate(EaveDripAmount / 1.15));
 
-                            // Parabolic wind deflection: 0 at eave lip (anchor stays 100% pinned!), grows quadratically downward!
-                            static const float GRAV = 9.0;
+                            // Cinematic gravity (5.4 m/s^2) lets the eye enjoy plump glistening drops drifting down!
+                            // Parabolic wind deflection: 0 at eave lip (anchor stays 100% pinned!), bends smoothly lower down!
+                            static const float GRAV = 5.4;
                             float tFallTotal = sqrt(2.0 * dropSpan / GRAV);
-                            float tFallAtY = sqrt(max(2.0 * max(belowEave - 0.04, 0.0) / GRAV, 0.0));
-                            float windShift = clamp(windLatSpeed * 0.16 * tFallAtY * tFallAtY, -0.18, 0.18);
-                            float windShiftGround = clamp(windLatSpeed * 0.16 * tFallTotal * tFallTotal, -0.18, 0.18);
+                            float tFallAtY = sqrt(max(2.0 * max(belowEave - 0.03, 0.0) / GRAV, 0.0));
+                            float windShift = clamp(windLatSpeed * 0.11 * tFallAtY * tFallAtY, -0.18, 0.18);
+                            float windShiftGround = clamp(windLatSpeed * 0.11 * tFallTotal * tFallTotal, -0.18, 0.18);
 
-                            // Role A (~30% of eave anchors): Slender translucent rain curtain stream (fades out first when rain stops!)
-                            if (r2 < 0.30 * densityGate && streamDrive > 0.02)
+                            // Organic spatial clustering breaks up uniform grid "jail bars" into natural roof runoff spots!
+                            float runoffCluster = ValueNoise2W(dripXZ * 0.42 + float2(7.3, 13.7));
+                            bool isStream = ((runoffCluster > 0.60 && r2 < 0.30 * densityGate) || (r2 < 0.055 * densityGate)) && (streamDrive > 0.02);
+
+                            // Role A (~11-14% sparse organic runoff spots): Silky translucent glassy water ribbon + Rayleigh beads + base mist!
+                            if (isStream)
                             {
-                                float flutter = sin(ElapsedTime * 2.4 + hitY * 1.45 + r0 * 19.0) * 0.005 * saturate(belowEave / dropSpan);
+                                float flutter = sin(ElapsedTime * 2.2 + hitY * 1.65 + r0 * 19.0) * 0.006 * saturate(belowEave / dropSpan);
                                 float streamOffset = signedLat - windShift - flutter;
                                 float streamLat = abs(streamOffset);
-                                float streamRad = max(0.0038 + 0.0024 * r1, pxWorld * 0.88);
-                                float streamMask = smoothstep(streamRad, streamRad * 0.16, streamLat) * topSoft * botSoft;
+                                // Soft silky ribbon width (not a rigid 1px gray wire!) with subtle Rayleigh-Plateau thickness pulsing
+                                float pulse = 0.5 + 0.5 * sin(hitY * 5.2 + ElapsedTime * (9.0 + 3.5 * r1) + r0 * 23.0);
+                                float fineRipple = 0.5 + 0.5 * sin(hitY * 13.5 + ElapsedTime * (15.0 + 4.0 * r0) + r1 * 17.0);
+                                float ribbonRad = max((0.0095 + 0.0055 * r1) * lerp(0.82, 1.18, pulse), pxWorld * 1.65);
+                                float coreProfile = smoothstep(ribbonRad, 0.0, streamLat);
+                                float streamMask = pow(coreProfile, 1.45) * topSoft * botSoft;
                                 if (streamMask > 0.005)
                                 {
-                                    float flowWave = 0.52 + 0.48 * sin(hitY * 13.0 + ElapsedTime * (14.0 + 5.5 * r1) + r0 * 31.0);
-                                    float sideSign = streamOffset >= 0.0 ? 1.0 : -1.0;
-                                    float2 refrUv = saturate(uv + float2(sideSign * 0.0018, 0.0005));
+                                    float sideNorm = clamp(streamOffset / max(ribbonRad, 1e-4), -1.0, 1.0);
+                                    float2 refrUv = saturate(uv + float2(sideNorm * 0.0032, 0.0008));
                                     float3 bgS = max(HdrSceneTex.SampleLevel(LinearClamp, refrUv, 0.0).rgb, 0.0);
                                     float3 bgLin = bgS * bgS;
                                     float bgLum = dot(bgLin, float3(0.2126, 0.7152, 0.0722));
-                                    float edgeShade = lerp(0.92, 1.12, smoothstep(streamRad, 0.0, streamLat));
-                                    float3 streamCol = bgLin * edgeShade + float3(0.76, 0.87, 0.99) * (0.024 + bgLum * 0.34) * flowWave;
-                                    float alpha = saturate(streamMask * 0.52 * amt * streamDrive * distFade);
+                                    // Glassy refraction: slightly cool-dark outer edge, bright shimmering inner specular filament
+                                    float glassRim = lerp(0.86, 1.10, smoothstep(0.85, 0.18, abs(sideNorm)));
+                                    float specThread = pow(smoothstep(0.65, 0.0, abs(sideNorm - 0.15)), 2.0) * (0.45 + 0.55 * pulse * fineRipple);
+                                    float3 streamCol = bgLin * glassRim + float3(0.76, 0.88, 1.0) * ((0.022 + bgLum * 0.36) * (0.55 + 0.45 * pulse) + specThread * (0.045 + bgLum * 0.42));
+                                    float alpha = saturate(streamMask * 0.48 * amt * streamDrive * distFade);
                                     outLin = lerp(outLin, streamCol, alpha);
+                                }
+
+                                // Soft continuous splash mist cloud right where the water ribbon hits the ground/puddle!
+                                if (aboveGround < 0.24)
+                                {
+                                    float mistLat = abs(signedLat - windShiftGround);
+                                    float mistWave = 0.70 + 0.30 * sin(ElapsedTime * 11.0 + r0 * 29.0);
+                                    float mistRadX = max(0.055 * mistWave, pxWorld * 2.8);
+                                    float mistRadY = max(0.16 * mistWave, pxWorld * 3.5);
+                                    float mistD = length(float2(mistLat / mistRadX, aboveGround / mistRadY));
+                                    float mistMask = pow(smoothstep(1.0, 0.0, mistD), 1.8) * smoothstep(0.0, 0.03, aboveGround + 0.02);
+                                    if (mistMask > 0.005)
+                                    {
+                                        float bgLum = dot(outLin, float3(0.2126, 0.7152, 0.0722));
+                                        outLin += float3(0.78, 0.89, 1.0) * (mistMask * (0.025 + bgLum * 0.32) * amt * streamDrive * distFade);
+                                    }
                                 }
                             }
 
-                            // Role B (~68% of eave anchors): Crystal-clear refractive O(1) multi-drop teardrops + clinging bead + splash!
-                            if (r2 > 0.12 && r2 < 0.12 + 0.68 * densityGate)
+                            // Role B (~54% organic anchors): Plump glossy crystal teardrops (like Minecraft rain mod!) + clinging bead + splash!
+                            if (!isStream && r2 > 0.20 && r2 < 0.20 + 0.54 * densityGate)
                             {
                                 uint h1 = PcgHash3(int3(cell.x * 3 + 11, 137, cell.y * 5 + 7));
                                 float rEmit = (h1 & 1023u) * (1.0 / 1023.0);
                                 float phase = ((h1 >> 10u) & 1023u) * (1.0 / 1023.0);
-                                float emitInterval = lerp(1.05, 0.44, saturate(amt)) * (0.72 + 0.56 * rEmit);
-                                float tCling = 0.20 + 0.12 * r1;
+                                float dropScale = lerp(0.82, 1.28, r1);
+                                float emitInterval = lerp(1.35, 0.62, saturate(amt)) * (0.68 + 0.68 * rEmit);
+                                float tCling = 0.28 + 0.16 * r1;
 
-                                // Sub-phase 1: Crystal swelling bead clinging right under the eave lip before detaching
-                                if (belowEave < 0.18)
+                                // Sub-phase 1: Plump crystal droplet swelling & hanging right under the eave lip
+                                if (belowEave < 0.16)
                                 {
                                     float kCling = floor(ElapsedTime / emitInterval + phase);
                                     float ageCling = ElapsedTime - (kCling - phase) * emitInterval;
                                     if (ageCling >= 0.0 && ageCling < tCling)
                                     {
                                         float u = ageCling / tCling;
-                                        float clingY = eaveY - 0.025 - 0.028 * u * u;
-                                        float radX = max(0.0062 * lerp(0.35, 1.0, u), pxWorld * 0.85);
-                                        float radY = max(0.0105 * lerp(0.40, 1.35, u), pxWorld * 1.25);
+                                        float clingY = eaveY - 0.015 - 0.026 * u * u;
+                                        float radX = max(0.0105 * dropScale * lerp(0.35, 1.0, u), pxWorld * 1.25);
+                                        float radY = max(0.0165 * dropScale * lerp(0.40, 1.30, u), pxWorld * 1.75);
                                         float dy = hitY - clingY;
-                                        float2 dp = float2(signedLat / radX, dy / radY);
+                                        float taper = 1.0 + smoothstep(-0.2, 1.0, dy / max(radY, 0.008)) * 0.85;
+                                        float2 dp = float2((signedLat * taper) / radX, dy / radY);
                                         float dLen = length(dp);
-                                        float clingMask = smoothstep(1.0, 0.28, dLen) * smoothstep(0.0, 0.15, u);
+                                        float clingMask = smoothstep(1.0, 0.22, dLen) * smoothstep(0.0, 0.18, u);
                                         if (clingMask > 0.01)
                                         {
-                                            float2 refrUv = saturate(uv + dp * float2(0.0020, -0.0025));
+                                            float2 refrUv = saturate(uv + dp * float2(0.0042, -0.0052));
                                             float3 bgS = max(HdrSceneTex.SampleLevel(LinearClamp, refrUv, 0.0).rgb, 0.0);
                                             float3 bgLin = bgS * bgS;
                                             float bgLum = dot(bgLin, float3(0.2126, 0.7152, 0.0722));
-                                            float rimDark = lerp(0.76, 1.06, smoothstep(0.95, 0.30, dLen));
-                                            float glint = smoothstep(0.15, -0.72, dp.y) * smoothstep(0.82, 0.12, dLen);
-                                            float3 beadCol = bgLin * rimDark + float3(0.84, 0.93, 1.0) * (0.032 + bgLum * 0.42 + glint * (0.14 + bgLum * 0.55));
-                                            outLin = lerp(outLin, beadCol, saturate(clingMask * 0.82 * amt * distFade));
+                                            float rimDark = lerp(0.62, 1.08, smoothstep(0.95, 0.32, dLen));
+                                            float bottomCaustic = smoothstep(-0.05, -0.78, dp.y) * smoothstep(0.78, 0.12, dLen);
+                                            float topSpec = smoothstep(0.25, 0.72, dp.y) * smoothstep(0.45, 0.05, length(dp - float2(-0.18, 0.32)));
+                                            float3 beadCol = bgLin * rimDark + float3(0.84, 0.93, 1.0) * (0.018 + bgLum * 0.26 + bottomCaustic * (0.14 + bgLum * 0.72) + topSpec * (0.12 + bgLum * 0.55));
+                                            outLin = lerp(outLin, beadCol, saturate(clingMask * 0.86 * amt * distFade));
                                         }
                                     }
                                 }
 
-                                // Sub-phase 2: Free-falling crystal teardrops (multiple simultaneous drops on tall eaves in O(1)!)
+                                // Sub-phase 2: Plump glossy falling teardrops (aspect ~2.2:1..3.2:1, zero white sewing-needle look!)
                                 float kFall = round((ElapsedTime - tFallAtY - tCling) / emitInterval + phase);
                                 float fallAge = ElapsedTime - (kFall - phase) * emitInterval - tCling;
                                 if (fallAge >= 0.0 && fallAge <= tFallTotal + 0.03)
                                 {
-                                    float dropY = eaveY - 0.04 - 0.5 * GRAV * fallAge * fallAge;
-                                    if (dropY >= groundY - 0.03 && dropY <= eaveY)
+                                    float dropY = eaveY - 0.03 - 0.5 * GRAV * fallAge * fallAge;
+                                    if (dropY >= groundY - 0.02 && dropY <= eaveY)
                                     {
                                         float speed = GRAV * fallAge;
-                                        float dropWind = clamp(windLatSpeed * 0.16 * fallAge * fallAge, -0.18, 0.18);
+                                        float dropWind = clamp(windLatSpeed * 0.11 * fallAge * fallAge, -0.18, 0.18);
                                         float dy = hitY - dropY;
-                                        float radX = max(0.0048, pxWorld * 0.85);
-                                        float radY = max(0.015 + speed * 0.010, pxWorld * 1.95);
-                                        float taper = 1.0 + saturate(dy / max(radY, 0.01)) * 0.70;
+                                        float radX = max(0.0102 * dropScale, pxWorld * 1.28);
+                                        float radY = max((0.020 + speed * 0.0040) * dropScale, pxWorld * 2.35);
+                                        float taper = 1.0 + smoothstep(-0.25, 1.0, dy / max(radY, 0.01)) * 0.95;
                                         float2 dp = float2(((signedLat - dropWind) * taper) / radX, dy / radY);
                                         float dLen = length(dp);
-                                        float beadMask = smoothstep(1.0, 0.28, dLen);
+                                        float beadMask = smoothstep(1.0, 0.22, dLen);
                                         if (beadMask > 0.01)
                                         {
-                                            float2 refrUv = saturate(uv + dp * float2(0.0018, -0.0022));
+                                            float2 refrUv = saturate(uv + dp * float2(0.0045, -0.0055));
                                             float3 bgS = max(HdrSceneTex.SampleLevel(LinearClamp, refrUv, 0.0).rgb, 0.0);
                                             float3 bgLin = bgS * bgS;
                                             float bgLum = dot(bgLin, float3(0.2126, 0.7152, 0.0722));
-                                            float rimDark = lerp(0.78, 1.08, smoothstep(0.95, 0.30, dLen));
-                                            float bottomGlint = smoothstep(0.10, -0.72, dp.y) * smoothstep(0.85, 0.12, dLen);
-                                            float3 beadCol = bgLin * rimDark + float3(0.84, 0.93, 1.0) * (0.028 + bgLum * 0.36 + bottomGlint * (0.12 + bgLum * 0.48));
-                                            outLin = lerp(outLin, beadCol, saturate(beadMask * 0.78 * amt * distFade));
+                                            float rimDark = lerp(0.64, 1.08, smoothstep(0.95, 0.32, dLen));
+                                            float bottomCaustic = smoothstep(-0.05, -0.78, dp.y) * smoothstep(0.80, 0.12, dLen);
+                                            float topSpec = smoothstep(0.20, 0.70, dp.y) * smoothstep(0.45, 0.05, length(dp - float2(-0.18, 0.30)));
+                                            float3 beadCol = bgLin * rimDark + float3(0.84, 0.93, 1.0) * (0.016 + bgLum * 0.24 + bottomCaustic * (0.14 + bgLum * 0.70) + topSpec * (0.10 + bgLum * 0.50));
+                                            outLin = lerp(outLin, beadCol, saturate(beadMask * 0.84 * amt * distFade));
                                         }
                                     }
                                 }
 
-                                // Sub-phase 3: Subtle translucent landing micro-splash crown right at groundY!
-                                if (aboveGround < 0.14)
+                                // Sub-phase 3: Lively landing splash crown + subtle bounce mist right at groundY!
+                                if (aboveGround < 0.18)
                                 {
                                     float kHit = floor((ElapsedTime - tFallTotal - tCling) / emitInterval + phase);
                                     float splashAge = ElapsedTime - (kHit - phase) * emitInterval - tCling - tFallTotal;
-                                    if (splashAge > 0.0 && splashAge < 0.16)
+                                    if (splashAge > 0.0 && splashAge < 0.20)
                                     {
-                                        float sf = splashAge / 0.16;
-                                        float splashR = lerp(0.008, 0.046, sf);
-                                        float splashH = groundY + 0.042 * sin(sf * 3.14159);
+                                        float sf = splashAge / 0.20;
+                                        float splashR = lerp(0.010, 0.062, sf);
+                                        float splashH = groundY + 0.055 * sin(sf * 3.14159);
                                         float sLat = abs(signedLat - windShiftGround);
-                                        float sd = length(float2((sLat - splashR * 0.65) / max(0.011, pxWorld * 1.25), (hitY - splashH) / max(0.016, pxWorld * 1.45)));
-                                        float sMask = smoothstep(1.0, 0.22, sd) * (1.0 - sf);
+                                        float sd = length(float2((sLat - splashR * 0.68) / max(0.014, pxWorld * 1.45), (hitY - splashH) / max(0.020, pxWorld * 1.65)));
+                                        float sMask = smoothstep(1.0, 0.18, sd) * (1.0 - sf);
                                         if (sMask > 0.01)
                                         {
                                             float bgLum = dot(outLin, float3(0.2126, 0.7152, 0.0722));
-                                            outLin += float3(0.76, 0.87, 0.99) * (sMask * (0.04 + bgLum * 0.35) * amt * distFade);
+                                            outLin += float3(0.78, 0.89, 1.0) * (sMask * (0.045 + bgLum * 0.42) * amt * distFade);
                                         }
                                     }
                                 }
