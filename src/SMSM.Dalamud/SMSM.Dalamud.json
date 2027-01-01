@@ -2,12 +2,12 @@
   "Author": "AinaSnow",
   "Name": "SMSM Native Shader Studio",
   "InternalName": "SMSM.Dalamud",
-  "AssemblyVersion": "1.12.7.0",
+  "AssemblyVersion": "1.17.0.0",
   "RepoUrl": "https://github.com/AinaSnow/smsm-ff14",
   "DalamudApiLevel": 15,
   "ApplicableVersion": "any",
   "LoadRequiredState": 0,
-  "Punchline": "纯 Dalamud 原生 DX11 Shader 画质工作室（零外挂 DLL，支持 SSGI/SSR/电影景深/泛光/3D LUT 与天气昼夜联动）。",
-  "Description": "面向《最终幻想 14》的原生 DX11 Shader 画质增强插件（r12）。无需 3DMigoto、不劫持 DirectComposition、完整兼容 Dalamud 外部窗口与热重载。内置原版 6 项 SMSM 着色器改进（色调映射/去色带抖动/自适应锐化/太阳光束/法线细节阴影），并新增半分辨率 Compute SSGI 全局光照与接触 SSAO、3D 摄影棚补光与轮廓光、3D 深度高度雾、雨天自动联动 Compute SSR 湿地反射、全分辨率物理电影景深（点击对焦与锁定目标追焦）、1/4 分辨率物理泛光与变形镜头眩光、胶片调色、.cube 3D LUT、A/B 分屏对比、官方四时预设与分享码。输入 /smsm 打开控制面板。",
+  "Punchline": "纯 Dalamud 原生 DX11 Shader 画质工作室（零外挂 DLL，支持 SSGI/材质SSR/皮肤SSSS/3D体积雾/物理薄雪/电影景深与八景昼夜天气联动）。",
+  "Description": "面向《最终幻想 14》的原生 DX11 Shader 画质增强插件（r17）。无需 3DMigoto、不劫持 DirectComposition、完整兼容 Dalamud 外部窗口与热重载。除内置原版 6 项 SMSM 着色器增强外，还提供：半分辨率 Compute SSGI 全局光照与接触阴影、硬件材质分类皮肤次表面散射 (SSSS) 与 3D 逆光局部曝光蒙版、材质感知时域 SSR 与雨天屋檐感知水洼涟漪/镜头滑落雨滴、160×90×64 3D Froxel 体素体积雾与天空色自适应、天气感知真 3D 丁达尔体积光、四支柱硬件遮罩物理薄雪积雪（含 21-tap 真 PCF 与时域屋顶稳像）、原生运动矢量逐物体运动模糊、3 盏可拖拽 3D 摄影棚补光灯、64-tap 电影物理景深、物理泛光与 35mm 胶片红晕、24 小时昼夜自适应氛围调色、.cube 3D LUT、官方八景套组（含异界星海）与 Studio 工作室面板。输入 /smsm 打开控制面板。",
   "Tags": ["Graphics", "Shader", "GPose", "Visual", "SSGI", "SSR", "DoF", "LUT", "SMSM"]
 }
