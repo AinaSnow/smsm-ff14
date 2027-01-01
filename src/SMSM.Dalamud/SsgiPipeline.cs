@@ -82,6 +82,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float LensRainAmount, FroxelEnable, HasRoofMap, HasDepthWithWater;
         public float SnowAccumulationAmount, SnowSparkleIntensity, FogAutoSkyMatch, RoofUsesPrevCamera;
         public float HasStabilizedRoof, EaveDripAmount, EaveDripDebug, EaveDelta;
+        public float EaveWindX, EaveWindZ, EaveStreamRatio, EavePad;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1376,6 +1377,9 @@ public sealed unsafe class SsgiPipeline : IDisposable
             EaveDripAmount = Math.Clamp(cfg.EaveDripAmount, 0f, 1.5f),
             EaveDelta = eaveDelta,
             EaveDripDebug = cfg.EaveDripDebug ? 1f : 0f,
+            EaveWindX = Math.Clamp(cfg.EaveWindXZ.X, -1.5f, 1.5f),
+            EaveWindZ = Math.Clamp(cfg.EaveWindXZ.Y, -1.5f, 1.5f),
+            EaveStreamRatio = Math.Clamp(cfg.EaveStreamRatio, 0f, 1f),
         });
     }
 

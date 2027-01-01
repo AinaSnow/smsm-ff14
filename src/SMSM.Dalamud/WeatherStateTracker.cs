@@ -94,6 +94,15 @@ public sealed class WeatherStateTracker
     /// <summary>Surface puddle wetness [0..1]: builds over ~4.5s in rain and evaporates slowly over ~9s after rain ends.</summary>
     public float LiveRainWetness { get; private set; }
 
+    /// <summary>r18 Roof eave drainage reserve [0..1]: builds ~3s in rain and drains ~5.5s after rain ends (stops after air rain, before ground dries).</summary>
+    public float LiveEaveDrainage { get; private set; }
+
+    /// <summary>r18 Weather-differentiated dynamic rainfall intensity [0..1] (Rain 15-65%, Showers 55-100%, Thunderstorms 35-100%).</summary>
+    public float LiveDynamicRainIntensity { get; private set; }
+
+    /// <summary>r18 Smoothed synthetic world-space wind vector XZ (magnitude 0..1) for coherent gust deflection.</summary>
+    public Vector2 LiveWindXZ { get; private set; }
+
     /// <summary>r17 Hardware-masked thin snow coverage [0..1]: builds smoothly in Snow (#15 -> 0.78) / Blizzard (#16 -> 1.0) and melts when snow stops.</summary>
     public float LiveSnowCoverage { get; private set; }
 
@@ -101,6 +110,7 @@ public sealed class WeatherStateTracker
     public float LiveGodRayWeatherFactor { get; private set; } = 1.0f;
 
     private bool _hasInitialGodRayWeather;
+    private double _weatherClock;
 
     public void Update(byte weatherId, float dt)
     {
@@ -120,6 +130,7 @@ public sealed class WeatherStateTracker
             return;
 
         var clampedDt = Math.Clamp(dt, 0f, 0.25f);
+        _weatherClock += clampedDt;
 
         // Active precipitation: rises ~2.0s (0.50/s), drops ~1.39s (0.72/s) when rain stops.
         var targetPrecip = IsRaining ? 1f : 0f;
@@ -128,6 +139,24 @@ public sealed class WeatherStateTracker
         LiveRainPrecipitation = LiveRainPrecipitation < targetPrecip
             ? Math.Min(targetPrecip, LiveRainPrecipitation + precipStep)
             : Math.Max(targetPrecip, LiveRainPrecipitation - precipStep);
+
+        // r18 Roof eave drainage: builds ~3.0s (0.33/s), drains ~5.55s (0.18/s) after rain ends.
+        var targetDrain = IsRaining ? 1f : 0f;
+        var drainRate = IsRaining ? 0.33f : 0.18f;
+        var drainStep = Math.Clamp(clampedDt * drainRate, 0f, 0.10f);
+        LiveEaveDrainage = LiveEaveDrainage < targetDrain
+            ? Math.Min(targetDrain, LiveEaveDrainage + drainStep)
+            : Math.Max(targetDrain, LiveEaveDrainage - drainStep);
+
+        // r18 Dynamic rain cadence & gusting wind vector (FPS-independent smooth filtering).
+        var dynamicTarget = WindRainPreview.At(weatherId, _weatherClock);
+        var dynRainTarget = Math.Clamp(dynamicTarget.Rain, 0f, 1f);
+        var dynRainStep = Math.Clamp(clampedDt * (dynRainTarget > LiveDynamicRainIntensity ? 0.50f : 0.72f), 0f, 0.15f);
+        LiveDynamicRainIntensity = LiveDynamicRainIntensity < dynRainTarget
+            ? Math.Min(dynRainTarget, LiveDynamicRainIntensity + dynRainStep)
+            : Math.Max(dynRainTarget, LiveDynamicRainIntensity - dynRainStep);
+        var windAlpha = 1f - MathF.Exp(-clampedDt * 1.4f);
+        LiveWindXZ = Vector2.Lerp(LiveWindXZ, dynamicTarget.WindXZ, windAlpha);
 
         // Surface wetness: builds ~4.55s (0.22/s), evaporates slowly ~9.09s (0.11/s) after rain stops.
         var targetWet = IsRaining ? 1f : 0f;
@@ -159,10 +188,14 @@ public sealed class WeatherStateTracker
         IsRaining = false;
         IsSnowing = false;
         LiveRainPrecipitation = 0f;
+        LiveEaveDrainage = 0f;
+        LiveDynamicRainIntensity = 0f;
+        LiveWindXZ = Vector2.Zero;
         LiveRainWetness = 0f;
         LiveSnowCoverage = 0f;
         LiveGodRayWeatherFactor = 1.0f;
         _hasInitialGodRayWeather = false;
+        _weatherClock = 0;
     }
 }
 

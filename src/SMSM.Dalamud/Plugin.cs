@@ -48,6 +48,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public bool IsSnowing => _weatherState.IsSnowing;
     public float LiveRainPrecipitation => _weatherState.LiveRainPrecipitation;
     public float LiveRainWetness => _weatherState.LiveRainWetness;
+    public float LiveEaveDrainage => _weatherState.LiveEaveDrainage;
+    public float LiveDynamicRainIntensity => _weatherState.LiveDynamicRainIntensity;
+    public Vector2 LiveWindXZ => _weatherState.LiveWindXZ;
     public float LiveSnowCoverage => _weatherState.LiveSnowCoverage;
     public float LiveGodRayWeatherFactor => _weatherState.LiveGodRayWeatherFactor;
     public AdaptiveToneResult CurrentAdaptiveTone => Config.AdaptiveToneEnabled
@@ -88,6 +91,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private bool _lastHoldCompare;
     private float _lastSyncedWetness = -1f;
     private float _lastSyncedPrecip = -1f;
+    private float _lastSyncedEaveDrainage = -1f;
+    private float _lastSyncedDynamicRain = -1f;
+    private Vector2 _lastSyncedWindXZ = new(float.NaN);
     private float _lastSyncedSnow = -1f;
     private float _lastSyncedGodRayWeather = -1f;
     private float _lastSyncedEorzeaHour = -1f;
@@ -250,6 +256,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                        PerfGuardThrottled != _lastPerfThrottled ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
                        MathF.Abs(LiveRainPrecipitation - _lastSyncedPrecip) > 0.01f ||
+                       (Config.EaveRainDripsEnabled && (
+                           MathF.Abs(LiveEaveDrainage - _lastSyncedEaveDrainage) > 0.01f ||
+                           MathF.Abs(LiveDynamicRainIntensity - _lastSyncedDynamicRain) > 0.01f ||
+                           float.IsNaN(_lastSyncedWindXZ.X) ||
+                           Vector2.DistanceSquared(LiveWindXZ, _lastSyncedWindXZ) > 0.0004f)) ||
                        MathF.Abs(LiveSnowCoverage - _lastSyncedSnow) > 0.01f ||
                        MathF.Abs(LiveGodRayWeatherFactor - _lastSyncedGodRayWeather) > 0.01f ||
                        ((Config.AdaptiveToneEnabled || Config.FogAutoAdaptEnabled) &&
@@ -267,6 +278,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             _lastPerfThrottled = PerfGuardThrottled;
             _lastSyncedWetness = LiveRainWetness;
             _lastSyncedPrecip = LiveRainPrecipitation;
+            _lastSyncedEaveDrainage = LiveEaveDrainage;
+            _lastSyncedDynamicRain = LiveDynamicRainIntensity;
+            _lastSyncedWindXZ = LiveWindXZ;
             _lastSyncedSnow = LiveSnowCoverage;
             _lastSyncedGodRayWeather = LiveGodRayWeatherFactor;
             _lastSyncedEorzeaHour = CurrentEorzeaHour;
@@ -824,7 +838,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             LiveSnowCoverage,
             LiveGodRayWeatherFactor,
             CurrentEorzeaHour,
-            CurrentWeatherId);
+            CurrentWeatherId,
+            LiveEaveDrainage,
+            LiveDynamicRainIntensity,
+            LiveWindXZ);
 
         studioCompute.UseWorldAnchor = (Config.StudioAnchorMode != 0 || Config.LocalMaskEnabled) && StudioAnchorWorldPos.HasValue;
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;

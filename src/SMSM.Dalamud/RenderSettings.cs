@@ -118,6 +118,8 @@ public struct StudioAtmoSettings
     // r18 Experimental 3D World-Locked Eave Rain Curtains & Falling Droplets
     public float EaveDripAmount;
     public bool EaveDripDebug;
+    public Vector2 EaveWindXZ;
+    public float EaveStreamRatio;
 
     public readonly bool NeedsPreWaterDepth =>
         DebugViewMode == 3 || SnowAccumulationAmount > 0.005f;
