@@ -7,6 +7,7 @@ namespace SMSM.Dalamud;
 public sealed unsafe partial class Dx11ShaderHook
 {
     internal RoofMapDiagnostics RoofDiagnostics { get; } = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> _roofDeferredLogged = new();
     private Hook<ClearRenderTargetViewDelegate>? _clearRtvHook;
     private Hook<ClearRenderTargetViewDelegate>? _defClearRtvHook;
 

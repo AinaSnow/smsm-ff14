@@ -44,7 +44,10 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     private const int VtblDrawAuto = 38;
     private const int VtblDrawIndexedInstancedIndirect = 39;
     private const int VtblDrawInstancedIndirect = 40;
-    private const int VtblClearRenderTargetView = 47;
+    // Verified against TerraFX.Interop.DirectX.ID3D11DeviceContext Vtbl field order (RSSetState=43,
+    // RSSetViewports=44, RSSetScissorRects=45, CopySubresourceRegion=46, CopyResource=47, ...,
+    // CopyStructureCount=49, ClearRenderTargetView=50, ClearDepthStencilView=53).
+    private const int VtblClearRenderTargetView = 50;
     private const uint IniParamsSlot = 120;
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -351,6 +354,14 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
 
         if (!_contextRoofPending.IsEmpty && _contextRoofPending.TryRemove(ctxKey, out var roofInfo))
         {
+            if (context != _immediateContext)
+            {
+                // Deferred contexts cannot be queried for bound RTV/SRV state; only count and note once per context.
+                RoofDiagnostics.NoteDeferredDraw();
+                if (_roofDeferredLogged.TryAdd(ctxKey, 1))
+                    _log.Information($"[SMSM] RoofDiag deferred weather-roof draw ctx=0x{ctxKey:X} ps={roofInfo.PsIndex} draw={RoofMapDiagnostics.DrawSlotName(drawSlot)}");
+                return;
+            }
             int vsIndex = -1;
             ID3D11VertexShader* curVs = null;
             context->VSGetShader(&curVs, null, null);

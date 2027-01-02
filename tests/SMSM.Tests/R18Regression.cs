@@ -419,8 +419,12 @@ internal static class R18Regression
             rd.ObserveUnclassifiedClear(0x5000, 1024, 1024, 34, 0, 0, 0, 0) == null &&
             rd.UnclassifiedClears == 2,
             "R2.5 roof diag logs unknown small-square clears once and ignores large targets");
-        check(rd.FormatSummary().Contains("RoofDiag summary draws=") && rd.FormatSummary().Contains("smallClears=2"),
+        check(rd.FormatSummary().Contains("RoofDiag summary draws=") && rd.FormatSummary().Contains("smallClears=2") &&
+            rd.FormatSummary().Contains("deferred=0"),
             "R2.5 roof diag summary reports counters");
+        rd.NoteDeferredDraw();
+        check(rd.DeferredRoofDraws == 1 && rd.FormatSummary().Contains("deferred=1"),
+            "R2.5 roof diag counts deferred-context roof draws");
 
         var rdCap = new RoofMapDiagnostics();
         int capLogged = 0;

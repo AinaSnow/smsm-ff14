@@ -62,7 +62,7 @@ public sealed class RoofMapDiagnostics
     private readonly HashSet<nint> _roofTargetResources = new();
     private readonly HashSet<uint> _clearColors = new();
     private readonly HashSet<(nint Resource, int Width, int Height, int Format)> _unclassifiedClears = new();
-    private long _draws, _roofTargetDraws, _rainSampleDraws, _otherDraws, _clears, _unclassifiedClearsTotal;
+    private long _draws, _roofTargetDraws, _rainSampleDraws, _otherDraws, _clears, _unclassifiedClearsTotal, _deferredRoofDraws;
     private long _loggedSignatures;
     private long _lastHeartbeatMs = -1;
     private long _lastHeartbeatDraws, _lastHeartbeatClears;
@@ -75,6 +75,12 @@ public sealed class RoofMapDiagnostics
     public long OtherDraws { get { lock (_gate) return _otherDraws; } }
     public long Clears { get { lock (_gate) return _clears; } }
     public long UnclassifiedClears { get { lock (_gate) return _unclassifiedClearsTotal; } }
+    public long DeferredRoofDraws { get { lock (_gate) return _deferredRoofDraws; } }
+
+    public void NoteDeferredDraw()
+    {
+        lock (_gate) _deferredRoofDraws++;
+    }
     public int SignatureCount { get { lock (_gate) return _signatures.Count; } }
     public int LoggedSignatureCount { get { lock (_gate) return (int)_loggedSignatures; } }
     public bool HasClear { get { lock (_gate) return _hasClear; } }
@@ -188,7 +194,7 @@ public sealed class RoofMapDiagnostics
     }
 
     private string FormatCountersLocked()
-        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
+        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws} deferred={_deferredRoofDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
 
     private static uint ColorKey(float r, float g, float b, float a)
     {
