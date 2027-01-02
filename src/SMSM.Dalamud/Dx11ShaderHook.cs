@@ -371,6 +371,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         if (_shuttingDown || _bypassAll || context == null)
             return;
 
+        EnsureHiResRoofClearedBeforeProducerDraw(context);
         var ctxKey = (nint)context;
         if (!_roofProducerPending.IsEmpty && _roofProducerPending.ContainsKey(ctxKey))
             ObserveRoofProducer(context, drawSlot);
@@ -605,6 +606,9 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     {
         if (_shuttingDown || context == null)
             return;
+
+        if (context == _immediateContext)
+            EnsureRoofProducerHooksForContext(context);
 
         var vtbl = *(void***)context;
         var a12 = (nint)vtbl[VtblDrawIndexed];
@@ -1098,6 +1102,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
             _dynamicHookDisablers.Clear();
             _hookedDrawAddrs.Clear();
             _hookedRoofBindAddrs.Clear();
+            _hookedRoofClearAddrs.Clear();
             _hookedRoofCopyAddrs.Clear();
             _hookedRoofDrawAddrs.Clear();
         }

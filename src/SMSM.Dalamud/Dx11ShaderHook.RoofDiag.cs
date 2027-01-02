@@ -11,6 +11,7 @@ public sealed unsafe partial class Dx11ShaderHook
     // Contexts whose current RTV0 is the learned native roof-map resource; consumed by the draw hooks.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> _roofProducerPending = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> _hookedRoofBindAddrs = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> _hookedRoofClearAddrs = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> _hookedRoofCopyAddrs = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> _hookedRoofDrawAddrs = new();
     private Hook<ClearRenderTargetViewDelegate>? _clearRtvHook;
@@ -351,7 +352,7 @@ public sealed unsafe partial class Dx11ShaderHook
 
     private void ObserveRoofClear(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, float* color)
     {
-        if (rtv == null) return;
+        if (rtv == null || rtv == _roofHiResRtv) return;
         try
         {
             float r = 0, g = 0, b = 0, a = 0;
@@ -373,13 +374,18 @@ public sealed unsafe partial class Dx11ShaderHook
         catch { /* diagnostics must never disturb rendering */ }
     }
 
-    private void InstallRoofClearHook()
+    private void TryHookRoofClearSlot(void** vtbl, bool isDeferred = false)
     {
-        var immAddr = (nint)(*(void***)_immediateContext)[VtblClearRenderTargetView];
-        if (immAddr != 0)
+        if (vtbl == null) return;
+        var addr = (nint)vtbl[VtblClearRenderTargetView];
+        if (addr == 0 || _hookedRoofClearAddrs.ContainsKey(addr) || _hookedRoofClearAddrs.Count >= 16)
+            return;
+        lock (_hookInstallLock)
         {
+            if (_hookedRoofClearAddrs.ContainsKey(addr) || !_hookedRoofClearAddrs.TryAdd(addr, 1))
+                return;
             Hook<ClearRenderTargetViewDelegate>? hook = null;
-            hook = _interop.HookFromAddress<ClearRenderTargetViewDelegate>(immAddr, (ctx, rtv, color) =>
+            hook = _interop.HookFromAddress<ClearRenderTargetViewDelegate>(addr, (ctx, rtv, color) =>
             {
                 Interlocked.Increment(ref _activeCallbacks);
                 try
@@ -394,33 +400,32 @@ public sealed unsafe partial class Dx11ShaderHook
                 finally { Interlocked.Decrement(ref _activeCallbacks); }
             });
             hook.Enable();
-            _clearRtvHook = hook;
+            if (!isDeferred && _clearRtvHook == null)
+            {
+                _clearRtvHook = hook;
+            }
+            else if (isDeferred && _defClearRtvHook == null)
+            {
+                _defClearRtvHook = hook;
+            }
+            else
+            {
+                _dynamicHookDisablers.Add(() => hook.Disable());
+                _dynamicHooks.Add(hook);
+                _log.Information($"[SMSM] Dynamically hooked swapped DX11 ClearRenderTargetView variant at 0x{addr:X}");
+            }
         }
+    }
+
+    private void InstallRoofClearHook()
+    {
+        TryHookRoofClearSlot(*(void***)_immediateContext, isDeferred: false);
     }
 
     private void InstallRoofClearHookForDeferred(ID3D11DeviceContext* deferredContext)
     {
-        var immAddr = (nint)(*(void***)_immediateContext)[VtblClearRenderTargetView];
-        var defAddr = (nint)(*(void***)deferredContext)[VtblClearRenderTargetView];
-        if (defAddr == 0 || defAddr == immAddr)
-            return;
-        Hook<ClearRenderTargetViewDelegate>? hook = null;
-        hook = _interop.HookFromAddress<ClearRenderTargetViewDelegate>(defAddr, (ctx, rtv, color) =>
-        {
-            Interlocked.Increment(ref _activeCallbacks);
-            try
-            {
-                if (!_shuttingDown)
-                {
-                    ObserveRoofClear(ctx, rtv, color);
-                    MirrorRoofClearToHiRes(hook!.Original, ctx, rtv, color);
-                }
-                hook!.Original(ctx, rtv, color);
-            }
-            finally { Interlocked.Decrement(ref _activeCallbacks); }
-        });
-        hook.Enable();
-        _defClearRtvHook = hook;
+        if (deferredContext == null) return;
+        TryHookRoofClearSlot(*(void***)deferredContext, isDeferred: true);
     }
 
     // Hooks OMSetRenderTargets / OMSetRenderTargetsAndUnorderedAccessViews on the immediate context vtable.
@@ -569,13 +574,14 @@ public sealed unsafe partial class Dx11ShaderHook
         }
     }
 
-    // Safety net for per-instance swapped context vtables: hook the active OMSetRenderTargets entry when unseen.
+    // Safety net for per-instance swapped context vtables: hook the active Clear/OM/RS/PS entries when unseen.
     private void EnsureRoofProducerHooksForContext(ID3D11DeviceContext* ctx)
     {
         if (ctx == null || _shuttingDown) return;
         try
         {
             var vtbl = *(void***)ctx;
+            TryHookRoofClearSlot(vtbl, isDeferred: ctx != _immediateContext);
             var omAddr = (nint)vtbl[VtblOMSetRenderTargets];
             if (omAddr != 0 && !_hookedRoofBindAddrs.ContainsKey(omAddr) && _hookedRoofBindAddrs.Count < 16)
             {
@@ -597,6 +603,30 @@ public sealed unsafe partial class Dx11ShaderHook
                         _dynamicHookDisablers.Add(() => hook.Disable());
                         _dynamicHooks.Add(hook);
                         _log.Information($"[SMSM] Dynamically hooked swapped DX11 OMSetRenderTargets variant at 0x{omAddr:X}");
+                    }
+                }
+            }
+            var omUavAddr = (nint)vtbl[VtblOMSetRenderTargetsAndUAV];
+            if (omUavAddr != 0 && !_hookedRoofBindAddrs.ContainsKey(omUavAddr) && _hookedRoofBindAddrs.Count < 16)
+            {
+                lock (_hookInstallLock)
+                {
+                    if (_hookedRoofBindAddrs.TryAdd(omUavAddr, 1))
+                    {
+                        Hook<OMSetRenderTargetsAndUavDelegate>? hook = null;
+                        hook = _interop.HookFromAddress<OMSetRenderTargetsAndUavDelegate>(omUavAddr, (c, numViews, ppRtvs, dsv, uavSlot, numUavs, ppUavs, initCounts) =>
+                        {
+                            Interlocked.Increment(ref _activeCallbacks);
+                            try
+                            {
+                                HandleRoofOmSetRenderTargetsAndUav(hook!.Original, c, numViews, ppRtvs, dsv, uavSlot, numUavs, ppUavs, initCounts);
+                            }
+                            finally { Interlocked.Decrement(ref _activeCallbacks); }
+                        });
+                        hook.Enable();
+                        _dynamicHookDisablers.Add(() => hook.Disable());
+                        _dynamicHooks.Add(hook);
+                        _log.Information($"[SMSM] Dynamically hooked swapped DX11 OMSetRenderTargetsAndUAV variant at 0x{omUavAddr:X}");
                     }
                 }
             }
@@ -641,6 +671,7 @@ public sealed unsafe partial class Dx11ShaderHook
                     Interlocked.Increment(ref _activeCallbacks);
                     try
                     {
+                        EnsureHiResRoofClearedBeforeProducerDraw(ctx);
                         if (!_shuttingDown && !_roofProducerPending.IsEmpty && _roofProducerPending.ContainsKey((nint)ctx))
                             ObserveRoofProducer(ctx, VtblDrawAuto);
                         hook!.Original(ctx);
@@ -660,6 +691,7 @@ public sealed unsafe partial class Dx11ShaderHook
                     Interlocked.Increment(ref _activeCallbacks);
                     try
                     {
+                        EnsureHiResRoofClearedBeforeProducerDraw(ctx);
                         if (!_shuttingDown && !_roofProducerPending.IsEmpty && _roofProducerPending.ContainsKey((nint)ctx))
                             ObserveRoofProducer(ctx, slot);
                         hook!.Original(ctx, args, offset);

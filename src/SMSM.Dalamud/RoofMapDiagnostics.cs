@@ -102,7 +102,7 @@ public sealed class RoofMapDiagnostics
     private readonly HashSet<(nint Resource, int Width, int Height, int Format)> _unclassifiedClears = new();
     private long _draws, _roofTargetDraws, _rainSampleDraws, _otherDraws, _clears, _unclassifiedClearsTotal, _deferredRoofDraws;
     private long _producerDraws, _producerBindsTotal, _producerCopiesTotal, _producerDeferredTotal;
-    private long _redirectBinds, _redirectClears, _redirectVpScales, _redirectScissorScales, _redirectSrvSwaps, _redirectActivations;
+    private long _redirectBinds, _redirectClears, _redirectFallbackClears, _redirectVpScales, _redirectScissorScales, _redirectSrvSwaps, _redirectActivations;
     private long _loggedSignatures, _loggedProducers, _loggedProducerBinds, _loggedProducerCopies, _loggedProducerDeferred;
     private long _lastHeartbeatMs = -1;
     private long _lastHeartbeatDraws, _lastHeartbeatClears;
@@ -123,6 +123,7 @@ public sealed class RoofMapDiagnostics
     public int LoggedProducerCount { get { lock (_gate) return (int)_loggedProducers; } }
     public long RedirectBinds { get { lock (_gate) return _redirectBinds; } }
     public long RedirectClears { get { lock (_gate) return _redirectClears; } }
+    public long RedirectFallbackClears { get { lock (_gate) return _redirectFallbackClears; } }
     public long RedirectViewportScales { get { lock (_gate) return _redirectVpScales; } }
     public long RedirectScissorScales { get { lock (_gate) return _redirectScissorScales; } }
     public long RedirectSrvSwaps { get { lock (_gate) return _redirectSrvSwaps; } }
@@ -167,6 +168,7 @@ public sealed class RoofMapDiagnostics
 
     public void NoteRedirectBind() { lock (_gate) _redirectBinds++; }
     public void NoteRedirectClear() { lock (_gate) _redirectClears++; }
+    public void NoteRedirectFallbackClear() { lock (_gate) { _redirectClears++; _redirectFallbackClears++; } }
     public void NoteRedirectViewport() { lock (_gate) _redirectVpScales++; }
     public void NoteRedirectScissor() { lock (_gate) _redirectScissorScales++; }
     public void NoteRedirectSrv() { lock (_gate) _redirectSrvSwaps++; }
@@ -371,7 +373,7 @@ public sealed class RoofMapDiagnostics
     }
 
     private string FormatCountersLocked()
-        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws} deferred={_deferredRoofDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} producer={_producerDraws} binds={_producerBindsTotal} copies={_producerCopiesTotal} producerDeferred={_producerDeferredTotal} redirect=(binds={_redirectBinds} clears={_redirectClears} vp={_redirectVpScales} scissor={_redirectScissorScales} srv={_redirectSrvSwaps} act={_redirectActivations}) lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
+        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws} deferred={_deferredRoofDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} producer={_producerDraws} binds={_producerBindsTotal} copies={_producerCopiesTotal} producerDeferred={_producerDeferredTotal} redirect=(binds={_redirectBinds} clears={_redirectClears} vp={_redirectVpScales} scissor={_redirectScissorScales} srv={_redirectSrvSwaps} act={_redirectActivations}) fbClears={_redirectFallbackClears} lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
 
     private static uint ColorKey(float r, float g, float b, float a)
     {

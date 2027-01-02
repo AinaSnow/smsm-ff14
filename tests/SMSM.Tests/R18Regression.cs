@@ -548,9 +548,45 @@ internal static class R18Regression
         rr2.NoteRedirectBind(); rr2.NoteRedirectClear(); rr2.NoteRedirectViewport(); rr2.NoteRedirectScissor(); rr2.NoteRedirectSrv(); rr2.NoteRedirectActivation(true);
         var rrSummary = rr2.FormatSummary();
         check(rrSummary.Contains("redirect=(binds=1 clears=1 vp=1 scissor=1 srv=1 act=1)") &&
-            rr2.RedirectBinds == 1 && rr2.RedirectClears == 1 && rr2.RedirectViewportScales == 1 &&
-            rr2.RedirectScissorScales == 1 && rr2.RedirectSrvSwaps == 1 && rr2.RedirectActivations == 1,
+            rrSummary.Contains("fbClears=0") &&
+            rr2.RedirectBinds == 1 && rr2.RedirectClears == 1 && rr2.RedirectFallbackClears == 0 &&
+            rr2.RedirectViewportScales == 1 && rr2.RedirectScissorScales == 1 && rr2.RedirectSrvSwaps == 1 && rr2.RedirectActivations == 1,
             "R2.7 roof diag summary reports redirect counters");
+
+        // R2.7b: Self-healing hi-res roof clear guard (protects MIN-blended 2048 target against missed ClearRenderTargetView).
+        check(RoofRedirectPlan.NeedsSelfHealingClear(true, true, true, true, clearedSinceLastConsume: false) &&
+            !RoofRedirectPlan.NeedsSelfHealingClear(true, true, true, true, clearedSinceLastConsume: true) &&
+            !RoofRedirectPlan.NeedsSelfHealingClear(false, true, true, true, clearedSinceLastConsume: false) &&
+            !RoofRedirectPlan.NeedsSelfHealingClear(true, false, true, true, clearedSinceLastConsume: false) &&
+            !RoofRedirectPlan.NeedsSelfHealingClear(true, true, false, true, clearedSinceLastConsume: false) &&
+            !RoofRedirectPlan.NeedsSelfHealingClear(true, true, true, false, clearedSinceLastConsume: false),
+            "R2.7b NeedsSelfHealingClear fires only on active immediate-context redirect when not cleared since last consume");
+
+        {
+            // Multi-frame lifecycle simulation: create+clear -> producer draws -> consumer SRV swap -> missed native clear -> fallback clear once -> normal native clear.
+            bool clearedSinceConsume = true; // EnsureRoofRedirectResources initial clear
+            check(!RoofRedirectPlan.NeedsSelfHealingClear(true, true, true, true, clearedSinceConsume),
+                "R2.7b Frame 1 initial producer draw needs no fallback clear after resource creation clear");
+            // Consumer binds 2048 SRV -> marks map consumed.
+            clearedSinceConsume = false;
+            // Frame 2: native ClearRenderTargetView missed; first producer draw self-heals, second producer draw does not re-clear.
+            bool frame2Draw1NeedsClear = RoofRedirectPlan.NeedsSelfHealingClear(true, true, true, true, clearedSinceConsume);
+            if (frame2Draw1NeedsClear) clearedSinceConsume = true;
+            bool frame2Draw2NeedsClear = RoofRedirectPlan.NeedsSelfHealingClear(true, true, true, true, clearedSinceConsume);
+            // Frame 2 consumer consumes map.
+            clearedSinceConsume = false;
+            // Frame 3: native ClearRenderTargetView runs and sets clearedSinceConsume=true before producer draw.
+            clearedSinceConsume = true;
+            bool frame3Draw1NeedsClear = RoofRedirectPlan.NeedsSelfHealingClear(true, true, true, true, clearedSinceConsume);
+            check(frame2Draw1NeedsClear && !frame2Draw2NeedsClear && !frame3Draw1NeedsClear,
+                "R2.7b multi-frame lifecycle self-heals exactly once on missed native clear and stays silent on normal clears");
+
+            rr2.NoteRedirectFallbackClear();
+            var rrAfterFb = rr2.FormatSummary();
+            check(rr2.RedirectClears == 2 && rr2.RedirectFallbackClears == 1 &&
+                rrAfterFb.Contains("clears=2") && rrAfterFb.Contains("fbClears=1"),
+                "R2.7b NoteRedirectFallbackClear increments both RedirectClears and RedirectFallbackClears in diagnostics");
+        }
 
         // R2.8: consumer-side refinement for the 2048 R16G16_UNORM roof map (eave anchor plan).
         check(RoofRedirectPlan.HiResFormatName == "R16G16_UNORM" &&

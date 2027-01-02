@@ -104,6 +104,18 @@ public static class RoofRedirectPlan
     public static bool ShouldSwapRoofSrv(bool enabled, bool redirectActive, bool srvIsRoofResource, bool srvIsHiRes)
         => enabled && !redirectActive && srvIsRoofResource && !srvIsHiRes;
 
+    /// <summary>
+    /// Returns true when a redirected producer draw is about to write (with MIN blend) into the 2048
+    /// roof target after a previous frame already consumed it, without an intervening native clear mirror.
+    /// </summary>
+    public static bool NeedsSelfHealingClear(
+        bool redirectEnabled,
+        bool redirectActive,
+        bool isImmediateContext,
+        bool hasHiResTarget,
+        bool clearedSinceLastConsume)
+        => redirectEnabled && redirectActive && isImmediateContext && hasHiResTarget && !clearedSinceLastConsume;
+
     /// <summary>Accepted roof-map capture sizes for the studio pipeline (native 256 and redirected 2048).</summary>
     public static bool IsAcceptableRoofCaptureSize(int width, int height)
         => width >= MinNativeSize && width <= MaxCaptureSize && width == height;

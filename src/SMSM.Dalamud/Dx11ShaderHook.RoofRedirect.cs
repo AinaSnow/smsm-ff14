@@ -23,6 +23,7 @@ public sealed unsafe partial class Dx11ShaderHook
     private ID3D11ShaderResourceView* _roofHiResSrv;
     private volatile bool _roofRedirectEnabled;
     private bool _roofRedirectActive;
+    private bool _roofClearedSinceConsume;
     private int _roofRedirectLogCount;
     private int _roofNativeW;
     private int _roofNativeH;
@@ -59,7 +60,12 @@ public sealed unsafe partial class Dx11ShaderHook
         uint numRects,
         RECT* pRects);
 
-    public void SetRoofHiResRedirect(bool enabled) => _roofRedirectEnabled = enabled;
+    public void SetRoofHiResRedirect(bool enabled)
+    {
+        if (enabled && !_roofRedirectEnabled)
+            _roofClearedSinceConsume = false;
+        _roofRedirectEnabled = enabled;
+    }
 
     public bool RoofHiResRedirectReady => _roofHiResRtv != null && _roofHiResSrv != null;
 
@@ -114,6 +120,7 @@ public sealed unsafe partial class Dx11ShaderHook
             // White = open sky, matching the native per-frame clear color.
             var clear = stackalloc float[4] { 1f, 1f, 1f, 1f };
             _immediateContext->ClearRenderTargetView(rtv, clear);
+            _roofClearedSinceConsume = true;
             RoofDiagnostics.NoteRoofResource((nint)tex);
             _log.Information($"[SMSM] RoofRedirect ready {RoofRedirectPlan.HiResSize}x{RoofRedirectPlan.HiResSize} {RoofRedirectPlan.HiResFormatName} tex=0x{(nint)tex:X} rtv=0x{(nint)rtv:X} srv=0x{(nint)srv:X}");
             return true;
@@ -226,9 +233,12 @@ public sealed unsafe partial class Dx11ShaderHook
             original(ctx, numViews, ppRtvs, dsv);
             return;
         }
+        if (ctx == _immediateContext)
+            EnsureRoofProducerHooksForContext(ctx);
         OnRoofRtvBind(ctx, ppRtvs[0], kind);
         if (numViews <= 8 && TryRedirectRoofRtv(ctx, ppRtvs[0], out var nativeW, out var nativeH))
         {
+            EnsureDrawHooksForContext(ctx);
             _roofNativeW = nativeW;
             _roofNativeH = nativeH;
             var count = (int)numViews;
@@ -266,9 +276,12 @@ public sealed unsafe partial class Dx11ShaderHook
             original(ctx, numViews, ppRtvs, dsv, uavStartSlot, numUavs, ppUavs, pUavInitialCounts);
             return;
         }
+        if (ctx == _immediateContext)
+            EnsureRoofProducerHooksForContext(ctx);
         OnRoofRtvBind(ctx, ppRtvs[0], "OMSetRenderTargetsAndUAV");
         if (numViews <= 8 && TryRedirectRoofRtv(ctx, ppRtvs[0], out var nativeW, out var nativeH))
         {
+            EnsureDrawHooksForContext(ctx);
             _roofNativeW = nativeW;
             _roofNativeH = nativeH;
             var count = (int)numViews;
@@ -307,7 +320,7 @@ public sealed unsafe partial class Dx11ShaderHook
     {
         if (_shuttingDown || !_roofRedirectEnabled || _roofHiResRtv == null || rtv == null || color == null)
             return;
-        if (ctx != _immediateContext)
+        if (ctx != _immediateContext || rtv == _roofHiResRtv)
             return;
         try
         {
@@ -316,7 +329,27 @@ public sealed unsafe partial class Dx11ShaderHook
             if (!RoofDiagnostics.IsRoofTargetResource(res))
                 return;
             original(ctx, _roofHiResRtv, color);
+            _roofClearedSinceConsume = true;
             RoofDiagnostics.NoteRedirectClear();
+        }
+        catch { /* redirect must never disturb rendering */ }
+    }
+
+    // Self-healing fallback: if a redirected producer draw runs after a previous frame consumed the 2048 map
+    // without an intervening native ClearRenderTargetView mirror, clear the 2048 RTV to white (open sky) first
+    // so ONE+ONE/MIN blend can never permanently ratchet stale heights across frames.
+    private void EnsureHiResRoofClearedBeforeProducerDraw(ID3D11DeviceContext* ctx)
+    {
+        if (_shuttingDown || !RoofRedirectPlan.NeedsSelfHealingClear(
+                _roofRedirectEnabled, _roofRedirectActive, ctx == _immediateContext, _roofHiResRtv != null, _roofClearedSinceConsume))
+            return;
+        try
+        {
+            var white = stackalloc float[4] { 1f, 1f, 1f, 1f };
+            // Dispatch through ctx's active vtable variant (both ObserveRoofClear & MirrorRoofClearToHiRes ignore _roofHiResRtv).
+            ctx->ClearRenderTargetView(_roofHiResRtv, white);
+            _roofClearedSinceConsume = true;
+            RoofDiagnostics.NoteRedirectFallbackClear();
         }
         catch { /* redirect must never disturb rendering */ }
     }
@@ -501,7 +534,11 @@ public sealed unsafe partial class Dx11ShaderHook
                 }
                 buf[i] = rep;
             }
-            if (swapped) RoofDiagnostics.NoteRedirectSrv();
+            if (swapped)
+            {
+                _roofClearedSinceConsume = false;
+                RoofDiagnostics.NoteRedirectSrv();
+            }
             original(ctx, startSlot + done, n, buf);
             done += n;
         }
@@ -520,6 +557,7 @@ public sealed unsafe partial class Dx11ShaderHook
     private void ReleaseRoofRedirectResources()
     {
         _roofRedirectActive = false;
+        _roofClearedSinceConsume = false;
         if (_roofHiResSrv != null) { _roofHiResSrv->Release(); _roofHiResSrv = null; }
         if (_roofHiResRtv != null) { _roofHiResRtv->Release(); _roofHiResRtv = null; }
         if (_roofHiResTex != null) { _roofHiResTex->Release(); _roofHiResTex = null; }
