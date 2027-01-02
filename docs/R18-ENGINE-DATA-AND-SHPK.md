@@ -49,7 +49,7 @@ second,zone,weather,rain,progress,stage,slot,byte_width,hash,count,v0..v15
 
 ## 2. 自建世界遮挡图（r18.5，`world_roof_compute`）
 
-**动机**：原生 `weather.shpk` 的 RoofMap 只有 256×256（约 0.22–0.28 m/texel），檐边与廊下的雨线边界粗糙；且其生成 draw 尚未定位。既然性能不是约束，直接自建高精度图：
+**动机**：原生 `weather.shpk` 的 RoofMap 只有 256×256（约 0.22–0.28 m/texel），檐边与廊下的雨线边界粗糙；其生成 draw 已定位（见 §2.1）。既然性能不是约束，直接自建高精度图：
 
 - **格式**：2048×2048 俯视网格，0.05 m/格，覆盖相机周围约 102.4 m 窗口（`WorldRoofTracker` 常量与着色器一致：`GridSize=2048, CellSize=0.05, HalfExtent=51.2`）。
 - **散射通道**（`Shaders/Source/world_roof_compute.hlsl` → `world_roof_compute.bin`）：
@@ -63,6 +63,42 @@ second,zone,weather,rain,progress,stage,slot,byte_width,hash,count,v0..v15
   - 有有效世界数据时取 **保守交集** `min(nativeOpen, wrOpen)`——深度散射只能看到可见表面，无法感知「相机在屋顶下」时的室内遮挡，因此世界图只允许收紧（把檐边切得更准），不允许放开原生图已判定的遮挡；无有效数据时回退原生结果。
 - **管线绑定**：`studio_fx` 新增 `b6 WorldRoofParams`、`t12 WorldRoofHeightTex`、`t13 WorldRoofFrameTex`；`SsgiPipeline` 在 StudioFX 之前插入散射通道（`b0` 相机快照、`b1` 世界图参数、`b2` LightDraw 快照；`t0..t2` 深度/法线/材质；`u0/u1` 高度/帧戳），调用者 CS 绑定保存/恢复窗口相应扩为 7 个 CB、14 个 SRV。
 - **开关**：配置项 `WorldRoofEnabled`（默认关），界面「风雨实验室 → 高精度世界遮挡图（r18.5 实验，0.05m/格）」，开启后显示原点/帧号/清空与重定心计数。
+
+## 2.1 原生屋顶图生成绘制定位（r18 Route A 第一步，2027-01-02）
+
+**目标**：找到写入原生屋顶图资源的全部绘制，为后续把屋顶图重定向到自建 2048×2048 RTV 做准备。诊断全部只读（`Dx11ShaderHook.RoofDiag.cs` + `RoofMapDiagnostics.cs`），不影响渲染。
+
+**原生屋顶图资源**（本次会话内指针稳定，重启游戏后会变）：
+
+- 256×256 `B8G8R8A8_UNORM`，本会话资源指针 `0x1AEE2EEB960`；雨天每帧由 `ClearRenderTargetView` 清为 `(1,1,1,1)`（约 60 次/秒 = 1 次/帧），白色表示露天。
+- `weather.shpk` 的 12 个 PS 只作为采样方读取它（`rainSample` 绘制约 60 次/秒）；屋顶图生成绘制从不经过 weather.shpk 的 PS 路径（`kind=RoofTarget` 始终为 0）。
+
+**生成绘制（只在雨天出现，晴天完全不绘制）**：写入屋顶图资源的绘制共有 4 组 PS/VS，共用同一套固定管线状态——仅 1 个 RTV（RTV0 = 屋顶图资源）、视口 1 个 256×256、无 DSV、深度关闭、混合开启 `ONE+ONE / MIN`、写掩码 15、无 GS：
+
+| PS | VS | Draw 类型 |
+| --- | --- | --- |
+| `shader/sm5/shpk/river.shpk[ps0]` | `river.shpk[vs0]` | DrawIndexed |
+| `shader/sm5/shpk/water.shpk[ps0]` | `water.shpk[vs0]` | DrawIndexed |
+| `shader/sm5/shpk/bg.shpk[ps1]` | `bg.shpk[vs2]` | DrawIndexed + DrawIndexedInstanced |
+| `shader/sm5/shpk/terrain.shpk[ps1]` | `terrain.shpk[vs2]` | DrawIndexed |
+
+- 没有副本搬运：`CopyResource` / `CopySubresourceRegion` / `ResolveSubresource` 针对屋顶图或小方形目标的计数为 0；没有延迟上下文生成绘制（`producerDeferred=0`）。
+- 即屋顶图内容 = 清屏白色 + river / water / bg / terrain 四个包用 MIN 混合写入的值，单层 256×256 顶视高度图。
+
+**检测方法**：
+
+- Hook `ID3D11DeviceContext` vtable：`OMSetRenderTargets`(33)、`OMSetRenderTargetsAndUnorderedAccessViews`(34)、`CopySubresourceRegion`(46)、`CopyResource`(47)、`ClearRenderTargetView`(50)、`ResolveSubresource`(57)、`DrawAuto`(38)、`DrawIndexedInstancedIndirect`(39)、`DrawInstancedIndirect`(40)；另对每实例/延迟上下文的独立 vtable 变体做动态 hook（`Draw`/`DrawIndexed`/`DrawIndexedInstanced`/`DrawInstanced` 复用既有绘制钩子）。
+- 判定规则：`OMSetRenderTargets` 时 RTV0 的资源是已学习的屋顶图资源，或尺寸为 128..512 的正方形（`IsSmallSquare`），即把该上下文标为 pending；随后的绘制记录 PS/VS/GS 指针、RTV0 尺寸/格式/资源、视口、DSV、混合与深度状态，并按完整签名去重（同一签名只记一次，名称变化会产生新签名）。
+- 同一检测器在雨天还会抓到另外两个小方形目标（不是屋顶图）：256×256 `0x1AEE2EECCA0`（PS `shader/sm5/posteffect/CloudShadow.shcd` + VS `shader/sm5/posteffect/VSSampling4.shcd`，Draw，混合关，每帧清为 `(1,1,0,0)`，`0x1AEE2EEC1A0` 是同色清屏的 256×256 资源）；352×352 `0x1D4379E39A0`（PS `shader/sm5/shcd/PrimitiveUIPS.shcd` + VS `PrimitiveUIVS.shcd`，DrawIndexed，`SRC_ALPHA+INV_SRC_ALPHA/ADD`，每帧清为 `(0,0,0,0)`）。
+- 雨天候选计数（含上述非屋顶图小目标）：候选 RTV 绑定约 240 次/秒，候选绘制约 4850 次/秒。
+
+**着色器命名（只读诊断）**：
+
+- `ResourceShaderScanner` 扫描 `ResourceCategory.Shader` 的全部 20 个 category map：运行时加载 60 个 `.shpk` + 203 个 `.shcd`（游戏数据共 64 个 ShaderPackage + 255 个 ShaderCode 文件），把每个 PS/VS 的 `DirectXObject` 指针登记为 `路径[psN]` / `路径[vsN]`。
+- `VertexShader` 包装体的 `DirectXObject` 在偏移 0x70，`PixelShader`/`ComputeShader` 在 0x60：`.shcd` 顶点着色器必须按 DXBC stage tag 选择布局，否则登记到无效指针（表现为 VS 永远无名）。
+- 名字表上限原为 8192，60 个 shpk 包的实际着色器对象总数超过 3 万，扫描途中被占满导致部分包（river / water / bg）没有名字——这正是早先 3 组 producer 显示未命名的原因。上限已提到 131072，并额外遍历 `Render.Manager.ShaderManager.ShaderPackageResourceHandles`（60 槽固定表）；修正后一次扫描登记 34246 个名字，4 组 producer 全部命名。
+
+**下一步**：在 `OMSetRenderTargets` / `ClearRenderTargetView` 钩子里把屋顶图资源替换为自建 2048×2048 `B8G8R8A8_UNORM` RTV（同步把视口从 256×256 换成 2048×2048），并让高分辨率屋顶图进入雨着色器消费；原生 256×256 资源保留兼容回退。
 
 ## 3. 游戏资源热挂载与自制 shpk（Penumbra 可行性）
 
