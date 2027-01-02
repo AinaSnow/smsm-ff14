@@ -69,6 +69,10 @@ cbuffer StudioAtmoParams : register(b1)
     float  EaveStreamRatio;        // r18 0..1 active rainfall curtain ratio (fades before post-rain single drips)
     float  RainHaze;
     float4 RainParams; // x: strength, y: R2 time + 1 (0 = legacy), zw: integrated wind offset
+    float  WorldRoofEnable; // r18.5 >0.5 when the self-built 2048x2048 world-anchored occlusion map is bound at t12/t13
+    float  WorldRoofEnablePad0;
+    float  WorldRoofEnablePad1;
+    float  WorldRoofEnablePad2;
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -89,6 +93,27 @@ cbuffer RoofMatrixCb : register(b4)
 cbuffer RoofMatParamCb : register(b5)
 {
     float4 RoofMatParam[4]; // FF14 weather.shpk g_MaterialParam (row 3 .xy selects active roof channels)
+}
+
+// r18.5 Self-built world-anchored top-down occlusion map parameters (layout shared with world_roof_compute.hlsl b1).
+cbuffer WorldRoofParams : register(b6)
+{
+    float WorldRoofInvW;
+    float WorldRoofInvH;
+    float WorldRoofCellSize;
+    float WorldRoofHalfExtent;
+    float WorldRoofOriginX;
+    float WorldRoofOriginZ;
+    float WorldRoofHeightBias;
+    float WorldRoofMaxAge;
+    float WorldRoofGridSize;
+    float WorldRoofMaxDist;
+    float WorldRoofHasMaterial;
+    float WorldRoofPad2;
+    uint  WorldRoofFrame;
+    uint  WorldRoofPad3;
+    uint  WorldRoofPad4;
+    uint  WorldRoofPad5;
 }
 
 struct Ff14ShaderTypeParam
@@ -120,6 +145,8 @@ Texture3D<float4> FroxelTex         : register(t7); // r16 160x90x64 3D Froxel v
 Texture2D<float4> RoofMapTex        : register(t8); // r16 FF14 native weather.shpk g_RoofSampler.T (3D top-down roof map)
 Texture2D<float4> DepthWithWaterTex : register(t9); // r17 FF14 native character.shpk g_SamplerDepthWithWater (water surface exclusion!)
 Texture2D<float4> StabilizedRoofTex : register(t10); // r17 half-res temporally stabilized RoofMap (r=open, g=edgeFade, b=dist, a=valid)
+Texture2D<float>  WorldRoofHeightTex : register(t12); // r18.5 self-built world-anchored top-down height (worldY + bias)
+Texture2D<uint>   WorldRoofFrameTex  : register(t13); // r18.5 freshness frame stamp (0 = never written, stale > MaxAge)
 SamplerState LinearClamp            : register(s0);
 
 struct DecodedMaterial
@@ -458,16 +485,59 @@ bool WorldToRoofCoord(float3 wp, out float3 rCoord)
     return all(rCoord.xy > 0.02) && all(rCoord.xy < 0.98);
 }
 
+// r18.5: Sample the self-built world-anchored occlusion map.
+// Returns 1.0 (open) with valid=0 when disabled or no fresh cell exists (caller keeps native RoofMap).
+// Returns 0..1 openness from a 5-tap cross of world-space roof height above pos.y.
+float WorldRoofOpen(float3 pos, out float valid)
+{
+    valid = 0.0;
+    if (WorldRoofEnable < 0.5 || WorldRoofFrame == 0u)
+        return 1.0;
+    int grid = (int)WorldRoofGridSize;
+    int2 c = (int2)floor((pos.xz - float2(WorldRoofOriginX, WorldRoofOriginZ)) / WorldRoofCellSize);
+    int2 offsets[5] = { int2(0, 0), int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+    float sum = 0.0;
+    float cnt = 0.0;
+    [unroll] for (int i = 0; i < 5; i++)
+    {
+        int2 q = c + offsets[i];
+        if (any(q < 0) || any(q >= grid))
+            continue;
+        uint f = WorldRoofFrameTex.Load(int3(q, 0));
+        if (f == 0u || f > WorldRoofFrame || (WorldRoofFrame - f) > (uint)WorldRoofMaxAge)
+            continue;
+        float h = WorldRoofHeightTex.Load(int3(q, 0)) - WorldRoofHeightBias;
+        sum += 1.0 - smoothstep(0.05, 0.30, h - pos.y);
+        cnt += 1.0;
+    }
+    if (cnt < 0.5)
+        return 1.0;
+    valid = 1.0;
+    return sum / cnt;
+}
+
 float RainExposure(float3 pos)
 {
+    float nativeOpen = 0.0;
     float3 rc;
-    if (!WorldToRoofCoord(pos, rc)) return 0;
-    float2 r = clamp(RoofMapTex.SampleLevel(LinearClamp, rc.xy, 0).xy, 0.0001, 0.9999);
-    float2 decoded = 0.5 - log2(1.0 / r - 1.0) * 0.069315;
-    float2 weights = RoofMatParam[3].xy;
-    float z = dot(weights, weights) > 1e-4 ? dot(weights, decoded) : decoded.x;
-    float edge = 0.5 - max(abs(rc.x - 0.5), abs(rc.y - 0.5));
-    return smoothstep(-0.002, 0.008, z - rc.z) * smoothstep(0.02, 0.09, edge);
+    if (WorldToRoofCoord(pos, rc))
+    {
+        float2 r = clamp(RoofMapTex.SampleLevel(LinearClamp, rc.xy, 0).xy, 0.0001, 0.9999);
+        float2 decoded = 0.5 - log2(1.0 / r - 1.0) * 0.069315;
+        float2 weights = RoofMatParam[3].xy;
+        float z = dot(weights, weights) > 1e-4 ? dot(weights, decoded) : decoded.x;
+        float edge = 0.5 - max(abs(rc.x - 0.5), abs(rc.y - 0.5));
+        nativeOpen = smoothstep(-0.002, 0.008, z - rc.z) * smoothstep(0.02, 0.09, edge);
+    }
+    float wrValid;
+    float wrOpen = WorldRoofOpen(pos, wrValid);
+    if (wrValid > 0.5)
+    {
+        // Conservative fusion: the native map records occluded roofs that depth scatter cannot see,
+        // so the fine 0.05 m world map can only tighten (never open up) the native result.
+        return min(nativeOpen, wrOpen);
+    }
+    return nativeOpen;
 }
 
 // Two intersecting sets of world planes. Vertical motion advances the particle

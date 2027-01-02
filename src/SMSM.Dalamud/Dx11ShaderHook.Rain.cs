@@ -90,22 +90,32 @@ public sealed unsafe partial class Dx11ShaderHook
 
     private void ObserveRainDraw(ID3D11DeviceContext* ctx, int slot, long count, long instances, long offset = -1)
     {
-        if (_shuttingDown || RainDraws.Active is not { } run || !run.Bound((nint)ctx, out var bind)) return;
+        if (_shuttingDown || ctx == null) return;
+        var run = RainDraws.Active;
+        var engine = EngineData.Active;
+        if (run == null && engine == null) return;
         try
         {
             if (ctx != _immediateContext)
             {
                 // Recording is not execution. Never use Get* on a deferred context here.
-                run.Record(bind, false, slot, count, instances, offset, default);
+                if (run != null && run.Bound((nint)ctx, out var deferredBind))
+                    run.Record(deferredBind, false, slot, count, instances, offset, default);
                 return;
             }
             ID3D11PixelShader* ps = null;
             ctx->PSGetShader(&ps, null, null);
-            if (ps == null) { Interlocked.Increment(ref run.Mismatches); return; }
+            if (ps == null) { if (run != null) Interlocked.Increment(ref run.Mismatches); return; }
             try
             {
-                if (!_rainPs.TryGetValue((nint)ps, out int index) || index != bind.Ps ||
-                    !_weatherRoofPsMap.TryGetValue((nint)ps, out var info))
+                bool isRain = _rainPs.TryGetValue((nint)ps, out int index);
+                if (isRain && engine != null)
+                {
+                    try { SampleEngineBuffers(ctx, EngineData); }
+                    catch { Interlocked.Increment(ref engine.Errors); }
+                }
+                if (run == null || !run.Bound((nint)ctx, out var bind)) return;
+                if (!isRain || index != bind.Ps || !_weatherRoofPsMap.TryGetValue((nint)ps, out var info))
                 {
                     Interlocked.Increment(ref run.Mismatches);
                     return;
@@ -114,7 +124,7 @@ public sealed unsafe partial class Dx11ShaderHook
             }
             finally { ps->Release(); }
         }
-        catch { Interlocked.Increment(ref run.Errors); }
+        catch { if (run != null) Interlocked.Increment(ref run.Errors); }
     }
 
     private RainDrawProbe.State ReadRainState(ID3D11DeviceContext* ctx, uint roofSlot)

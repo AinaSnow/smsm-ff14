@@ -123,6 +123,7 @@ public struct StudioAtmoSettings
     public float RainHaze, RainCurtain;
     public float LayerRain, LayerTime;
     public Vector2 LayerOffset;
+    public bool WorldRoofEnabled; // r18.5 self-built 2048x2048 world-anchored occlusion map (refines RainExposure)
 
     public readonly bool NeedsPreWaterDepth =>
         DebugViewMode == 3 || SnowAccumulationAmount > 0.005f;
@@ -138,6 +139,7 @@ public struct StudioAtmoSettings
         LensRainAmount > 0.005f ||
         SnowAccumulationAmount > 0.005f ||
         RainHaze > 0.005f || RainCurtain > 0.005f ||
+        WorldRoofEnabled ||
         EaveDripAmount > 0.005f ||
         EaveDripDebug ||
         LocalMaskEnabled ||

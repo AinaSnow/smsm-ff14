@@ -292,5 +292,73 @@ internal static class R18Regression
             "R2.2 E-mode combines 3D layered rain, eave drips, and courtyard veil");
         complete.MarkCustom(2020);
         check(complete.CanHide(2090) && !complete.CanHide(2101), "R2.2 E-mode 80ms stale fallback");
+
+        // R2.3: Read-only engine constant buffer probe (weather.shpk VS b0..b5 / PS b0..b2).
+        var engine = new EngineDataProbe.Session();
+        engine.Tick(new(614, 8, 0.5f, 1f));
+        check(engine.Due(0, 0, 0) && engine.Due(0, 5, 0) && engine.Due(1, 2, 0) &&
+            !engine.Due(0, 6, 0) && !engine.Due(1, 3, 0) && !engine.Due(2, 0, 0) && !engine.Due(-1, 0, 0),
+            "R2.3 engine probe slot bounds");
+        var raw = new byte[64];
+        BitConverter.TryWriteBytes(raw.AsSpan(0, 4), 1.5f);
+        check(!engine.Record(1, 3, 64, raw, 0) && !engine.Record(0, 0, 0, raw, 0) && !engine.Record(0, 0, 64, ReadOnlySpan<byte>.Empty, 0),
+            "R2.3 engine probe rejects invalid stage, slot, width and empty data");
+        check(engine.Record(0, 0, 64, raw, 0), "R2.3 engine probe records first sample");
+        check(!engine.Record(0, 0, 64, raw, 100) && !engine.Due(0, 0, 249), "R2.3 engine probe throttles per stage slot");
+        check(engine.Due(0, 1, 0) && engine.Record(0, 1, 16, raw.AsSpan(0, 16), 0), "R2.3 engine probe throttle is per slot");
+        check(engine.Record(0, 0, 64, raw, 250), "R2.3 engine probe re-samples after throttle");
+        engine.Tick(new(614, 8, 0.5f, 1f));
+        check(engine.RowCount == 3 && engine.Samples == 3, "R2.3 engine probe dedupes identical samples within one second");
+        engine.Close();
+        check(!engine.Record(0, 0, 64, raw, 5000) && !engine.Due(0, 0, 5000), "R2.3 engine probe closed rejects samples");
+        using var engineOut = new StringWriter();
+        engine.WriteCsv(engineOut);
+        var engineRows = engineOut.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => x.Split(',')).ToArray();
+        check(engineRows.All(x => x.Length == 10 + EngineDataProbe.FloatCount) && engineRows.Any(x => x[5] == "-1" && x[2] == "8"),
+            "R2.3 engine CSV schema and environment row");
+        check(engineRows.Any(x => x[5] == "0" && x[6] == "0" && x[7] == "64" && x[9] == "2" && x[10] == "1.5" && x[25] == "0"),
+            "R2.3 engine CSV values and repeat count");
+        check(engineRows.Any(x => x[5] == "0" && x[6] == "1" && x[7] == "16" && x[9] == "1" && x[11] == "0" && x[13] == "0"),
+            "R2.3 engine CSV short buffer pads remaining floats");
+        var outer = new EngineDataProbe();
+        outer.Start(Path.GetTempPath());
+        outer.Tick(new(614, 8, 0.5f, 1f));
+        check(outer.Active != null && !outer.Failed, "R2.3 engine probe start begins session");
+        outer.Stop();
+        check(outer.Active == null && outer.Saving, "R2.3 engine probe stop exports asynchronously");
+        for (int i = 0; i < 500 && outer.Saving; i++) Thread.Sleep(10);
+        outer.Tick(default);
+        check(outer.LastPath != null && File.Exists(outer.LastPath) && outer.Status == "已导出", "R2.3 engine probe writes CSV file");
+        if (outer.LastPath != null) File.Delete(outer.LastPath);
+
+        // R2.4: Self-built world-anchored occlusion map tracker (r18.5).
+        var wr = new WorldRoofTracker();
+        var wr1 = wr.BeginFrame(100f, 200f);
+        check(wr1.Ready && wr1.Clear && wr1.Recentered && wr1.Frame == 1 &&
+            wr1.OriginX == 100f - WorldRoofTracker.HalfExtent && wr1.OriginZ == 200f - WorldRoofTracker.HalfExtent,
+            "R2.4 world roof first frame recenters and clears");
+        var wr2 = wr.BeginFrame(105f, 210f);
+        check(!wr2.Clear && !wr2.Recentered && wr2.Frame == 2 && wr2.OriginX == wr1.OriginX && wr2.OriginZ == wr1.OriginZ,
+            "R2.4 world roof keeps origin inside recenter distance");
+        var farX = 100f + WorldRoofTracker.RecenterDistance + 0.5f;
+        var wr3 = wr.BeginFrame(farX, 200f);
+        check(wr3.Clear && wr3.Recentered && wr3.OriginX == farX - WorldRoofTracker.HalfExtent &&
+            wr3.OriginZ == 200f - WorldRoofTracker.HalfExtent,
+            "R2.4 world roof recenters beyond recenter distance");
+        var wr4 = wr.BeginFrame(farX, 200f);
+        check(!wr4.Clear && !wr4.Recentered && wr4.Frame == 4, "R2.4 world roof no clear after recenter");
+        wr.NotifyCameraCut();
+        var wr5 = wr.BeginFrame(farX, 200f);
+        check(wr5.Clear && wr5.Recentered, "R2.4 world roof camera cut clears and recenters");
+        wr.Invalidate();
+        check(!wr.HasOrigin, "R2.4 world roof invalidate drops origin");
+        var wr6 = wr.BeginFrame(0f, 0f);
+        check(wr6.Clear && wr6.Recentered && wr6.OriginX == -WorldRoofTracker.HalfExtent &&
+            wr6.OriginZ == -WorldRoofTracker.HalfExtent,
+            "R2.4 world roof re-origins after invalidate");
+        check(WorldRoofTracker.GridSize == 2048 && Math.Abs(WorldRoofTracker.CellSize - 0.05f) < 1e-6f &&
+            Math.Abs(WorldRoofTracker.HalfExtent - 51.2f) < 1e-4f,
+            "R2.4 world roof grid constants match shader (2048 x 0.05 m)");
     }
 }

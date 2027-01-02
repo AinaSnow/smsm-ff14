@@ -51,6 +51,7 @@ public unsafe class ProbeHost
     private bool _hasFrameworkCameraPose;
     private CameraPoseSample _lastFrameworkCameraPose;
     private TemporalHistoryTracker _historyTracker = new();
+    private WorldRoofTracker _worldRoofTracker = new();
     private struct ID3D11DeviceContext { public void PSSetShaderResources(int slot, int count, int** srv) {} }
     private struct ID3D11PixelShader {}
     private struct ID3D11ClassInstance {}

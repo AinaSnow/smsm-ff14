@@ -42,6 +42,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Live environment & target tracking telemetry
     public float CurrentEorzeaHour { get; private set; } = 12f;
     internal void StartRainDraws() => ShaderHook.RainDraws.Start(Path.Combine(_pluginInterface.ConfigDirectory.FullName, "RainR0"));
+    internal void StartEngineData() => ShaderHook.EngineData.Start(Path.Combine(_pluginInterface.ConfigDirectory.FullName, "EngineData"));
     internal string? RainTrialBlock =>
         !ShaderHook.IsInitialized || !ShaderHook.RainPairReady ? "天气包未匹配，保持原生" :
         CurrentTerritoryId != 614 || CurrentWeatherId is not (7 or 8 or 10) ? "仅限延夏，雨 7 / 暴雨 8 / 雷雨 10" :
@@ -320,6 +321,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             draws.Tick(new(CurrentTerritoryId, env == null ? -1 : env->ActiveWeather,
                 env == null ? float.NaN : env->EnvState.Rain, env == null ? float.NaN : env->TransitionProgress,
                 ShaderHook.Ssgi.HasRoofMap ? ShaderHook.Ssgi.RoofMissedFrames : -1, ShaderHook.RainBypass, ShaderHook.ToneExecImmCount));
+        var engineData = ShaderHook.EngineData;
+        if (engineData.Active != null || engineData.Saving)
+            engineData.Tick(new(CurrentTerritoryId, env == null ? -1 : env->ActiveWeather,
+                env == null ? float.NaN : env->EnvState.Rain, env == null ? float.NaN : env->TransitionProgress));
         if (env == null)
         {
             ShaderHook.Ssgi.SetTrial(null);
@@ -1125,6 +1130,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         _windowSystem.RemoveAllWindows();
         ShaderHook.Ssgi.SetTrial(null);
         ShaderHook.RainDraws.Stop();
+        ShaderHook.EngineData.Stop();
         ShaderHook.Dispose();
     }
 }

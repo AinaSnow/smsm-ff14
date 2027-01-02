@@ -203,6 +203,8 @@ public sealed class Configuration : IPluginConfiguration
     public float RainHazeStrength { get; set; } = 0.75f;
     public bool EaveRainDripsEnabled { get; set; } = false;
     public float EaveRainDripStrength { get; set; } = 0.85f;
+    // r18.5 Self-built 2048x2048 world-anchored occlusion map (0.05 m cells; refines native 256x256 RoofMap)
+    public bool WorldRoofEnabled { get; set; } = false;
 
     // r17 4-Pillar Hardware-Masked Physical Thin Snow (RoofMap + MatID>=128 + PreWaterDepth + Slope)
     public bool AutoSnowAccumulationEnabled { get; set; } = true;
@@ -372,6 +374,7 @@ public sealed class Configuration : IPluginConfiguration
         LensRaindropStrength = 0.60f;
         RainHazeEnabled = false;
         EaveRainDripsEnabled = false;
+        WorldRoofEnabled = false;
         RainCurtainStrength = 0.85f;
         RainHazeStrength = 0.75f;
         EaveRainDripStrength = 0.85f;
@@ -457,6 +460,7 @@ public sealed class Configuration : IPluginConfiguration
         LensRaindropsEnabled = false;
         RainHazeEnabled = false;
         EaveRainDripsEnabled = false;
+        WorldRoofEnabled = false;
         AutoSnowAccumulationEnabled = false;
         ManualSnowCoverage = 0.0f;
         ObjectMotionBlurEnabled = false;

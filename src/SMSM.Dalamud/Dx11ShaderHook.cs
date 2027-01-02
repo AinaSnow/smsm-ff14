@@ -1018,7 +1018,11 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         _psSetShaderHook = null;
         _createPsHook = null;
 
-        if (Volatile.Read(ref _activeCallbacks) == 0) ReleaseRainBlend();
+        if (Volatile.Read(ref _activeCallbacks) == 0)
+        {
+            ReleaseRainBlend();
+            ReleaseEngineData();
+        }
         Ssgi.Dispose();
 
         _pointerMap.Clear();

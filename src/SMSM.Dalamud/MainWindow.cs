@@ -1439,6 +1439,29 @@ public sealed class MainWindow : Window
                 }
                 ImGui.TreePop();
             }
+            var engine = hook.EngineData;
+            if (ImGui.TreeNode(engine.Active != null ? "引擎内部数据探针 · 采集中###EngineData" : "引擎内部数据探针（常量缓冲）###EngineData"))
+            {
+                ImGui.TextWrapped("只读采样天气着色器绑定的常量缓冲（VS b0–b5 / PS b0–b2，每槽 250ms 一次，前 64 字节），不改变渲染。2 分钟自动导出，可提前结束。");
+                ImGui.TextUnformatted(engine.Status);
+                if (engine.Active is { } engineRun)
+                {
+                    ImGui.TextUnformatted($"{engineRun.Second} / {EngineDataProbe.Duration} 秒   采样 {engineRun.Samples}   行 {engineRun.RowCount}   异常 {engineRun.Errors}");
+                    if (ImGui.Button("停止并导出引擎数据")) engine.Stop();
+                }
+                else if (engine.Failed)
+                {
+                    if (ImGui.Button("重试导出引擎数据")) engine.Retry();
+                }
+                else if (!engine.Saving && hook.IsInitialized && ImGui.Button("开始采集引擎数据"))
+                    _plugin.StartEngineData();
+                if (engine.LastPath is { } engineCsv)
+                {
+                    ImGui.TextWrapped(engineCsv);
+                    if (ImGui.Button("复制引擎数据文件路径")) ImGui.SetClipboardText(engineCsv);
+                }
+                ImGui.TreePop();
+            }
             var probe = _plugin.RainProbe;
             if (ImGui.TreeNode(probe.Recording ? "原生雨量探针 · 采集中###RainProbe" : "原生雨量探针###RainProbe"))
             {
@@ -1509,6 +1532,17 @@ public sealed class MainWindow : Window
                     _plugin.EaveDripDebugPreview = eaveDbg;
                     prefChanged = true;
                 }
+                ImGui.Unindent(12f);
+            }
+            var worldRoofOn = config.WorldRoofEnabled;
+            if (ImGui.Checkbox("高精度世界遮挡图（r18.5 实验，0.05m/格）", ref worldRoofOn)) { config.WorldRoofEnabled = worldRoofOn; changed = true; }
+            HelpMark("自建 2048×2048 世界锚定俯视高度图（约 102 米窗口），每帧把当前可见的屋顶/地面写入 0.05 米网格，雨天时与原生 256×256 屋顶图取保守交集（只收紧不放开），细化檐边与廊下的雨线边界。");
+            if (config.WorldRoofEnabled)
+            {
+                ImGui.Indent(12f);
+                ImGui.TextColored(MutedCol, $"世界遮挡图：{hook.Ssgi.WorldRoofInfo}");
+                if (!hook.Ssgi.IsWorldRoofReady)
+                    ImGui.TextColored(MutedCol, "world_roof_compute.bin 未加载。");
                 ImGui.Unindent(12f);
             }
             ImGui.EndDisabled();

@@ -197,6 +197,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             LayerRain = liveDynamicRain,
             EaveStreamRatio = Math.Clamp(Math.Max(config.SsrManualWetness,
                 activePrecip * (0.65f * liveDynamicRain + 0.35f * liveEaveDrainage)), 0f, 1f),
+            WorldRoofEnabled = active && config.WorldRoofEnabled && !dutyReduceHeavyFx,
         };
 
         bloomCompute = new BloomSettings

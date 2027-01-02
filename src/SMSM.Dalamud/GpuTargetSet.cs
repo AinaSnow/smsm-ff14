@@ -122,6 +122,15 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private ID3D11Texture2D* _roofHistoryTex;
     private ID3D11ShaderResourceView* _roofHistorySrv;
 
+    // r18.5 Self-built world-anchored top-down occlusion map (2048x2048 R32: height + freshness frame).
+    public const uint WorldRoofGrid = 2048;
+    private ID3D11Texture2D* _worldRoofHeightTex;
+    private ID3D11UnorderedAccessView* _worldRoofHeightUav;
+    private ID3D11ShaderResourceView* _worldRoofHeightSrv;
+    private ID3D11Texture2D* _worldRoofFrameTex;
+    private ID3D11UnorderedAccessView* _worldRoofFrameUav;
+    private ID3D11ShaderResourceView* _worldRoofFrameSrv;
+
     private ID3D11SamplerState* _linearClampSampler;
     private ID3D11Texture2D* _fallbackTex;
     private ID3D11ShaderResourceView* _fallbackSrv;
@@ -157,6 +166,12 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     public ID3D11Texture2D* RoofHistoryTex => _roofHistoryTex;
     public ID3D11ShaderResourceView* RoofHistorySrv => _roofHistorySrv;
     public bool HasRoofTemporalTarget => _roofTemporal.IsAllocated || _roofHistoryTex != null || _roofHistorySrv != null;
+    public bool HasWorldRoofTarget => _worldRoofHeightTex != null && _worldRoofHeightUav != null && _worldRoofHeightSrv != null &&
+                                      _worldRoofFrameTex != null && _worldRoofFrameUav != null && _worldRoofFrameSrv != null;
+    public ID3D11ShaderResourceView* WorldRoofHeightSrv => _worldRoofHeightSrv;
+    public ID3D11ShaderResourceView* WorldRoofFrameSrv => _worldRoofFrameSrv;
+    public ID3D11UnorderedAccessView* WorldRoofHeightUav => _worldRoofHeightUav;
+    public ID3D11UnorderedAccessView* WorldRoofFrameUav => _worldRoofFrameUav;
     public ID3D11SamplerState* LinearClampSampler => _linearClampSampler;
     public ID3D11ShaderResourceView* FallbackSrv => _fallbackSrv;
     public ID3D11UnorderedAccessView* FroxelUav => _froxelUav;
@@ -319,6 +334,96 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         _roofTemporal.Release();
         _roofHistWidth = 0;
         _roofHistHeight = 0;
+    }
+
+    public bool EnsureWorldRoof()
+    {
+        if (HasWorldRoofTarget) return true;
+        if (_device == null) return false;
+        ReleaseWorldRoof();
+        if (!CreateTypedR32Target(WorldRoofGrid, WorldRoofGrid, DXGI_FORMAT.DXGI_FORMAT_R32_FLOAT,
+                out _worldRoofHeightTex, out _worldRoofHeightUav, out _worldRoofHeightSrv) ||
+            !CreateTypedR32Target(WorldRoofGrid, WorldRoofGrid, DXGI_FORMAT.DXGI_FORMAT_R32_UINT,
+                out _worldRoofFrameTex, out _worldRoofFrameUav, out _worldRoofFrameSrv))
+        {
+            ReleaseWorldRoof();
+            return false;
+        }
+        return true;
+    }
+
+    // R32_TYPELESS texture with an R32_UINT UAV (InterlockedMax) and a typed SRV (R32_FLOAT or R32_UINT).
+    private bool CreateTypedR32Target(uint width, uint height, DXGI_FORMAT srvFormat,
+        out ID3D11Texture2D* tex, out ID3D11UnorderedAccessView* uav, out ID3D11ShaderResourceView* srv)
+    {
+        tex = null;
+        uav = null;
+        srv = null;
+        var desc = new D3D11_TEXTURE2D_DESC
+        {
+            Width = width,
+            Height = height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R32_TYPELESS,
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS),
+        };
+        ID3D11Texture2D* t = null;
+        if (_device->CreateTexture2D(&desc, null, &t).FAILED || t == null)
+            return false;
+
+        var uavDesc = new D3D11_UNORDERED_ACCESS_VIEW_DESC
+        {
+            Format = DXGI_FORMAT.DXGI_FORMAT_R32_UINT,
+            ViewDimension = D3D11_UAV_DIMENSION.D3D11_UAV_DIMENSION_TEXTURE2D,
+        };
+        uavDesc.Anonymous.Texture2D.MipSlice = 0;
+        ID3D11UnorderedAccessView* u = null;
+        if (_device->CreateUnorderedAccessView((ID3D11Resource*)t, &uavDesc, &u).FAILED || u == null)
+        {
+            t->Release();
+            return false;
+        }
+
+        var srvDesc = new D3D11_SHADER_RESOURCE_VIEW_DESC
+        {
+            Format = srvFormat,
+            ViewDimension = D3D_SRV_DIMENSION.D3D_SRV_DIMENSION_TEXTURE2D,
+        };
+        srvDesc.Anonymous.Texture2D.MostDetailedMip = 0;
+        srvDesc.Anonymous.Texture2D.MipLevels = 1;
+        ID3D11ShaderResourceView* s = null;
+        if (_device->CreateShaderResourceView((ID3D11Resource*)t, &srvDesc, &s).FAILED || s == null)
+        {
+            u->Release();
+            t->Release();
+            return false;
+        }
+
+        tex = t;
+        uav = u;
+        srv = s;
+        return true;
+    }
+
+    public void ClearWorldRoof(ID3D11DeviceContext* context)
+    {
+        if (context == null || !HasWorldRoofTarget) return;
+        uint* zeros = stackalloc uint[4] { 0, 0, 0, 0 };
+        context->ClearUnorderedAccessViewUint(_worldRoofHeightUav, zeros);
+        context->ClearUnorderedAccessViewUint(_worldRoofFrameUav, zeros);
+    }
+
+    public void ReleaseWorldRoof()
+    {
+        if (_worldRoofHeightSrv != null) { _worldRoofHeightSrv->Release(); _worldRoofHeightSrv = null; }
+        if (_worldRoofHeightUav != null) { _worldRoofHeightUav->Release(); _worldRoofHeightUav = null; }
+        if (_worldRoofHeightTex != null) { _worldRoofHeightTex->Release(); _worldRoofHeightTex = null; }
+        if (_worldRoofFrameSrv != null) { _worldRoofFrameSrv->Release(); _worldRoofFrameSrv = null; }
+        if (_worldRoofFrameUav != null) { _worldRoofFrameUav->Release(); _worldRoofFrameUav = null; }
+        if (_worldRoofFrameTex != null) { _worldRoofFrameTex->Release(); _worldRoofFrameTex = null; }
     }
 
     public bool EnsureFroxelVolume()
@@ -656,6 +761,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         ReleaseSsgiHalfRes();
         ReleaseSsrTemporal();
         ReleaseRoofTemporal();
+        ReleaseWorldRoof();
         ReleaseFroxelVolume();
         _dof.Release();
         _dofSmooth.Release();

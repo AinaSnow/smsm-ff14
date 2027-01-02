@@ -17,11 +17,13 @@
     <Compile Include="..\..\src\SMSM.Dalamud\IniParamsState.cs" Link="Shared\IniParamsState.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\WeatherProbe.cs" Link="Shared\WeatherProbe.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\RainDrawProbe.cs" Link="Shared\RainDrawProbe.cs" />
+    <Compile Include="..\..\src\SMSM.Dalamud\EngineDataProbe.cs" Link="Shared\EngineDataProbe.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\RainTrial.cs" Link="Shared\RainTrial.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\WindRainPreview.cs" Link="Shared\WindRainPreview.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\WeatherStateTracker.cs" Link="Shared\WeatherStateTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\PreWaterDepthTracker.cs" Link="Shared\PreWaterDepthTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\RoofTemporalTracker.cs" Link="Shared\RoofTemporalTracker.cs" />
+    <Compile Include="..\..\src\SMSM.Dalamud\WorldRoofTracker.cs" Link="Shared\WorldRoofTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\TemporalHistoryTracker.cs" Link="Shared\TemporalHistoryTracker.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\PresetRuleEvaluator.cs" Link="Shared\PresetRuleEvaluator.cs" />
     <Compile Include="..\..\src\SMSM.Dalamud\DxbcInspector.cs" Link="Shared\DxbcInspector.cs" />
