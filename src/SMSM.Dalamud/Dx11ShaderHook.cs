@@ -44,6 +44,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     private const int VtblDrawAuto = 38;
     private const int VtblDrawIndexedInstancedIndirect = 39;
     private const int VtblDrawInstancedIndirect = 40;
+    private const int VtblClearRenderTargetView = 47;
     private const uint IniParamsSlot = 120;
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -106,7 +107,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     private readonly ConcurrentDictionary<nint, (uint VelSlot, int PrevDepthSlot, string Source)> _contextVelocityPending = new();
     private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot)> _weatherRoofPsMap = new();
     private readonly ConcurrentDictionary<nint, uint> _weatherRoofVsSlotMap = new();
-    private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot)> _contextRoofPending = new();
+    private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot, int PsIndex)> _contextRoofPending = new();
 
     private ID3D11Device* _device;
     private ID3D11DeviceContext* _immediateContext;
@@ -334,12 +335,12 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
             else if (_weatherRoofPsMap.TryGetValue(ptr, out var roofInfo))
             {
                 EnsureDrawHooksForContext(context);
-                _contextRoofPending[ctxKey] = roofInfo;
+                _contextRoofPending[ctxKey] = (roofInfo.RoofSrvSlot, roofInfo.MatCbSlot, _rainPs.TryGetValue(ptr, out var psIndex) ? psIndex : -1);
             }
         }
     }
 
-    private void TryCaptureVelocityOnBeforeDraw(ID3D11DeviceContext* context)
+    private void TryCaptureVelocityOnBeforeDraw(ID3D11DeviceContext* context, int drawSlot = 0)
     {
         if (_shuttingDown || _bypassAll || context == null)
             return;
@@ -350,6 +351,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
 
         if (!_contextRoofPending.IsEmpty && _contextRoofPending.TryRemove(ctxKey, out var roofInfo))
         {
+            int vsIndex = -1;
             ID3D11VertexShader* curVs = null;
             context->VSGetShader(&curVs, null, null);
             if (curVs != null)
@@ -357,12 +359,24 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 try
                 {
                     if (_weatherRoofVsSlotMap.TryGetValue((nint)curVs, out var vsSlot))
+                    {
+                        vsIndex = _rainVs.TryGetValue((nint)curVs, out var vsIdx) ? vsIdx : -1;
+                        ObserveRoofDiag(context, roofInfo.PsIndex, vsIndex, drawSlot, roofInfo.RoofSrvSlot);
                         Ssgi.CaptureRoofMapOnRenderThread(context, roofInfo.RoofSrvSlot, roofInfo.MatCbSlot, vsSlot);
+                    }
+                    else
+                    {
+                        ObserveRoofDiag(context, roofInfo.PsIndex, vsIndex, drawSlot, roofInfo.RoofSrvSlot);
+                    }
                 }
                 finally
                 {
                     curVs->Release();
                 }
+            }
+            else
+            {
+                ObserveRoofDiag(context, roofInfo.PsIndex, vsIndex, drawSlot, roofInfo.RoofSrvSlot);
             }
         }
     }
@@ -478,6 +492,9 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         _drawInstancedHook.Enable();
         _hookedDrawAddrs[drawInstAddr] = 1;
 
+        // Read-only roof-map diagnostics: observe clears of the native roof render target.
+        InstallRoofClearHook();
+
         // Also inspect and hook DX11 Deferred Context vtable if any Draw*/PSSetShader entry differs from Immediate Context.
         ID3D11DeviceContext* tempDeferred = null;
         if (_device->CreateDeferredContext(0, &tempDeferred).SUCCEEDED && tempDeferred != null)
@@ -528,6 +545,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 }
 
                 _log.Information($"[SMSM] Installed {defCount} distinct DX11 DeferredContext vtable hooks.");
+                InstallRoofClearHookForDeferred(tempDeferred);
             }
             finally
             {
@@ -566,7 +584,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawIndexedDelegate>(a12, (ctx, ic, sil, bvl) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { ObserveRainDraw(ctx, 12, ic, 1); TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); h!.Original(ctx, ic, sil, bvl); }
+                    try { ObserveRainDraw(ctx, 12, ic, 1); TryCaptureVelocityOnBeforeDraw(ctx, 12); OnBeforeDraw(ctx); h!.Original(ctx, ic, sil, bvl); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -581,7 +599,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawDelegate>(a13, (ctx, vc, svl) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { ObserveRainDraw(ctx, 13, vc, 1); TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); DrawRainTrial(h!, ctx, vc, svl); }
+                    try { ObserveRainDraw(ctx, 13, vc, 1); TryCaptureVelocityOnBeforeDraw(ctx, 13); OnBeforeDraw(ctx); DrawRainTrial(h!, ctx, vc, svl); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -596,7 +614,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawIndexedInstancedDelegate>(a20, (ctx, icpi, ic, sil, bvl, sinst) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { ObserveRainDraw(ctx, 20, icpi, ic); TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); h!.Original(ctx, icpi, ic, sil, bvl, sinst); }
+                    try { ObserveRainDraw(ctx, 20, icpi, ic); TryCaptureVelocityOnBeforeDraw(ctx, 20); OnBeforeDraw(ctx); h!.Original(ctx, icpi, ic, sil, bvl, sinst); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -611,7 +629,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 h = _interop.HookFromAddress<DrawInstancedDelegate>(a21, (ctx, vcpi, ic, svl, sinst) =>
                 {
                     Interlocked.Increment(ref _activeCallbacks);
-                    try { ObserveRainDraw(ctx, 21, vcpi, ic); TryCaptureVelocityOnBeforeDraw(ctx); OnBeforeDraw(ctx); h!.Original(ctx, vcpi, ic, svl, sinst); }
+                    try { ObserveRainDraw(ctx, 21, vcpi, ic); TryCaptureVelocityOnBeforeDraw(ctx, 21); OnBeforeDraw(ctx); h!.Original(ctx, vcpi, ic, svl, sinst); }
                     finally { Interlocked.Decrement(ref _activeCallbacks); }
                 });
                 h.Enable();
@@ -791,7 +809,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 12, indexCount, 1);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 12);
             OnBeforeDraw(context);
             _drawIndexedHook!.Original(context, indexCount, startIndexLocation, baseVertexLocation);
         }
@@ -807,7 +825,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 13, vertexCount, 1);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 13);
             OnBeforeDraw(context);
             DrawRainTrial(_drawHook!, context, vertexCount, startVertexLocation);
         }
@@ -829,7 +847,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 20, indexCountPerInstance, instanceCount);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 20);
             OnBeforeDraw(context);
             _drawIndexedInstancedHook!.Original(context, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
         }
@@ -850,7 +868,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 21, vertexCountPerInstance, instanceCount);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 21);
             OnBeforeDraw(context);
             _drawInstancedHook!.Original(context, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
         }
@@ -866,7 +884,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 12, indexCount, 1);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 12);
             OnBeforeDraw(context);
             _defDrawIndexedHook!.Original(context, indexCount, startIndexLocation, baseVertexLocation);
         }
@@ -882,7 +900,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 13, vertexCount, 1);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 13);
             OnBeforeDraw(context);
             DrawRainTrial(_defDrawHook!, context, vertexCount, startVertexLocation);
         }
@@ -904,7 +922,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 20, indexCountPerInstance, instanceCount);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 20);
             OnBeforeDraw(context);
             _defDrawIndexedInstancedHook!.Original(context, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
         }
@@ -925,7 +943,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try
         {
             ObserveRainDraw(context, 21, vertexCountPerInstance, instanceCount);
-            TryCaptureVelocityOnBeforeDraw(context);
+            TryCaptureVelocityOnBeforeDraw(context, 21);
             OnBeforeDraw(context);
             _defDrawInstancedHook!.Original(context, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
         }
@@ -960,6 +978,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     {
         _shuttingDown = true;
         IsInitialized = false;
+        try { if (RoofDiagnostics.Draws > 0) _log.Information(RoofDiagnostics.FormatSummary()); } catch { /* ignore */ }
 
         lock (_hookInstallLock)
         {
@@ -973,6 +992,8 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try { _defDrawHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _defDrawIndexedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _defPsSetShaderHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _defClearRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _clearRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawIndexedInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawHook?.Disable(); } catch { /* ignore during shutdown */ }
@@ -1000,6 +1021,10 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try { _defDrawHook?.Dispose(); } catch { /* ignore */ }
         try { _defDrawIndexedHook?.Dispose(); } catch { /* ignore */ }
         try { _defPsSetShaderHook?.Dispose(); } catch { /* ignore */ }
+        try { _defClearRtvHook?.Dispose(); } catch { /* ignore */ }
+        try { _clearRtvHook?.Dispose(); } catch { /* ignore */ }
+        _defClearRtvHook = null;
+        _clearRtvHook = null;
         try { _drawInstancedHook?.Dispose(); } catch { /* ignore */ }
         try { _drawIndexedInstancedHook?.Dispose(); } catch { /* ignore */ }
         try { _drawHook?.Dispose(); } catch { /* ignore */ }

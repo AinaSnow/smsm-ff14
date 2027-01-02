@@ -716,10 +716,16 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         => TryGetSrvInfo(srv, out width, out height, out _);
 
     public static bool TryGetSrvInfo(ID3D11ShaderResourceView* srv, out uint width, out uint height, out DXGI_FORMAT format)
+        => TryGetSrvInfo(srv, out width, out height, out format, out _);
+
+    public static bool TryGetSrvInfo(ID3D11ShaderResourceView* srv, out uint width, out uint height, out DXGI_FORMAT format, out nint resourcePtr)
     {
         width = 0;
         height = 0;
         format = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN;
+        resourcePtr = 0;
+        if (srv == null)
+            return false;
         D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
         srv->GetDesc(&srvDesc);
         format = srvDesc.Format;
@@ -728,6 +734,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         srv->GetResource(&res);
         if (res == null)
             return false;
+        resourcePtr = (nint)res;
 
         try
         {
@@ -741,6 +748,53 @@ internal sealed unsafe class GpuTargetSet : IDisposable
                 tex2d->GetDesc(&desc);
                 width = desc.Width;
                 height = desc.Height;
+                if (format == DXGI_FORMAT.DXGI_FORMAT_UNKNOWN)
+                    format = desc.Format;
+                return true;
+            }
+            finally
+            {
+                tex2d->Release();
+            }
+        }
+        finally
+        {
+            res->Release();
+        }
+    }
+
+    public static bool TryGetRtvInfo(ID3D11RenderTargetView* rtv, out uint width, out uint height, out DXGI_FORMAT format, out nint resourcePtr, out uint sampleCount)
+    {
+        width = 0;
+        height = 0;
+        format = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN;
+        resourcePtr = 0;
+        sampleCount = 1;
+        if (rtv == null)
+            return false;
+        D3D11_RENDER_TARGET_VIEW_DESC rtvDesc;
+        rtv->GetDesc(&rtvDesc);
+        format = rtvDesc.Format;
+
+        ID3D11Resource* res = null;
+        rtv->GetResource(&res);
+        if (res == null)
+            return false;
+        resourcePtr = (nint)res;
+
+        try
+        {
+            var iid = typeof(ID3D11Texture2D).GUID;
+            ID3D11Texture2D* tex2d = null;
+            if (res->QueryInterface(&iid, (void**)&tex2d).FAILED || tex2d == null)
+                return false;
+            try
+            {
+                D3D11_TEXTURE2D_DESC desc;
+                tex2d->GetDesc(&desc);
+                width = desc.Width;
+                height = desc.Height;
+                sampleCount = desc.SampleDesc.Count;
                 if (format == DXGI_FORMAT.DXGI_FORMAT_UNKNOWN)
                     format = desc.Format;
                 return true;

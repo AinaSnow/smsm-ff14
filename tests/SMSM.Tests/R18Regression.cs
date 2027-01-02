@@ -360,5 +360,78 @@ internal static class R18Regression
         check(WorldRoofTracker.GridSize == 2048 && Math.Abs(WorldRoofTracker.CellSize - 0.05f) < 1e-6f &&
             Math.Abs(WorldRoofTracker.HalfExtent - 51.2f) < 1e-4f,
             "R2.4 world roof grid constants match shader (2048 x 0.05 m)");
+
+        // R2.5: Read-only native roof-map draw diagnostics (Route A experiment).
+        var rd = new RoofMapDiagnostics();
+        var roofTarget = new RoofDiagSignature(12, 8, 13, 1, 34, 256, 256, 1, 0x1000, 1, 0, 0, 256, 256, 0, 34, 256, 256, 0x2000, 0, 0, 0, 0, 15, 0, 0);
+        var rainSample = new RoofDiagSignature(12, 8, 13, 1, 28, 1920, 1080, 1, 0x3000, 1, 0, 0, 1920, 1080, 40, 34, 256, 256, 0x1000, 1, 5, 6, 1, 15, 1, 0);
+        var otherSig = new RoofDiagSignature(1, 0, 20, 1, 28, 1920, 1080, 1, 0x3000, 1, 0, 0, 1920, 1080, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        check(RoofMapDiagnostics.Classify(roofTarget) == RoofDiagKind.RoofTarget &&
+            RoofMapDiagnostics.Classify(rainSample) == RoofDiagKind.RainSample &&
+            RoofMapDiagnostics.Classify(otherSig) == RoofDiagKind.Other &&
+            !RoofMapDiagnostics.IsSmallSquare(64, 64) && !RoofMapDiagnostics.IsSmallSquare(256, 128) &&
+            RoofMapDiagnostics.IsSmallSquare(128, 128) && RoofMapDiagnostics.IsSmallSquare(512, 512),
+            "R2.5 roof diag classifies roof target, rain sample and other draws");
+        check(!roofTarget.SameResource &&
+            new RoofDiagSignature(12, 8, 13, 1, 34, 256, 256, 1, 0x1000, 1, 0, 0, 256, 256, 0, 34, 256, 256, 0x1000, 0, 0, 0, 0, 15, 0, 0).SameResource,
+            "R2.5 roof diag flags same-resource SRV/RTV");
+
+        var rtLine = rd.Observe(roofTarget, 0);
+        check(rtLine != null && rtLine.Contains("RoofDiag new#1") && rtLine.Contains("kind=RoofTarget") &&
+            rtLine.Contains("ps=12") && rtLine.Contains("vs=8") && rtLine.Contains("draw=Draw") &&
+            rtLine.Contains("rtv0=256x256 R16G16_UNORM") && rtLine.Contains("res=0x1000") &&
+            rtLine.Contains("vp=1:0,0,256x256") && rtLine.Contains("dsv=none") &&
+            rtLine.Contains("srv=256x256 R16G16_UNORM") && rtLine.Contains("blend=off mask=15") && rtLine.Contains("depth=off"),
+            "R2.5 roof diag logs new roof-target signature with rtv/viewport/srv state");
+        check(rd.Observe(roofTarget, 100) == null && rd.Draws == 2 && rd.RoofTargetDraws == 2 &&
+            rd.IsRoofTargetResource(0x1000) && !rd.IsRoofTargetResource(0x2000),
+            "R2.5 roof diag counts repeated signature without logging and remembers roof target resource");
+        var rsLine = rd.Observe(rainSample, 200);
+        check(rsLine != null && rsLine.Contains("new#2") && rsLine.Contains("kind=RainSample") &&
+            rsLine.Contains("rtv0=1920x1080 R8G8B8A8_UNORM") && rsLine.Contains("dsv=D32_FLOAT") &&
+            rsLine.Contains("blend=SRC_ALPHA+INV_SRC_ALPHA/ADD mask=15") && rsLine.Contains("depth=test"),
+            "R2.5 roof diag logs rain-sample signature with blend and depth state");
+        check(rd.Observe(otherSig, 300) != null && rd.OtherDraws == 1 && rd.RainSampleDraws == 1 &&
+            rd.RoofTargetDraws == 2 && rd.Draws == 4,
+            "R2.5 roof diag counts other weather draws");
+        var hb = rd.Observe(roofTarget, 5400);
+        check(hb != null && hb.Contains("RoofDiag heartbeat") && hb.Contains("draws=5") &&
+            hb.Contains("roofTarget=3") && hb.Contains("clears=0"),
+            "R2.5 roof diag emits heartbeat after interval while draws continue");
+        check(rd.Observe(roofTarget, 5900) == null, "R2.5 roof diag suppresses heartbeat inside interval");
+
+        check(rd.ObserveClear(0x2000, 0, 0, 0, 0, 600) == null && rd.Clears == 0,
+            "R2.5 roof diag ignores clears of non-roof-target resources");
+        var c1 = rd.ObserveClear(0x1000, 0.5f, 0.25f, 0f, 1f, 700);
+        check(c1 != null && c1.Contains("clear#1") && c1.Contains("rgba=(0.5,0.25,0,1)") &&
+            rd.Clears == 1 && rd.HasClear && rd.LastClearColor == (0.5f, 0.25f, 0f, 1f),
+            "R2.5 roof diag logs roof-target clear color");
+        check(rd.ObserveClear(0x1000, 0.5f, 0.25f, 0f, 1f, 800) == null && rd.Clears == 2,
+            "R2.5 roof diag dedupes repeated clear color");
+        check(rd.ObserveClear(0x1000, 0f, 0f, 0f, 0f, 900) != null && rd.Clears == 3,
+            "R2.5 roof diag logs a new clear color");
+        for (int i = 0; i < 8; i++)
+            rd.ObserveClear(0x1000, i / 16f, 0.5f, 0.75f, 1f, 1000 + i);
+        var overColor = rd.ObserveClear(0x1000, 0.99f, 0.01f, 0.02f, 0.03f, 1100);
+        check(overColor == null && rd.Clears == 12, "R2.5 roof diag caps distinct clear color logging");
+        check(rd.ObserveUnclassifiedClear(0x4000, 256, 256, 34, 0, 0, 0, 0) != null &&
+            rd.ObserveUnclassifiedClear(0x4000, 256, 256, 34, 0, 0, 0, 0) == null &&
+            rd.ObserveUnclassifiedClear(0x5000, 1024, 1024, 34, 0, 0, 0, 0) == null &&
+            rd.UnclassifiedClears == 2,
+            "R2.5 roof diag logs unknown small-square clears once and ignores large targets");
+        check(rd.FormatSummary().Contains("RoofDiag summary draws=") && rd.FormatSummary().Contains("smallClears=2"),
+            "R2.5 roof diag summary reports counters");
+
+        var rdCap = new RoofMapDiagnostics();
+        int capLogged = 0;
+        for (int i = 0; i < RoofMapDiagnostics.MaxLoggedSignatures + 6; i++)
+        {
+            var sig = otherSig with { PsIndex = i, Rtv0Resource = 0x9000 + i };
+            if (rdCap.Observe(sig, i * 10) != null) capLogged++;
+        }
+        check(capLogged == RoofMapDiagnostics.MaxLoggedSignatures &&
+            rdCap.LoggedSignatureCount == RoofMapDiagnostics.MaxLoggedSignatures &&
+            rdCap.SignatureCount == RoofMapDiagnostics.MaxLoggedSignatures + 6 && rdCap.Draws == RoofMapDiagnostics.MaxLoggedSignatures + 6,
+            "R2.5 roof diag caps new-signature log lines but keeps counting");
     }
 }

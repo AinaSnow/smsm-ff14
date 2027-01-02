@@ -1,0 +1,295 @@
+using System.Text;
+
+namespace SMSM.Dalamud;
+
+public enum RoofDiagKind
+{
+    Other = 0,
+    RoofTarget = 1,
+    RainSample = 2,
+}
+
+/// <summary>
+/// Read-only observation record of one weather.shpk draw: render targets, viewport, depth, blend and
+/// the roof-map SRV bound at the registered roof slot. Pure managed so it is covered by offline tests.
+/// </summary>
+public readonly record struct RoofDiagSignature(
+    int PsIndex,
+    int VsIndex,
+    int DrawSlot,
+    int RtvCount,
+    int Rtv0Format,
+    int Rtv0Width,
+    int Rtv0Height,
+    int Rtv0Samples,
+    nint Rtv0Resource,
+    int ViewportCount,
+    int ViewportX,
+    int ViewportY,
+    int ViewportWidth,
+    int ViewportHeight,
+    int DsvFormat,
+    int SrvFormat,
+    int SrvWidth,
+    int SrvHeight,
+    nint SrvResource,
+    int BlendEnabled,
+    int SrcBlend,
+    int DstBlend,
+    int BlendOp,
+    int WriteMask,
+    int DepthEnabled,
+    int DepthWrite)
+{
+    public bool SameResource => Rtv0Resource != 0 && Rtv0Resource == SrvResource;
+}
+
+/// <summary>
+/// Aggregates roof-map draw signatures and roof-target clears, emits a log line on each new signature
+/// (capped), on the first few clears / new clear colors, and on a heartbeat only while activity changed.
+/// </summary>
+public sealed class RoofMapDiagnostics
+{
+    public const int MaxLoggedSignatures = 64;
+    public const int MaxLoggedClearColors = 8;
+    public const int MaxTrackedClearColors = 64;
+    public const int MaxLoggedUnclassifiedClears = 16;
+    public const int MinSquare = 128;
+    public const int MaxSquare = 512;
+
+    private readonly object _gate = new();
+    private readonly Dictionary<RoofDiagSignature, long> _signatures = new();
+    private readonly HashSet<nint> _roofTargetResources = new();
+    private readonly HashSet<uint> _clearColors = new();
+    private readonly HashSet<(nint Resource, int Width, int Height, int Format)> _unclassifiedClears = new();
+    private long _draws, _roofTargetDraws, _rainSampleDraws, _otherDraws, _clears, _unclassifiedClearsTotal;
+    private long _loggedSignatures;
+    private long _lastHeartbeatMs = -1;
+    private long _lastHeartbeatDraws, _lastHeartbeatClears;
+    private bool _hasClear;
+    private float _clearR, _clearG, _clearB, _clearA;
+
+    public long Draws { get { lock (_gate) return _draws; } }
+    public long RoofTargetDraws { get { lock (_gate) return _roofTargetDraws; } }
+    public long RainSampleDraws { get { lock (_gate) return _rainSampleDraws; } }
+    public long OtherDraws { get { lock (_gate) return _otherDraws; } }
+    public long Clears { get { lock (_gate) return _clears; } }
+    public long UnclassifiedClears { get { lock (_gate) return _unclassifiedClearsTotal; } }
+    public int SignatureCount { get { lock (_gate) return _signatures.Count; } }
+    public int LoggedSignatureCount { get { lock (_gate) return (int)_loggedSignatures; } }
+    public bool HasClear { get { lock (_gate) return _hasClear; } }
+    public (float R, float G, float B, float A) LastClearColor { get { lock (_gate) return (_clearR, _clearG, _clearB, _clearA); } }
+    public IReadOnlyCollection<nint> RoofTargetResources { get { lock (_gate) return _roofTargetResources.ToArray(); } }
+
+    public static bool IsSmallSquare(int width, int height)
+        => width >= MinSquare && width <= MaxSquare && width == height;
+
+    public static RoofDiagKind Classify(in RoofDiagSignature s)
+    {
+        if (s.RtvCount > 0 && IsSmallSquare(s.Rtv0Width, s.Rtv0Height))
+            return RoofDiagKind.RoofTarget;
+        if (IsSmallSquare(s.SrvWidth, s.SrvHeight))
+            return RoofDiagKind.RainSample;
+        return RoofDiagKind.Other;
+    }
+
+    public bool IsRoofTargetResource(nint resource)
+    {
+        if (resource == 0) return false;
+        lock (_gate) return _roofTargetResources.Contains(resource);
+    }
+
+    public string? Observe(in RoofDiagSignature sig, long nowMs, long heartbeatMs = 5000)
+    {
+        lock (_gate)
+        {
+            _draws++;
+            var kind = Classify(sig);
+            switch (kind)
+            {
+                case RoofDiagKind.RoofTarget:
+                    _roofTargetDraws++;
+                    if (sig.Rtv0Resource != 0) _roofTargetResources.Add(sig.Rtv0Resource);
+                    break;
+                case RoofDiagKind.RainSample:
+                    _rainSampleDraws++;
+                    break;
+                default:
+                    _otherDraws++;
+                    break;
+            }
+
+            bool isNew = !_signatures.TryGetValue(sig, out var count);
+            _signatures[sig] = count + 1;
+
+            if (isNew && _loggedSignatures < MaxLoggedSignatures)
+            {
+                _loggedSignatures++;
+                return $"[SMSM] RoofDiag new#{_loggedSignatures} {FormatSignature(sig, kind)}";
+            }
+
+            if (heartbeatMs > 0)
+            {
+                if (_lastHeartbeatMs < 0)
+                {
+                    _lastHeartbeatMs = nowMs;
+                    _lastHeartbeatDraws = _draws;
+                    _lastHeartbeatClears = _clears;
+                }
+                else if (nowMs - _lastHeartbeatMs >= heartbeatMs)
+                {
+                    bool changed = _draws != _lastHeartbeatDraws || _clears != _lastHeartbeatClears;
+                    _lastHeartbeatMs = nowMs;
+                    _lastHeartbeatDraws = _draws;
+                    _lastHeartbeatClears = _clears;
+                    if (changed)
+                        return $"[SMSM] RoofDiag heartbeat {FormatCountersLocked()}";
+                }
+            }
+            return null;
+        }
+    }
+
+    public string? ObserveClear(nint rtvResource, float r, float g, float b, float a, long nowMs)
+    {
+        if (rtvResource == 0) return null;
+        lock (_gate)
+        {
+            if (!_roofTargetResources.Contains(rtvResource))
+                return null;
+            _clears++;
+            _hasClear = true;
+            _clearR = r; _clearG = g; _clearB = b; _clearA = a;
+            var key = ColorKey(r, g, b, a);
+            bool newColor = _clearColors.Count < MaxTrackedClearColors && _clearColors.Add(key);
+            bool log = newColor && _clearColors.Count <= MaxLoggedClearColors;
+            return log
+                ? $"[SMSM] RoofDiag clear#{_clears} res=0x{rtvResource:X} rgba=({r:0.###},{g:0.###},{b:0.###},{a:0.###}) {FormatCountersLocked()}"
+                : null;
+        }
+    }
+
+    public string? ObserveUnclassifiedClear(nint rtvResource, int width, int height, int format, float r, float g, float b, float a)
+    {
+        if (!IsSmallSquare(width, height)) return null;
+        lock (_gate)
+        {
+            _unclassifiedClearsTotal++;
+            var key = (rtvResource, width, height, format);
+            if (_unclassifiedClears.Add(key) && _unclassifiedClears.Count <= MaxLoggedUnclassifiedClears)
+                return $"[SMSM] RoofDiag smallClear new#{_unclassifiedClears.Count} res=0x{rtvResource:X} {width}x{height} {FormatName(format)} rgba=({r:0.###},{g:0.###},{b:0.###},{a:0.###})";
+            return null;
+        }
+    }
+
+    public string FormatSummary()
+    {
+        lock (_gate) return "[SMSM] RoofDiag summary " + FormatCountersLocked();
+    }
+
+    private string FormatCountersLocked()
+        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
+
+    private static uint ColorKey(float r, float g, float b, float a)
+    {
+        static uint Q(float v) => (uint)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
+        return Q(r) | (Q(g) << 8) | (Q(b) << 16) | (Q(a) << 24);
+    }
+
+    public static string DrawSlotName(int slot) => slot switch
+    {
+        12 => "DrawIndexed",
+        13 => "Draw",
+        20 => "DrawIndexedInstanced",
+        21 => "DrawInstanced",
+        38 => "DrawAuto",
+        39 => "DrawIndexedInstancedIndirect",
+        40 => "DrawInstancedIndirect",
+        _ => slot.ToString(),
+    };
+
+    public static string FormatName(int format) => format switch
+    {
+        0 => "UNKNOWN",
+        2 => "R32G32B32A32_FLOAT",
+        10 => "R16G16B16A16_FLOAT",
+        11 => "R16G16B16A16_UNORM",
+        13 => "R32G32_FLOAT",
+        24 => "R10G10B10A2_UNORM",
+        27 => "R8G8B8A8_TYPELESS",
+        28 => "R8G8B8A8_UNORM",
+        29 => "R8G8B8A8_UNORM_SRGB",
+        34 => "R16G16_UNORM",
+        40 => "D32_FLOAT",
+        41 => "R32_FLOAT",
+        45 => "R24G8_TYPELESS",
+        46 => "D24_UNORM_S8_UINT",
+        54 => "R16_TYPELESS",
+        56 => "R16_UNORM",
+        87 => "B8G8R8A8_UNORM",
+        88 => "B8G8R8A8_UNORM_SRGB",
+        90 => "B8G8R8X8_UNORM",
+        91 => "B8G8R8A8_TYPELESS",
+        _ => $"fmt{format}",
+    };
+
+    public static string BlendName(int blend) => blend switch
+    {
+        1 => "ZERO",
+        2 => "ONE",
+        3 => "SRC_COLOR",
+        4 => "INV_SRC_COLOR",
+        5 => "SRC_ALPHA",
+        6 => "INV_SRC_ALPHA",
+        7 => "DEST_ALPHA",
+        8 => "INV_DEST_ALPHA",
+        9 => "DEST_COLOR",
+        10 => "INV_DEST_COLOR",
+        11 => "SRC_ALPHA_SAT",
+        14 => "BLEND_FACTOR",
+        15 => "INV_BLEND_FACTOR",
+        _ => blend.ToString(),
+    };
+
+    public static string BlendOpName(int op) => op switch
+    {
+        1 => "ADD",
+        2 => "SUBTRACT",
+        3 => "REV_SUBTRACT",
+        4 => "MIN",
+        5 => "MAX",
+        _ => op.ToString(),
+    };
+
+    public static string FormatSignature(in RoofDiagSignature s, RoofDiagKind kind)
+    {
+        var sb = new StringBuilder();
+        sb.Append("kind=").Append(kind);
+        sb.Append(" ps=").Append(s.PsIndex);
+        sb.Append(" vs=").Append(s.VsIndex);
+        sb.Append(" draw=").Append(DrawSlotName(s.DrawSlot));
+        sb.Append(" rtvs=").Append(s.RtvCount);
+        if (s.RtvCount > 0)
+        {
+            sb.Append(" rtv0=").Append(s.Rtv0Width).Append('x').Append(s.Rtv0Height)
+              .Append(' ').Append(FormatName(s.Rtv0Format));
+            if (s.Rtv0Samples > 1) sb.Append(" msaa").Append(s.Rtv0Samples);
+            sb.Append(" res=0x").Append(s.Rtv0Resource.ToString("X"));
+        }
+        sb.Append(" vp=").Append(s.ViewportCount).Append(':')
+          .Append(s.ViewportX).Append(',').Append(s.ViewportY).Append(',')
+          .Append(s.ViewportWidth).Append('x').Append(s.ViewportHeight);
+        sb.Append(" dsv=").Append(s.DsvFormat == 0 ? "none" : FormatName(s.DsvFormat));
+        if (s.SrvWidth > 0)
+            sb.Append(" srv=").Append(s.SrvWidth).Append('x').Append(s.SrvHeight)
+              .Append(' ').Append(FormatName(s.SrvFormat)).Append(" res=0x").Append(s.SrvResource.ToString("X"));
+        else
+            sb.Append(" srv=none");
+        if (s.SameResource) sb.Append(" SAME_RES");
+        sb.Append(" blend=").Append(s.BlendEnabled != 0
+            ? $"{BlendName(s.SrcBlend)}+{BlendName(s.DstBlend)}/{BlendOpName(s.BlendOp)} mask={s.WriteMask}"
+            : $"off mask={s.WriteMask}");
+        sb.Append(" depth=").Append(s.DepthEnabled == 0 ? "off" : (s.DepthWrite != 0 ? "write" : "test"));
+        return sb.ToString();
+    }
+}
