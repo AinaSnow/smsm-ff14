@@ -144,7 +144,7 @@ float WorldRoofOpen(float3 pos, out float valid)
         if (f == 0u || f > WorldRoofFrame || (WorldRoofFrame - f) > (uint)WorldRoofMaxAge)
             continue;
         float h = WorldRoofHeightTex.Load(int3(q, 0)) - WorldRoofHeightBias;
-        sum += 1.0 - smoothstep(0.02, 0.10, h - pos.y);
+        sum += 1.0 - smoothstep(0.65, 1.15, h - pos.y);
         cnt += 1.0;
     }
     if (cnt < 0.5)
@@ -187,7 +187,7 @@ bool ComputeShelterOpenness(float3 worldPos, out float openness)
     }
 
     float wrValid;
-    float wrOpen = WorldRoofOpen(worldPos + float3(0.0, 0.08, 0.0), wrValid);
+    float wrOpen = WorldRoofOpen(worldPos, wrValid);
     if (hasNative && wrValid > 0.5)
     {
         openness = min(nativeOpen, wrOpen);
@@ -343,8 +343,8 @@ void EvaluateEaveImpacts(
                 uint h1 = Ff14PcgHash3(int3(c.x * 3 + 11, 137, c.y * 5 + 7));
                 float rEmit = (h1 & 1023u) * (1.0 / 1023.0);
                 float phase = ((h1 >> 10u) & 1023u) * (1.0 / 1023.0);
-                float emitInterval = lerp(0.62, 1.48, rEmit);
-                float tCling = 0.28 + 0.16 * r1;
+                float emitInterval = lerp(0.36, 0.92, rEmit);
+                float tCling = 0.18 + 0.12 * r1;
                 float kHit = floor((ElapsedTime - tFallTotal - tCling) / emitInterval + phase);
                 float impactAge = ElapsedTime - (kHit - phase) * emitInterval - tCling - tFallTotal;
 

@@ -630,11 +630,11 @@ public sealed class Configuration : IPluginConfiguration
         rain.ContactShadowEnabled = true; rain.ContactShadowIntensity = 0.48f;
         rain.SsssEnabled = true; rain.SsssIntensity = 0.36f; rain.SsssRadius = 1.05f;
         rain.GodRayEnabled = false;
-        rain.FogEnabled = true; rain.FogDensity = 0.12f; rain.FogStartDist = 20f; rain.FogMaxOpacity = 0.22f;
+        rain.FogEnabled = true; rain.FogDensity = 0.05f; rain.FogStartDist = 32f; rain.FogMaxOpacity = 0.12f;
         rain.FogColor = new Vector3(0.42f, 0.52f, 0.64f); rain.FogHeightFalloff = 0.70f;
-        rain.FroxelFogEnabled = true; rain.FroxelDensity = 0.32f; rain.FroxelAnisotropy = 0.62f; rain.FroxelLightScatter = 0.82f; rain.FroxelNoiseFlow = 0.50f;
-        rain.BloomEnabled = true; rain.BloomIntensity = 0.34f; rain.BloomThreshold = 1.18f; rain.BloomRadius = 1.85f;
-        rain.AnamorphicStrength = 0.22f; rain.AnamorphicTint = new Vector3(0.62f, 0.84f, 1.0f); rain.HalationStrength = 0.30f;
+        rain.FroxelFogEnabled = true; rain.FroxelDensity = 0.14f; rain.FroxelAnisotropy = 0.65f; rain.FroxelLightScatter = 0.68f; rain.FroxelNoiseFlow = 0.36f;
+        rain.BloomEnabled = true; rain.BloomIntensity = 0.24f; rain.BloomThreshold = 1.26f; rain.BloomRadius = 1.70f;
+        rain.AnamorphicStrength = 0.06f; rain.AnamorphicTint = new Vector3(0.62f, 0.84f, 1.0f); rain.HalationStrength = 0.14f;
         rain.ColorTemp = -0.12f; rain.ColorTint = -0.02f; rain.Saturation = 0.96f; rain.Contrast = 1.07f; rain.Vignette = 0.22f;
         rain.SplitStrength = 0.28f; rain.ShadowTint = new Vector3(0.72f, 0.85f, 0.98f); rain.HighlightTint = new Vector3(0.95f, 0.98f, 1.0f);
         rain.SsrEnabled = true; rain.SsrMaterialAware = true; rain.SsrDryStrength = 0.65f;
@@ -642,10 +642,10 @@ public sealed class Configuration : IPluginConfiguration
         rain.SsrStrength = 0.78f; rain.SsrMaxDistance = 22f; rain.SsrThickness = 0.75f; rain.SsrGroundOnly = true; rain.SsrFresnelPower = 2.8f;
         rain.RainRipplesEnabled = true; rain.RainRippleStrength = 0.82f;
         rain.RainPuddlesEnabled = true; rain.RainPuddleStrength = 0.90f;
-        rain.RainHazeEnabled = true; rain.RainCurtainStrength = 0.85f; rain.RainHazeStrength = 0.42f;
-        rain.EaveRainDripsEnabled = true; rain.EaveRainDripStrength = 0.90f;
+        rain.RainHazeEnabled = true; rain.RainCurtainStrength = 0.88f; rain.RainHazeStrength = 0.22f;
+        rain.EaveRainDripsEnabled = true; rain.EaveRainDripStrength = 1.15f;
         rain.NativeRainTakeoverEnabled = true;
-        rain.LensRaindropsEnabled = true; rain.LensRaindropStrength = 0.60f;
+        rain.LensRaindropsEnabled = true; rain.LensRaindropStrength = 0.30f;
         rain.ObjectMotionBlurEnabled = false;
         SavedPresets[nameRain] = rain.ExportShareCode();
 

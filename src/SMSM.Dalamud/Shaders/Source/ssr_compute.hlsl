@@ -338,10 +338,11 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     if (HasPuddleField > 0.5)
     {
-        // Covered porches have pfPuddle == 0 && pfDamp == 0 in PuddleField -> wetBlend stays strictly 0.
-        puddle = pfPuddle;
-        wetBase = saturate(max(pfPuddle, pfDamp * 0.30)) * surfaceMask;
-        wetBlend = saturate(max(pfPuddle, pfDamp * 0.24 * surfaceMask));
+        // Restrict half-res SSR strictly to standing water puddles so non-puddle damp dirt/stone
+        // retains 100% full-res texture sharpness (dampness darkening is applied at full-res in weather_rain_compute).
+        puddle = smoothstep(0.03, 0.18, pfPuddle) * pfPuddle;
+        wetBase = puddle * surfaceMask;
+        wetBlend = saturate(wetBase * 1.15);
 
         if (max(dryMask, wetBlend) <= 0.005)
         {
@@ -351,14 +352,14 @@ void main(uint3 tid : SV_DispatchThreadID)
 
         // Flatten puddle water toward true horizontal + dual-source ripple normal (sky + synchronized eave impacts + wind capillary).
         float3 puddleN = normalize(float3(pfRip.x * 0.32, 1.0, pfRip.y * 0.32));
-        float flattenAmt = saturate(pfPuddle * 0.94);
+        float flattenAmt = saturate(puddle * 0.96);
         reflWorldNormal = normalize(lerp(worldNormal, puddleN, flattenAmt));
 
         float ripLen = length(pfRip);
-        if (ripLen > 0.01 && pfPuddle > 0.05)
+        if (ripLen > 0.01 && puddle > 0.04)
         {
             float distFade = saturate(1.0 - length(viewPos) / 30.0);
-            rippleCrestGlow = saturate(ripLen * 0.65) * pfPuddle * distFade * 0.42;
+            rippleCrestGlow = saturate(ripLen * 0.65) * puddle * distFade * 0.42;
         }
     }
     else
@@ -439,7 +440,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float ndotv = saturate(dot(-viewDir, viewNormal));
     float effRoughness = (HasPuddleField > 0.5)
-        ? lerp(lerp(roughness, 0.24, pfDamp * 0.75), 0.025, saturate(pfPuddle * 1.35))
+        ? lerp(roughness, 0.02, saturate(puddle * 1.5))
         : lerp(roughness, 0.06, saturate(wetBlend * 1.4));
     float f0Wet = lerp(0.18, 0.55, puddle);
     float f0Dry = lerp(0.04, 0.58, saturate(specMetal));

@@ -153,25 +153,28 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
         float3 dT = basisX * T.x + basisZ * T.y;
 
         float hEdge, hIn2, hIn3, hOut1, hOut2;
-        if (SampleRoofWorldY(rc0 + dN * stepEdge, camW.y, invDzPerMeter, roofSize, maxTex, chW, hEdge) &&
-            SampleRoofWorldY(rc0 + dN * stepMid,  camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn2) &&
+        if (SampleRoofWorldY(rc0 + dN * stepMid,  camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn2) &&
             SampleRoofWorldY(rc0 + dN * stepDeep, camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn3) &&
             SampleRoofWorldY(rc0 - dN * stepOut1, camW.y, invDzPerMeter, roofSize, maxTex, chW, hOut1) &&
             SampleRoofWorldY(rc0 - dN * stepOut2, camW.y, invDzPerMeter, roofSize, maxTex, chW, hOut2))
         {
             float slopeIn = hIn3 - hIn2;
             float slopePerM = clamp(slopeIn / max(stepDeep - stepMid, 0.15), 0.0, 1.35);
-            float lo = 0, hi = stepEdge;
+            float lo = 0, hi = stepMid;
             [unroll] for (int j = 0; j < 4; ++j)
             {
                 float mid = (lo + hi) * 0.5;
                 float hm;
                 if (!SampleRoofWorldY(rc0 + dN * mid, camW.y, invDzPerMeter, roofSize, maxTex, chW, hm))
                     return false;
-                if (hm > hC + 1.35) hi = mid;
+                if (hm > hC + 1.25) hi = mid;
                 else lo = mid;
             }
-            float lipDist = max(stepMid - (lo + hi) * 0.5, 0.05);
+            float lipPos = (lo + hi) * 0.5;
+            float edgeProbe = max(lipPos + 0.07, stepEdge);
+            if (!SampleRoofWorldY(rc0 + dN * edgeProbe, camW.y, invDzPerMeter, roofSize, maxTex, chW, hEdge))
+                return false;
+            float lipDist = max(stepMid - lipPos, 0.05);
             float roofLipTop = hIn2 - slopePerM * lipDist;
             float eaveY = clamp(roofLipTop - 0.12, min(hEdge, roofLipTop) - 0.18, hIn2 - 0.06);
 
@@ -180,14 +183,14 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
 
             bool groundOk = false;
             float groundY = hC;
-            if (hOut1 < eaveY - 1.40 && hOut2 < eaveY - 1.25)
+            if (hOut1 < eaveY - 1.25 && hOut2 < eaveY - 1.15)
             {
-                if (abs(hOut1 - hOut2) < 0.38 && hC > hOut1 && (hC - hOut1) < 1.35)
+                if (abs(hOut1 - hOut2) < 0.42 && hC > hOut1 && (hC - hOut1) < 1.35)
                 {
                     groundY = min(hOut1, hOut2);
                     groundOk = true;
                 }
-                else if (abs(hOut1 - hC) < 0.65 && abs(hOut2 - hOut1) < 0.65)
+                else if (abs(hOut1 - hC) < 0.70 && abs(hOut2 - hOut1) < 0.70)
                 {
                     groundY = min(hC, hOut1);
                     groundOk = true;
@@ -196,11 +199,11 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
 
             float cliff = eaveY - groundY;
             bool cliffOk = roofPlanarOk && groundOk &&
-                           (cliff > 1.65 && cliff < 22.0) &&
-                           (hC < eaveY - 1.10) &&
-                           (hEdge > groundY + 1.15) &&
-                           (hIn2 > groundY + 1.65) &&
-                           (hIn3 > groundY + 1.55);
+                           (cliff > 1.45 && cliff < 22.0) &&
+                           (hC < eaveY - 0.95) &&
+                           (hEdge > groundY + 1.05) &&
+                           (hIn2 > groundY + 1.45) &&
+                           (hIn3 > groundY + 1.35);
 
             if (cliffOk)
             {
@@ -209,27 +212,27 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
                 {
                     float s = (side == 0) ? 1.0 : -1.0;
                     float hr1, hr2, hr3, hr2Deep, hg1, hg2, hg3;
-                    if (SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 0.55), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr1) &&
-                        SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 1.10), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr2) &&
-                        SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 1.65), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr3) &&
-                        SampleRoofWorldY(rc0 + dN * stepDeep + dT * (s * 1.10), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr2Deep) &&
-                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 0.55), camW.y, invDzPerMeter, roofSize, maxTex, chW, hg1) &&
-                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 1.10), camW.y, invDzPerMeter, roofSize, maxTex, chW, hg2) &&
-                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 1.65), camW.y, invDzPerMeter, roofSize, maxTex, chW, hg3))
+                    if (SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 0.38), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr1) &&
+                        SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 0.76), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr2) &&
+                        SampleRoofWorldY(rc0 + dN * stepMid  + dT * (s * 1.14), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr3) &&
+                        SampleRoofWorldY(rc0 + dN * stepDeep + dT * (s * 0.76), camW.y, invDzPerMeter, roofSize, maxTex, chW, hr2Deep) &&
+                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 0.38), camW.y, invDzPerMeter, roofSize, maxTex, chW, hg1) &&
+                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 0.76), camW.y, invDzPerMeter, roofSize, maxTex, chW, hg2) &&
+                        SampleRoofWorldY(rc0 - dN * stepOut1 + dT * (s * 1.14), camW.y, invDzPerMeter, roofSize, maxTex, chW, hg3))
                     {
                         float deepSlopeT = hr2Deep - hr2;
                         float3 rise = float3(hr1, hr2, hr3) - hIn2;
                         float3 steps = float3(1, 2, 3);
                         float grade = dot(rise, steps) / 14.0;
-                        float tolerance = clamp(0.06 + texelM * 0.50, 0.08, 0.22);
-                        if (abs(grade) < 0.415 && all(abs(rise - grade * steps) < tolerance) &&
-                            abs(deepSlopeT - slopeIn) < 0.36 &&
-                            deepSlopeT >= -0.28 && deepSlopeT <= 0.72 &&
-                            (hr1 - hg1) > 1.50 &&
-                            (hr2 - hg2) > 1.45 &&
-                            (hr3 - hg3) > 1.35 &&
-                            abs(hg1 - groundY) < 0.65 &&
-                            abs(hg2 - groundY) < 0.85)
+                        float tolerance = clamp(0.18 + texelM * 0.50, 0.18, 0.28);
+                        if (abs(grade) < 0.48 && all(abs(rise - grade * steps) < tolerance) &&
+                            abs(deepSlopeT - slopeIn) < 0.42 &&
+                            deepSlopeT >= -0.32 && deepSlopeT <= 0.76 &&
+                            (hr1 - hg1) > 1.25 &&
+                            (hr2 - hg2) > 1.20 &&
+                            (hr3 - hg3) > 1.15 &&
+                            abs(hg1 - groundY) < 1.10 &&
+                            abs(hg2 - groundY) < 1.35)
                         {
                             tangentOk = true;
                         }
