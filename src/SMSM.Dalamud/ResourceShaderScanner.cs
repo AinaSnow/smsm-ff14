@@ -146,6 +146,32 @@ public sealed unsafe class ResourceShaderScanner
             _log.Error(ex, "[SMSM] Error while scanning ResourceGraph for loaded shaders");
         }
 
+        // Read-only diagnostics: the renderer keeps its own fixed table of shader-package handles.
+        // Walk it too so packages whose handle is not reachable through the Shader category container
+        // still get a name; handles already visited above are skipped.
+        var extraNames = 0;
+        try
+        {
+            var renderMgr = FFXIVClientStructs.FFXIV.Client.Graphics.Render.Manager.Instance();
+            if (renderMgr != null)
+            {
+                var smHandles = renderMgr->ShaderManager.ShaderPackageResourceHandles;
+                for (var i = 0; i < smHandles.Length; i++)
+                {
+                    var h = smHandles[i].Value;
+                    if (h == null) continue;
+                    var fileName = h->FileName.ToString();
+                    if (string.IsNullOrWhiteSpace(fileName)) continue;
+                    if (!fileName.EndsWith(".shpk", StringComparison.OrdinalIgnoreCase)) continue;
+                    extraNames += NameShpkShaders((ShaderPackageResourceHandle*)h, fileName, hook);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Warning($"[SMSM] ShaderManager handle walk failed: {ex.Message}");
+        }
+
         LastFallbackNote = accounting.LastFallbackNote;
         LastSummary = new ScanSummary(
             ResourcesVisited: visited,
@@ -161,7 +187,7 @@ public sealed unsafe class ResourceShaderScanner
             $"[SMSM] ResourceGraph scan complete: visited={visited} (shcd={shcdCount}, shpk={shpkCount}), " +
             $"matched={accounting.MatchedShaders} (exact={accounting.ExactMatched}, fallbackVerified={accounting.FallbackVerified}, " +
             $"fallbackRegistered={accounting.FallbackRegistered}, fallbackRejected={accounting.FallbackRejected}, duplicateSkipped={accounting.DuplicateSkipped}), " +
-            $"lightingCandidates={accounting.LightingCaptureTriggers}");
+            $"lightingCandidates={accounting.LightingCaptureTriggers}, shaderNames={hook.RoofDiagnostics.ShaderNameCount} (shaderManagerExtra={extraNames})");
         return LastSummary;
     }
 
@@ -192,8 +218,19 @@ public sealed unsafe class ResourceShaderScanner
         var ps = (PixelShader*)handle->Shader;
         if (ps->DirectXObject == null)
             return;
-        // Read-only diagnostics: remember which source file this PS pointer belongs to.
-        hook.NoteShaderName((nint)ps->DirectXObject, fileName);
+        // Read-only diagnostics: remember which source file this shader pointer belongs to.
+        // VertexShader stores DirectXObject at a different offset (0x70 vs 0x60), so pick the
+        // wrapper layout from the DXBC stage tag instead of assuming a pixel/compute shader.
+        if (DxbcInspector.TryExtractFirstDxbc(fileData, out _, out var shcdStage) && shcdStage == "VS")
+        {
+            var shcdVs = (VertexShader*)handle->Shader;
+            if (shcdVs->DirectXObject != null)
+                hook.NoteShaderName((nint)shcdVs->DirectXObject, fileName);
+        }
+        else
+        {
+            hook.NoteShaderName((nint)ps->DirectXObject, fileName);
+        }
 
         // r15: register native velocity-bearing PixelShaders passively so we can snapshot sVelocity.T & sDepthPrev.T before ToneMapping.
         if (fileName.Equals("shader/sm5/posteffect/GlareSource.shcd", StringComparison.OrdinalIgnoreCase))
@@ -233,6 +270,36 @@ public sealed unsafe class ResourceShaderScanner
         }
     }
 
+    // Read-only diagnostics: register a pointer -> "path[stage+index]" name for every live shader in an shpk package.
+    private static int NameShpkShaders(ShaderPackageResourceHandle* handle, string fileName, Dx11ShaderHook hook)
+    {
+        var pkg = handle->ShaderPackage;
+        if (pkg == null)
+            return 0;
+        var named = 0;
+        var psCount = (int)pkg->PixelShaders.Vector.LongCount;
+        for (var i = 0; i < psCount; i++)
+        {
+            var nps = pkg->PixelShaders.Vector[i].Value;
+            if (nps != null && nps->DirectXObject != null)
+            {
+                hook.NoteShaderName((nint)nps->DirectXObject, $"{fileName}[ps{i}]");
+                named++;
+            }
+        }
+        var allVsCount = (int)pkg->VertexShaders.Vector.LongCount;
+        for (var v = 0; v < allVsCount; v++)
+        {
+            var nvs = pkg->VertexShaders.Vector[v].Value;
+            if (nvs != null && nvs->DirectXObject != null)
+            {
+                hook.NoteShaderName((nint)nvs->DirectXObject, $"{fileName}[vs{v}]");
+                named++;
+            }
+        }
+        return named;
+    }
+
     private void TryMatchShpk(
         ShaderPackageResourceHandle* handle,
         string fileName,
@@ -248,19 +315,7 @@ public sealed unsafe class ResourceShaderScanner
             return;
 
         // Read-only diagnostics: remember which shpk + stage index each live PS/VS pointer belongs to.
-        for (var i = 0; i < psCount; i++)
-        {
-            var nps = pkg->PixelShaders.Vector[i].Value;
-            if (nps != null && nps->DirectXObject != null)
-                hook.NoteShaderName((nint)nps->DirectXObject, $"{fileName}[ps{i}]");
-        }
-        var allVsCount = (int)pkg->VertexShaders.Vector.LongCount;
-        for (var v = 0; v < allVsCount; v++)
-        {
-            var nvs = pkg->VertexShaders.Vector[v].Value;
-            if (nvs != null && nvs->DirectXObject != null)
-                hook.NoteShaderName((nint)nvs->DirectXObject, $"{fileName}[vs{v}]");
-        }
+        NameShpkShaders(handle, fileName, hook);
 
         // r16: passively observe FF14's native 3D top-down Roof Map (g_RoofSampler.T + g_RoofMatrix) from weather.shpk!
         if (fileName.Equals("shader/sm5/shpk/weather.shpk", StringComparison.OrdinalIgnoreCase))

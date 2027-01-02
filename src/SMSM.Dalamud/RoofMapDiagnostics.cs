@@ -85,7 +85,7 @@ public sealed class RoofMapDiagnostics
     public const int MaxLoggedProducers = 32;
     public const int MaxLoggedProducerBinds = 16;
     public const int MaxLoggedProducerCopies = 16;
-    public const int MaxShaderNames = 8192;
+    public const int MaxShaderNames = 131072;
     public const int MinSquare = 128;
     public const int MaxSquare = 512;
 
