@@ -194,6 +194,8 @@ public sealed class Configuration : IPluginConfiguration
     // r16 Dynamic Realistic Rain (Puddle Ripples + 3D Roof-Aware Sliding Lens Raindrops)
     public bool RainRipplesEnabled { get; set; } = true;
     public float RainRippleStrength { get; set; } = 0.75f;
+    public bool RainPuddlesEnabled { get; set; } = true;
+    public float RainPuddleStrength { get; set; } = 0.85f;
     public bool LensRaindropsEnabled { get; set; } = false;
     public float LensRaindropStrength { get; set; } = 0.65f;
 
@@ -376,6 +378,8 @@ public sealed class Configuration : IPluginConfiguration
 
         RainRipplesEnabled = true;
         RainRippleStrength = 0.75f;
+        RainPuddlesEnabled = true;
+        RainPuddleStrength = 0.85f;
         LensRaindropsEnabled = false;
         LensRaindropStrength = 0.60f;
         RainHazeEnabled = false;
@@ -463,6 +467,7 @@ public sealed class Configuration : IPluginConfiguration
         FroxelFogEnabled = false;
         FogEnabled = false;
         RainRipplesEnabled = false;
+        RainPuddlesEnabled = false;
         LensRaindropsEnabled = false;
         RainHazeEnabled = false;
         EaveRainDripsEnabled = false;
@@ -636,6 +641,10 @@ public sealed class Configuration : IPluginConfiguration
         rain.SsrAutoRainWetness = true; rain.SsrManualWetness = 0f;
         rain.SsrStrength = 0.78f; rain.SsrMaxDistance = 22f; rain.SsrThickness = 0.75f; rain.SsrGroundOnly = true; rain.SsrFresnelPower = 2.8f;
         rain.RainRipplesEnabled = true; rain.RainRippleStrength = 0.82f;
+        rain.RainPuddlesEnabled = true; rain.RainPuddleStrength = 0.90f;
+        rain.RainHazeEnabled = true; rain.RainCurtainStrength = 0.85f; rain.RainHazeStrength = 0.42f;
+        rain.EaveRainDripsEnabled = true; rain.EaveRainDripStrength = 0.90f;
+        rain.NativeRainTakeoverEnabled = true;
         rain.LensRaindropsEnabled = true; rain.LensRaindropStrength = 0.60f;
         rain.ObjectMotionBlurEnabled = false;
         SavedPresets[nameRain] = rain.ExportShareCode();

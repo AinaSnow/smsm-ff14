@@ -1,5 +1,7 @@
 namespace SMSM.Dalamud;
 
+using System.Numerics;
+
 /// <summary>Plain viewport rectangle (D3D11 viewport without depth range) used by the roof redirect planner.</summary>
 public readonly record struct RoofVpRect(float X, float Y, float Width, float Height);
 
@@ -187,6 +189,30 @@ public static class EaveAnchorPlan
     /// <summary>Maximum lateral wind deflection allowed before the drop would leave its DDA cell.</summary>
     public static float WindReach(float r0, float r1, float pxWorld)
         => Math.Clamp(MathF.Min(WindMargin(r0), WindMargin(r1)) - MathF.Max(0.026f, 1.7f * pxWorld), 0f, 0.18f);
+
+    /// <summary>r18 Phase 4: unclamped cross-cell parabolic wind deflection cap in metres.</summary>
+    public const float MaxCrossCellWindDeflection = 0.62f;
+
+    /// <summary>r18 Phase 4: maximum upwind cells checked along -windDir during eave DDA traversal.</summary>
+    public const int MaxUpwindLookbackCells = 4;
+
+    /// <summary>
+    /// Computes the horizontal XZ wind deflection (metres) of a falling eave water parcel after
+    /// <paramref name="fallSeconds"/> of gravity fall, capped at <see cref="MaxCrossCellWindDeflection"/>.
+    /// Mirrors RoofCommon.hlsli EaveWindOffsetXZ exactly.
+    /// </summary>
+    public static Vector2 ComputeWindDeflectionXZ(Vector2 windXZ, float fallSeconds)
+    {
+        if (fallSeconds <= 0f || !float.IsFinite(fallSeconds) ||
+            !float.IsFinite(windXZ.X) || !float.IsFinite(windXZ.Y))
+            return Vector2.Zero;
+
+        var off = windXZ * (0.14f * fallSeconds * fallSeconds + 0.08f * fallSeconds);
+        var len = off.Length();
+        if (len > MaxCrossCellWindDeflection)
+            off *= MaxCrossCellWindDeflection / len;
+        return off;
+    }
 
     /// <summary>
     /// Per-cell emitter probability scale that keeps the world-space drip/stream density of the old

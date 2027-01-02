@@ -127,9 +127,13 @@ public struct StudioAtmoSettings
     public Vector2 LayerOffset;
     public bool WorldRoofEnabled; // r18.5 self-built 2048x2048 world-anchored occlusion map (refines RainExposure)
     public bool NativeRainTakeover;
+    public float PuddleAmount;
+    public float PorousDampAmount;
+    public float SkyRippleAmount;
+    public float EaveRippleAmount;
 
     public readonly bool NeedsPreWaterDepth =>
-        DebugViewMode == 3 || SnowAccumulationAmount > 0.005f;
+        DebugViewMode == 3 || SnowAccumulationAmount > 0.005f || PuddleAmount > 0.005f || PorousDampAmount > 0.005f;
 
     public readonly bool AnyStudioCoreActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
@@ -148,6 +152,8 @@ public struct StudioAtmoSettings
         LensRainAmount > 0.005f ||
         RainHaze > 0.005f ||
         RainCurtain > 0.005f ||
+        PuddleAmount > 0.005f ||
+        PorousDampAmount > 0.005f ||
         WorldRoofEnabled ||
         EaveDripAmount > 0.005f ||
         EaveDripDebug;
@@ -191,6 +197,7 @@ public struct SsrSettings
     public bool AutoRainRoofAware;
     public float TemporalBlend;
     public float RippleStrength;
+    public bool UsePuddleField;
 
     public readonly bool AnyActive =>
         Enabled && Strength > 0.001f &&

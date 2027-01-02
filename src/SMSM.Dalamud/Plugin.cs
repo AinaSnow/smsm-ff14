@@ -64,10 +64,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public float LiveRainPrecipitation => _weatherState.LiveRainPrecipitation;
     public float LiveRainWetness => _weatherState.LiveRainWetness;
     public float LiveEaveDrainage => _weatherState.LiveEaveDrainage;
+    public float LivePuddleLevel => _weatherState.LivePuddleLevel;
+    public float LivePorousDampness => _weatherState.LivePorousDampness;
     public float LiveDynamicRainIntensity => _weatherState.LiveDynamicRainIntensity;
     public Vector2 LiveWindXZ => _weatherState.LiveWindXZ;
     public Vector2 LiveRainTiltXZ => _weatherState.LiveRainTiltXZ;
     public float LiveGustPulse => _weatherState.LiveGustPulse;
+    public float LiveRainClock => _weatherState.LiveRainClock;
+    public Vector2 LiveWindTransportOffsetXZ => _weatherState.LiveWindTransportOffsetXZ;
     public bool UsingNativeWind => _weatherState.UsingNativeWind;
     public Vector3 LastNativeTrajectoryDir => _weatherState.LastNativeTrajectoryDir;
     public float LiveSnowCoverage => _weatherState.LiveSnowCoverage;
@@ -111,6 +115,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private float _lastSyncedWetness = -1f;
     private float _lastSyncedPrecip = -1f;
     private float _lastSyncedEaveDrainage = -1f;
+    private float _lastSyncedPuddleLevel = -1f;
+    private float _lastSyncedPorousDampness = -1f;
+    private float _lastSyncedRainClock = -1f;
     private float _lastSyncedDynamicRain = -1f;
     private Vector2 _lastSyncedWindXZ = new(float.NaN);
     private float _lastSyncedSnow = -1f;
@@ -280,11 +287,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
                        PerfGuardThrottled != _lastPerfThrottled ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
                        MathF.Abs(LiveRainPrecipitation - _lastSyncedPrecip) > 0.01f ||
+                       (Config.RainPuddlesEnabled && (
+                           MathF.Abs(LivePuddleLevel - _lastSyncedPuddleLevel) > 0.01f ||
+                           MathF.Abs(LivePorousDampness - _lastSyncedPorousDampness) > 0.01f)) ||
                        ((Config.EaveRainDripsEnabled || Config.RainHazeEnabled || ShaderHook.Ssgi.Trial?.Mode == RainTrialMode.Layered) && (
                            MathF.Abs(LiveEaveDrainage - _lastSyncedEaveDrainage) > 0.01f ||
                            MathF.Abs(LiveDynamicRainIntensity - _lastSyncedDynamicRain) > 0.01f ||
                            float.IsNaN(_lastSyncedWindXZ.X) ||
                            Vector2.DistanceSquared(LiveWindXZ, _lastSyncedWindXZ) > 0.0004f)) ||
+                       (Config.RainHazeEnabled && LiveRainPrecipitation > 0.005f && LiveDynamicRainIntensity > 0.005f &&
+                        MathF.Abs(LiveRainClock - _lastSyncedRainClock) > 0.005f) ||
                        MathF.Abs(LiveSnowCoverage - _lastSyncedSnow) > 0.01f ||
                        MathF.Abs(LiveGodRayWeatherFactor - _lastSyncedGodRayWeather) > 0.01f ||
                        ((Config.AdaptiveToneEnabled || Config.FogAutoAdaptEnabled) &&
@@ -303,6 +315,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             _lastSyncedWetness = LiveRainWetness;
             _lastSyncedPrecip = LiveRainPrecipitation;
             _lastSyncedEaveDrainage = LiveEaveDrainage;
+            _lastSyncedPuddleLevel = LivePuddleLevel;
+            _lastSyncedPorousDampness = LivePorousDampness;
+            _lastSyncedRainClock = LiveRainClock;
             _lastSyncedDynamicRain = LiveDynamicRainIntensity;
             _lastSyncedWindXZ = LiveWindXZ;
             _lastSyncedSnow = LiveSnowCoverage;
@@ -878,7 +893,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             LiveDynamicRainIntensity,
             LiveWindXZ,
             LiveRainTiltXZ,
-            LiveGustPulse);
+            LiveGustPulse,
+            LivePuddleLevel,
+            LivePorousDampness,
+            LiveRainClock,
+            LiveWindTransportOffsetXZ);
 
         studioCompute.UseWorldAnchor = (Config.StudioAnchorMode != 0 || Config.LocalMaskEnabled) && StudioAnchorWorldPos.HasValue;
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;
@@ -939,7 +958,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.FroxelFogEnabled = false;
             studioCompute.LensRainAmount = 0f;
             studioCompute.RainHaze = studioCompute.RainCurtain = 0f;
+            studioCompute.LayerTime = 0f;
+            studioCompute.PuddleAmount = studioCompute.PorousDampAmount = 0f;
+            studioCompute.SkyRippleAmount = studioCompute.EaveRippleAmount = 0f;
             studioCompute.SnowAccumulationAmount = 0f;
+            ssrCompute.UsePuddleField = false;
         }
 
         if (HoldToCompareVanilla)
@@ -957,6 +980,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.FroxelFogEnabled = false;
             studioCompute.LensRainAmount = 0f;
             studioCompute.RainHaze = studioCompute.RainCurtain = 0f;
+            studioCompute.LayerTime = 0f;
+            studioCompute.PuddleAmount = studioCompute.PorousDampAmount = 0f;
+            studioCompute.SkyRippleAmount = studioCompute.EaveRippleAmount = 0f;
             studioCompute.SnowAccumulationAmount = 0f;
             studioCompute.RigLight0ColInt = Vector4.Zero;
             studioCompute.RigLight1ColInt = Vector4.Zero;
@@ -964,6 +990,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             bloomCompute.Enabled = false;
             bloomCompute.GodRayIntensity = 0f;
             ssrCompute.Enabled = false;
+            ssrCompute.UsePuddleField = false;
             filmGrading.LetterboxHeight = 0f;
         }
 

@@ -31,6 +31,16 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct PuddleFieldParamsCb
+    {
+        public float InvFullW, InvFullH, ElapsedTime, PuddleAmount;
+        public float PorousDampAmount, SkyRippleAmount, EaveRippleAmount, HasMaterialTex;
+        public float HasAlbedoTex, HasShaderTypeTable, HasRoofMap, RoofUsesPrevCamera;
+        public float HasDepthWithWater, HasEaveAtlas, WorldRoofEnable, GustPulse;
+        public float EaveWindX, EaveWindZ, Pad0, Pad1;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct WeatherRainParamsCb
     {
         public float InvFullW, InvFullH, ElapsedTime, LensRainAmount;
@@ -38,7 +48,7 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
         public float EaveDripAmount, EaveDripDebug, EaveWindX, EaveWindZ;
         public float EaveStreamRatio, RainHaze, RainTiltX, RainTiltZ;
         public Vector4 RainParams;
-        public float WorldRoofEnable, GustPulse, FogActive, Pad0;
+        public float WorldRoofEnable, GustPulse, FogActive, HasPuddleField;
     }
 
     private readonly IPluginLog _log;
@@ -47,9 +57,11 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
 
     private ID3D11ComputeShader* _worldRoofCs;
     private ID3D11ComputeShader* _eaveCs;
+    private ID3D11ComputeShader* _puddleFieldCs;
     private ID3D11ComputeShader* _weatherRainCs;
     private ID3D11Buffer* _worldRoofParamsCb;
     private ID3D11Buffer* _eaveParamsCb;
+    private ID3D11Buffer* _puddleParamsCb;
     private ID3D11Buffer* _weatherRainParamsCb;
 
     private long _lastEaveTick;
@@ -59,7 +71,9 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
 
     public bool IsWorldRoofReady => _worldRoofCs != null && _worldRoofParamsCb != null;
     public bool IsEaveReady => _eaveCs != null && _eaveParamsCb != null;
+    public bool IsPuddleFieldReady => _puddleFieldCs != null && _puddleParamsCb != null;
     public bool IsWeatherRainReady => _weatherRainCs != null && _weatherRainParamsCb != null;
+    public bool PuddleFieldRanThisFrame { get; private set; }
     public bool CanSuppressNativeRainNow => _canSuppressNativeRainNow;
     public string EavePairInfo { get; private set; } = "未运行";
     public string WorldRoofInfo => _worldRoofTracker.FormatDiagSummary();
@@ -77,10 +91,12 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
     {
         _worldRoofCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "world_roof_compute.bin"), _log);
         _eaveCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "eave_anchors.bin"), _log);
+        _puddleFieldCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "puddle_field_compute.bin"), _log);
         _weatherRainCs = GpuTargetSet.TryLoadComputeShader(device, Path.Combine(shaderDirectory, "weather_rain_compute.bin"), _log);
 
         _worldRoofParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(WorldRoofParamsCb));
         _eaveParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(EaveAnchorParamsCb));
+        _puddleParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(PuddleFieldParamsCb));
         _weatherRainParamsCb = GpuTargetSet.CreateDynamicConstantBuffer(device, (uint)sizeof(WeatherRainParamsCb));
     }
 
@@ -104,8 +120,11 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
     public void ResetEaveClock()
     {
         _lastEaveTick = 0;
+        PuddleFieldRanThisFrame = false;
         SetCanSuppressNativeRain(false);
     }
+
+    public void ClearFrameFlags() => PuddleFieldRanThisFrame = false;
 
     public void SetCanSuppressNativeRain(bool value)
     {
@@ -135,12 +154,15 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
         Vector3 frameworkCameraPos,
         float elapsedSec,
         bool fogOrFroxelActive,
+        bool hasDepthWithWater,
+        ID3D11ShaderResourceView* waterCompareSrv,
         StudioAtmoSettings cfg,
         RainTrial? trial,
         ID3D11ShaderResourceView* inputSceneSrv,
         out ID3D11ShaderResourceView* outputSceneSrv)
     {
         outputSceneSrv = inputSceneSrv;
+        PuddleFieldRanThisFrame = false;
         if (!canUse3D || cfg.DebugViewMode != 0 || !IsWeatherRainReady)
         {
             SetCanSuppressNativeRain(false);
@@ -227,7 +249,9 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
         var updateEaves = false;
         var eaveDelta = 0f;
         var eaveTick = Stopwatch.GetTimestamp();
-        if (cfg.EaveDripDebug || cfg.EaveDripAmount > 0.005f)
+        var wantsEaveAnchors = cfg.EaveDripDebug || cfg.EaveDripAmount > 0.005f ||
+                               (cfg.EaveRippleAmount > 0.01f && cfg.PuddleAmount > 0.02f);
+        if (wantsEaveAnchors)
         {
             EavePairInfo = !hasRoofMapForPass ? "缺屋顶图" : !roofPairedForRain ? "跳过未配对帧" :
                 roofUsesPrevCamForPass ? "上一帧相机" : "当前帧相机";
@@ -249,19 +273,6 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
         {
             _lastEaveTick = 0;
         }
-
-        var needRainComposite =
-            cfg.RainHaze > 0.005f ||
-            cfg.RainCurtain > 0.005f ||
-            cfg.EaveDripAmount > 0.005f ||
-            cfg.EaveDripDebug ||
-            cfg.LensRainAmount > 0.01f;
-
-        if (!needRainComposite)
-            return false;
-
-        if (!targets.EnsureWeatherRain(fullW, fullH))
-            return false;
 
         if (updateEaves)
         {
@@ -300,10 +311,93 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
             _lastEaveTick = eaveTick;
         }
 
-        // Pass W2: Full-res weather & rain composite (rain streaks/layers, courtyard haze, eave drips, lens drops).
         var matSrv = gbuffer.MaterialSrv;
+        var albSrv = gbuffer.AlbedoSrv;
         var hasMat = matSrv != null;
+        var hasAlb = albSrv != null;
         var hasStt = hasMat && gbuffer.HasShaderTypeTable;
+
+        // Pass W1b (Phase 3): Full-res PuddleField (standing puddles, porous dampness, dual-source ripples).
+        var wantPuddleField = (cfg.PuddleAmount > 0.005f || cfg.PorousDampAmount > 0.005f) &&
+                              IsPuddleFieldReady && targets.EnsurePuddleField(fullW, fullH);
+        if (wantPuddleField)
+        {
+            GpuTargetSet.WriteConstantBuffer(context, _puddleParamsCb, new PuddleFieldParamsCb
+            {
+                InvFullW = 1f / fullW,
+                InvFullH = 1f / fullH,
+                ElapsedTime = elapsedSec,
+                PuddleAmount = Math.Clamp(cfg.PuddleAmount, 0f, 1.5f),
+                PorousDampAmount = Math.Clamp(cfg.PorousDampAmount, 0f, 1.5f),
+                SkyRippleAmount = Math.Clamp(cfg.SkyRippleAmount, 0f, 1.5f),
+                EaveRippleAmount = Math.Clamp(cfg.EaveRippleAmount, 0f, 1.5f),
+                HasMaterialTex = hasMat ? 1f : 0f,
+                HasAlbedoTex = hasAlb ? 1f : 0f,
+                HasShaderTypeTable = hasStt ? 1f : 0f,
+                HasRoofMap = hasRoofMapForPass ? 1f : 0f,
+                RoofUsesPrevCamera = roofUsesPrevCamForPass ? 1f : 0f,
+                HasDepthWithWater = (hasDepthWithWater && waterCompareSrv != null) ? 1f : 0f,
+                HasEaveAtlas = updateEaves ? 1f : 0f,
+                WorldRoofEnable = worldRoofBound ? 1f : 0f,
+                GustPulse = Math.Clamp(cfg.GustPulse, 0f, 1f),
+                EaveWindX = Math.Clamp(cfg.EaveWindXZ.X, -1.5f, 1.5f),
+                EaveWindZ = Math.Clamp(cfg.EaveWindXZ.Y, -1.5f, 1.5f),
+            });
+            var pCbs = stackalloc ID3D11Buffer*[7]
+            {
+                gbuffer.CameraSnapshotCb,
+                _puddleParamsCb,
+                hasStt ? gbuffer.LightDrawSnapshotCb : null,
+                roofUsesPrevCamForPass ? gbuffer.PrevCameraSnapshotCb : null,
+                hasRoofMapForPass ? gbuffer.RoofMatrixSnapshotCb : null,
+                hasRoofMapForPass ? gbuffer.RoofMatParamSnapshotCb : null,
+                worldRoofBound ? _worldRoofParamsCb : null,
+            };
+            var pSrvs = stackalloc ID3D11ShaderResourceView*[10]
+            {
+                gbuffer.DepthSrv,
+                gbuffer.NormalSrv,
+                hasMat ? matSrv : targets.FallbackSrv,
+                hasAlb ? albSrv : targets.FallbackSrv,
+                hasStt ? gbuffer.ShaderTypeParamSrv : null,
+                hasRoofMapForPass ? gbuffer.RoofMapSrv : targets.FallbackSrv,
+                (hasDepthWithWater && waterCompareSrv != null) ? waterCompareSrv : targets.FallbackSrv,
+                updateEaves ? targets.EaveRead : targets.FallbackSrv,
+                worldRoofBound ? targets.WorldRoofHeightSrv : null,
+                worldRoofBound ? targets.WorldRoofFrameSrv : null,
+            };
+            var nullCbs7P = stackalloc ID3D11Buffer*[7] { null, null, null, null, null, null, null };
+            var nullSrvs10P = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
+            var pUav = targets.PuddleField.Uav;
+
+            context->CSSetShader(_puddleFieldCs, null, 0);
+            context->CSSetSamplers(0, 1, &linearClampSampler);
+            context->CSSetConstantBuffers(0, 7, pCbs);
+            context->CSSetShaderResources(0, 10, pSrvs);
+            context->CSSetUnorderedAccessViews(0, 1, &pUav, null);
+            context->Dispatch(fullGroupsX, fullGroupsY, 1);
+
+            context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
+            context->CSSetShaderResources(0, 10, nullSrvs10P);
+            context->CSSetConstantBuffers(0, 7, nullCbs7P);
+            PuddleFieldRanThisFrame = true;
+        }
+
+        var needRainComposite =
+            PuddleFieldRanThisFrame ||
+            cfg.RainHaze > 0.005f ||
+            cfg.RainCurtain > 0.005f ||
+            cfg.EaveDripAmount > 0.005f ||
+            cfg.EaveDripDebug ||
+            cfg.LensRainAmount > 0.01f;
+
+        if (!needRainComposite)
+            return false;
+
+        if (!targets.EnsureWeatherRain(fullW, fullH))
+            return false;
+
+        // Pass W2: Full-res weather & rain composite (porous wet darkening, puddle sheen, 3-tier rain, eave streams, lens drops).
         GpuTargetSet.WriteConstantBuffer(context, _weatherRainParamsCb, new WeatherRainParamsCb
         {
             InvFullW = 1f / fullW,
@@ -326,6 +420,7 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
             WorldRoofEnable = worldRoofBound ? 1f : 0f,
             GustPulse = Math.Clamp(cfg.GustPulse, 0f, 1f),
             FogActive = fogOrFroxelActive ? 1f : 0f,
+            HasPuddleField = PuddleFieldRanThisFrame ? 1f : 0f,
         });
 
         var cbs = stackalloc ID3D11Buffer*[7]
@@ -338,7 +433,7 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
             hasRoofMapForPass ? gbuffer.RoofMatParamSnapshotCb : null,
             worldRoofBound ? _worldRoofParamsCb : null,
         };
-        var srvs = stackalloc ID3D11ShaderResourceView*[9]
+        var srvs = stackalloc ID3D11ShaderResourceView*[10]
         {
             inputSceneSrv,
             gbuffer.DepthSrv,
@@ -349,20 +444,21 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
             updateEaves ? targets.EaveRead : targets.FallbackSrv,
             worldRoofBound ? targets.WorldRoofHeightSrv : null,
             worldRoofBound ? targets.WorldRoofFrameSrv : null,
+            PuddleFieldRanThisFrame ? targets.PuddleField.Srv : targets.FallbackSrv,
         };
         var nullCbs7 = stackalloc ID3D11Buffer*[7] { null, null, null, null, null, null, null };
-        var nullSrvs9 = stackalloc ID3D11ShaderResourceView*[9] { null, null, null, null, null, null, null, null, null };
+        var nullSrvs10 = stackalloc ID3D11ShaderResourceView*[10] { null, null, null, null, null, null, null, null, null, null };
         var uav = targets.WeatherRain.Uav;
 
         context->CSSetShader(_weatherRainCs, null, 0);
         context->CSSetSamplers(0, 1, &linearClampSampler);
         context->CSSetConstantBuffers(0, 7, cbs);
-        context->CSSetShaderResources(0, 9, srvs);
+        context->CSSetShaderResources(0, 10, srvs);
         context->CSSetUnorderedAccessViews(0, 1, &uav, null);
         context->Dispatch(fullGroupsX, fullGroupsY, 1);
 
         context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-        context->CSSetShaderResources(0, 9, nullSrvs9);
+        context->CSSetShaderResources(0, 10, nullSrvs10);
         context->CSSetConstantBuffers(0, 7, nullCbs7);
 
         outputSceneSrv = targets.WeatherRain.Srv;
@@ -374,11 +470,14 @@ internal sealed unsafe class WeatherRainPipeline : IDisposable
     public void Dispose()
     {
         _canSuppressNativeRainNow = false;
+        PuddleFieldRanThisFrame = false;
         _lastEaveTick = 0;
         if (_weatherRainParamsCb != null) { _weatherRainParamsCb->Release(); _weatherRainParamsCb = null; }
+        if (_puddleParamsCb != null) { _puddleParamsCb->Release(); _puddleParamsCb = null; }
         if (_eaveParamsCb != null) { _eaveParamsCb->Release(); _eaveParamsCb = null; }
         if (_worldRoofParamsCb != null) { _worldRoofParamsCb->Release(); _worldRoofParamsCb = null; }
         if (_weatherRainCs != null) { _weatherRainCs->Release(); _weatherRainCs = null; }
+        if (_puddleFieldCs != null) { _puddleFieldCs->Release(); _puddleFieldCs = null; }
         if (_eaveCs != null) { _eaveCs->Release(); _eaveCs = null; }
         if (_worldRoofCs != null) { _worldRoofCs->Release(); _worldRoofCs = null; }
     }

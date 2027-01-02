@@ -560,7 +560,7 @@ public sealed partial class MainWindow : Window
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.TextColored(MutedCol,
-            $"GPU 耗时：{t.TotalMs:F2} ms  (体素雾 {t.FroxelMs:F2} · 光影 {t.StudioMs:F2} · 景深 {t.DofMs:F2} · SSGI {t.SsgiMs:F2} · SSR {t.SsrMs:F2} · 泛光 {t.BloomMs:F2})");
+            $"GPU 耗时：{t.TotalMs:F2} ms  (体素雾 {t.FroxelMs:F2} · 光影 {t.StudioMs:F2} · 风雨 {t.WeatherMs:F2} · 景深 {t.DofMs:F2} · SSGI {t.SsgiMs:F2} · SSR {t.SsrMs:F2} · 泛光 {t.BloomMs:F2})");
 
         prefChanged |= changed;
     }
@@ -732,11 +732,11 @@ public sealed partial class MainWindow : Window
         }
 
         // 4. Material-Aware SSR & Rain Ecosystem
-        if (ImGui.CollapsingHeader("材质反射与雨天生态（SSR / 涟漪 / 镜头雨滴）"))
+        if (ImGui.CollapsingHeader("材质反射与雨天生态（SSR / 积水 / 立体雨 / 屋檐水流）"))
         {
             ImGui.Indent(8f);
             ImGui.TextColored(MutedCol,
-                $"天气：{_plugin.CurrentWeatherName}  ·  SMSM 模拟降雨 {_plugin.LiveRainPrecipitation * 100f:F0}%  ·  地面湿润 {_plugin.LiveRainWetness * 100f:F0}%");
+                $"天气：{_plugin.CurrentWeatherName}  ·  降雨 {_plugin.LiveRainPrecipitation:P0} · 檐流 {_plugin.LiveEaveDrainage:P0} · 积水 {_plugin.LivePuddleLevel:P0} · 湿润 {_plugin.LivePorousDampness:P0}");
 
             var ssrOn = config.SsrEnabled;
             if (ImGui.Checkbox("启用屏幕空间反射 (Compute SSR)", ref ssrOn)) { config.SsrEnabled = ssrOn; changed = true; }
@@ -781,6 +781,46 @@ public sealed partial class MainWindow : Window
                     var ripStr = config.RainRippleStrength;
                     if (ImGui.SliderFloat("涟漪强度", ref ripStr, 0.1f, 1.5f, "%.2f")) { config.RainRippleStrength = ripStr; changed = true; }
                 }
+                ImGui.Unindent(12f);
+            }
+
+            ImGui.Spacing();
+            var puddleOn = config.RainPuddlesEnabled;
+            if (ImGui.Checkbox("动态地面积水与多孔石板浸湿 (PuddleField)", ref puddleOn)) { config.RainPuddlesEnabled = puddleOn; changed = true; }
+            HelpMark("全分辨率计算雨天低洼积水、石板吸水变暗与双源涟漪（高空雨滴 + 屋檐落水同步扩散 + 风驱微浪），自动避开屋檐廊下、草地、人物与原生水面。");
+            if (config.RainPuddlesEnabled)
+            {
+                ImGui.Indent(12f);
+                var puddleStr = config.RainPuddleStrength;
+                if (ImGui.SliderFloat("积水与湿润强度", ref puddleStr, 0.1f, 1.5f, "%.2f")) { config.RainPuddleStrength = puddleStr; changed = true; }
+                ImGui.Unindent(12f);
+            }
+
+            ImGui.Spacing();
+            var rain3dOn = config.RainHazeEnabled;
+            if (ImGui.Checkbox("三层立体风驱雨幕与雨雾（近/中/远三层）", ref rain3dOn)) { config.RainHazeEnabled = rain3dOn; changed = true; }
+            HelpMark("近景柔焦雨滴 + 中景立体雨柱 + 远景风偏雨幕 + 地面溅水花，联动原生风场倾角与屋顶图遮挡；雨停自动停雨。");
+            if (config.RainHazeEnabled)
+            {
+                ImGui.Indent(12f);
+                var curtainStr = config.RainCurtainStrength;
+                if (ImGui.SliderFloat("立体雨幕密度", ref curtainStr, 0f, 1.5f, "%.2f")) { config.RainCurtainStrength = curtainStr; changed = true; }
+                var hazeStr = config.RainHazeStrength;
+                if (ImGui.SliderFloat("雨天空气薄雾", ref hazeStr, 0f, 1.5f, "%.2f")) { config.RainHazeStrength = hazeStr; changed = true; }
+                var takeoverOn = config.NativeRainTakeoverEnabled;
+                if (ImGui.Checkbox("着色器接管并压制原生线雨（防叠雨）", ref takeoverOn)) { config.NativeRainTakeoverEnabled = takeoverOn; changed = true; }
+                ImGui.Unindent(12f);
+            }
+
+            ImGui.Spacing();
+            var eaveOn = config.EaveRainDripsEnabled;
+            if (ImGui.Checkbox("3D 屋檐水流与风偏抛物线水珠", ref eaveOn)) { config.EaveRainDripsEnabled = eaveOn; changed = true; }
+            HelpMark("基于 2048 屋顶图高度断崖生成屋檐水帘与重力水珠，支持跨格顺风抛物线漂移并与地面水洼涟漪同步。");
+            if (config.EaveRainDripsEnabled)
+            {
+                ImGui.Indent(12f);
+                var eaveStr = config.EaveRainDripStrength;
+                if (ImGui.SliderFloat("屋檐水流强度", ref eaveStr, 0.1f, 1.5f, "%.2f")) { config.EaveRainDripStrength = eaveStr; changed = true; }
                 ImGui.Unindent(12f);
             }
 

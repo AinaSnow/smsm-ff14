@@ -23,7 +23,8 @@ public sealed partial class MainWindow
         if (ImGui.CollapsingHeader(title, ImGuiTreeNodeFlags.DefaultOpen))
         {
             ImGui.Indent(8f);
-            ImGui.TextColored(MutedCol, $"天气：{_plugin.CurrentWeatherName}  ·  SMSM 模拟降雨 {_plugin.LiveRainPrecipitation:P0}  ·  地面湿润 {_plugin.LiveRainWetness:P0}");
+            ImGui.TextColored(MutedCol, $"天气：{_plugin.CurrentWeatherName}  ·  动态雨量 {_plugin.LiveDynamicRainIntensity:P0}  ·  风力 {_plugin.LiveWindXZ.Length():P0}");
+            ImGui.TextColored(MutedCol, $"四阶段水文：空中降雨 {_plugin.LiveRainPrecipitation:P0}  ·  屋檐汇水 {_plugin.LiveEaveDrainage:P0}  ·  地表积水 {_plugin.LivePuddleLevel:P0}  ·  石板湿润 {_plugin.LivePorousDampness:P0}");
             var timing = hook.Ssgi.LastTiming;
             ImGui.TextColored(MutedCol, $"GPU 耗时：StudioFX {timing.StudioMs:F2} ms  ·  风雨管线 {timing.WeatherMs:F2} ms  ·  SSR {timing.SsrMs:F2} ms  ·  管线总计 {timing.TotalMs:F2} ms");
 

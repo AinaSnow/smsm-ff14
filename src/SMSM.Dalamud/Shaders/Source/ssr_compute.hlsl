@@ -30,7 +30,8 @@ cbuffer SsrParams : register(b1)
     float  RippleStrength;       // r16 0..1.5 animated concentric raindrop puddle ripples + eave splash zone
     float  HasRoofMap;           // r18 >0.5 when paired FF14 weather.shpk 3D RoofMap (t6 + b4 + b5) is bound
     float  RoofUsesPrevCamera;   // r18 >0.5 when paired RoofMap uses PrevCamera (b3)
-    float2 SsrPad;
+    float  HasPuddleField;       // r18 Phase 3 >0.5 when full-res PuddleFieldTex is bound at t7
+    float  SsrPad0;
 }
 
 cbuffer LightDrawParam : register(b2)
@@ -77,8 +78,9 @@ Texture2D<float4> NormalTex   : register(t2);
 Texture2D<float4> MaterialTex : register(t3); // FF14 g_SamplerGBuffer1 (r=matIdB, g=roughness, b=shared Metal/SSS, a=wetness)
 Texture2D<float4> AlbedoTex   : register(t4); // FF14 g_SamplerGBuffer2 (rgb=unlit albedo)
 StructuredBuffer<Ff14ShaderTypeParam> ShaderTypeTable : register(t5); // FF14 t2 g_ShaderTypeParameter (stride 128B)
-Texture2D<float4> RoofMapTex  : register(t6); // r18 paired FF14 weather.shpk top-down RoofMap
-SamplerState LinearClamp      : register(s0);
+Texture2D<float4> RoofMapTex     : register(t6); // r18 paired FF14 weather.shpk top-down RoofMap
+Texture2D<float4> PuddleFieldTex : register(t7); // r18 Phase 3 full-res PuddleField (R=puddleDepth, G=porousDamp, BA=rippleNormalXZ)
+SamplerState LinearClamp         : register(s0);
 
 RWTexture2D<float4> OutSsr    : register(u0); // rgb = reflected linear HDR, a = reflection blend [0..1]
 
@@ -320,64 +322,102 @@ void main(uint3 tid : SV_DispatchThreadID)
                   (1.0 - skinOrHairMask) * (1.0 - grassReject) * saturate(DryMaterialStrength);
     }
 
-    // 2. Rain / wet ground reflections (strictly upper-bounded by Wetness; zero 10% under-roof leak; geometric RoofMap shelter).
-    float wetBase = saturate(Wetness) * surfaceMask;
+    // 2. Rain / wet ground reflections (coupled with full-res PuddleField when available; zero under-roof leak).
+    float4 pfSample = (HasPuddleField > 0.5) ? PuddleFieldTex.SampleLevel(LinearClamp, uv, 0.0) : float4(0.0, 0.0, 0.0, 0.0);
+    float pfPuddle = saturate(pfSample.r);
+    float pfDamp = saturate(pfSample.g);
+    float2 pfRip = pfSample.ba;
+
+    float wetBase = 0.0;
     float roofOpen = 1.0;
     bool hasGeometricRoof = false;
-    if (wetBase > 0.001 && AutoRainRoofAware > 0.5)
-    {
-        hasGeometricRoof = ComputeRoofShelterOpenness(worldPos, roofOpen);
-        if (hasGeometricRoof)
-        {
-            // Under covered porches (roofOpen == 0), wetBase drops strictly to 0 even if mat.a has non-wetness data!
-            float matFactor = useMat ? lerp(0.32, 1.0, nativeWet) : 1.0;
-            wetBase *= roofOpen * matFactor;
-        }
-        else if (useMat)
-        {
-            // Fallback outside RoofMap bounds: zero under-roof floor (no 10% leak!).
-            wetBase *= smoothstep(0.06, 0.90, nativeWet);
-        }
-    }
-    if (useMat && wetBase > 0.001)
-    {
-        // Porous matte soil / flowerbeds / foliage (roughness > 0.84) absorb water instead of forming floating mirror puddles.
-        float porousReject = smoothstep(0.83, 0.94, roughness);
-        wetBase *= (1.0 - skinOrHairMask) * (1.0 - grassReject * 0.92) * (1.0 - porousReject * 0.85);
-    }
-
-    if (max(dryMask, wetBase) <= 0.005)
-    {
-        OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
-        return;
-    }
-
-    // World-locked organic puddles: depressions & stone cracks fill first, linking into mirror pools in heavy rain.
-    float puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz, saturate(Wetness)) : 1.0;
-    float wetBlend = wetBase * lerp(0.22, 1.0, puddle);
-
-    // Flatten surface normal inside rain puddles, but preserve exact geometry normals on dry curved metal/armor!
-    float flattenAmt = saturate(wetBlend * puddle * 0.90);
-    float3 reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), flattenAmt));
-
-    // r16 Animated Raindrop Ripples inside outdoor puddles (amplified right along eave shelter edges for eave splash!).
+    float puddle = 0.0;
+    float wetBlend = 0.0;
+    float3 reflWorldNormal = worldNormal;
     float rippleCrestGlow = 0.0;
-    if (RippleStrength > 0.01 && wetBlend > 0.06 && worldNormal.y > 0.75)
+
+    if (HasPuddleField > 0.5)
     {
-        float shelterMetric = hasGeometricRoof ? roofOpen : (useMat ? saturate(nativeWet * 1.15) : saturate(Wetness));
-        float openSkyRain = saturate(shelterMetric * 1.12);
-        // Eave transition band gets extra heavy splashing drips!
-        float eaveSplash = (hasGeometricRoof || useMat)
-            ? (smoothstep(0.10, 0.36, shelterMetric) * smoothstep(0.86, 0.48, shelterMetric))
-            : 0.0;
-        float ripAmp = saturate(RippleStrength) * openSkyRain * saturate(wetBlend * 1.5) * (0.14 + 0.12 * eaveSplash);
-        if (ripAmp > 0.001)
+        // Covered porches have pfPuddle == 0 && pfDamp == 0 in PuddleField -> wetBlend stays strictly 0.
+        puddle = pfPuddle;
+        wetBase = saturate(max(pfPuddle, pfDamp * 0.30)) * surfaceMask;
+        wetBlend = saturate(max(pfPuddle, pfDamp * 0.24 * surfaceMask));
+
+        if (max(dryMask, wetBlend) <= 0.005)
         {
-            float ringCrest = 0.0;
-            float2 ripGrad = ComputeRainRippleNormal(worldPos.xz, ElapsedTime, eaveSplash, ringCrest);
-            reflWorldNormal = normalize(reflWorldNormal + float3(ripGrad.x, 0.0, ripGrad.y) * ripAmp);
-            float distFade = saturate(1.0 - length(viewPos) / 28.0);
-            rippleCrestGlow = ringCrest * saturate(RippleStrength) * openSkyRain * wetBlend * puddle * distFade * (0.28 + 0.35 * eaveSplash);
+            OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+
+        // Flatten puddle water toward true horizontal + dual-source ripple normal (sky + synchronized eave impacts + wind capillary).
+        float3 puddleN = normalize(float3(pfRip.x * 0.32, 1.0, pfRip.y * 0.32));
+        float flattenAmt = saturate(pfPuddle * 0.94);
+        reflWorldNormal = normalize(lerp(worldNormal, puddleN, flattenAmt));
+
+        float ripLen = length(pfRip);
+        if (ripLen > 0.01 && pfPuddle > 0.05)
+        {
+            float distFade = saturate(1.0 - length(viewPos) / 30.0);
+            rippleCrestGlow = saturate(ripLen * 0.65) * pfPuddle * distFade * 0.42;
+        }
+    }
+    else
+    {
+        wetBase = saturate(Wetness) * surfaceMask;
+        if (wetBase > 0.001 && AutoRainRoofAware > 0.5)
+        {
+            hasGeometricRoof = ComputeRoofShelterOpenness(worldPos, roofOpen);
+            if (hasGeometricRoof)
+            {
+                // Under covered porches (roofOpen == 0), wetBase drops strictly to 0 even if mat.a has non-wetness data!
+                float matFactor = useMat ? lerp(0.32, 1.0, nativeWet) : 1.0;
+                wetBase *= roofOpen * matFactor;
+            }
+            else if (useMat)
+            {
+                // Fallback outside RoofMap bounds: zero under-roof floor (no 10% leak!).
+                wetBase *= smoothstep(0.06, 0.90, nativeWet);
+            }
+        }
+        if (useMat && wetBase > 0.001)
+        {
+            // Porous matte soil / flowerbeds / foliage (roughness > 0.84) absorb water instead of forming floating mirror puddles.
+            float porousReject = smoothstep(0.83, 0.94, roughness);
+            wetBase *= (1.0 - skinOrHairMask) * (1.0 - grassReject * 0.92) * (1.0 - porousReject * 0.85);
+        }
+
+        if (max(dryMask, wetBase) <= 0.005)
+        {
+            OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+
+        // World-locked organic puddles: depressions & stone cracks fill first, linking into mirror pools in heavy rain.
+        puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz, saturate(Wetness)) : 1.0;
+        wetBlend = wetBase * lerp(0.22, 1.0, puddle);
+
+        // Flatten surface normal inside rain puddles, but preserve exact geometry normals on dry curved metal/armor!
+        float flattenAmt = saturate(wetBlend * puddle * 0.90);
+        reflWorldNormal = normalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), flattenAmt));
+
+        // r16 Animated Raindrop Ripples inside outdoor puddles (amplified right along eave shelter edges for eave splash!).
+        if (RippleStrength > 0.01 && wetBlend > 0.06 && worldNormal.y > 0.75)
+        {
+            float shelterMetric = hasGeometricRoof ? roofOpen : (useMat ? saturate(nativeWet * 1.15) : saturate(Wetness));
+            float openSkyRain = saturate(shelterMetric * 1.12);
+            // Eave transition band gets extra heavy splashing drips!
+            float eaveSplash = (hasGeometricRoof || useMat)
+                ? (smoothstep(0.10, 0.36, shelterMetric) * smoothstep(0.86, 0.48, shelterMetric))
+                : 0.0;
+            float ripAmp = saturate(RippleStrength) * openSkyRain * saturate(wetBlend * 1.5) * (0.14 + 0.12 * eaveSplash);
+            if (ripAmp > 0.001)
+            {
+                float ringCrest = 0.0;
+                float2 ripGrad = ComputeRainRippleNormal(worldPos.xz, ElapsedTime, eaveSplash, ringCrest);
+                reflWorldNormal = normalize(reflWorldNormal + float3(ripGrad.x, 0.0, ripGrad.y) * ripAmp);
+                float distFade = saturate(1.0 - length(viewPos) / 28.0);
+                rippleCrestGlow = ringCrest * saturate(RippleStrength) * openSkyRain * wetBlend * puddle * distFade * (0.28 + 0.35 * eaveSplash);
+            }
         }
     }
     float3 viewNormal = normalize(float3(
@@ -398,7 +438,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     float ndotv = saturate(dot(-viewDir, viewNormal));
-    float effRoughness = lerp(roughness, 0.06, saturate(wetBlend * 1.4));
+    float effRoughness = (HasPuddleField > 0.5)
+        ? lerp(lerp(roughness, 0.24, pfDamp * 0.75), 0.025, saturate(pfPuddle * 1.35))
+        : lerp(roughness, 0.06, saturate(wetBlend * 1.4));
     float f0Wet = lerp(0.18, 0.55, puddle);
     float f0Dry = lerp(0.04, 0.58, saturate(specMetal));
     float f0 = lerp(f0Dry, f0Wet, saturate(wetBlend / max(wetBlend + dryMask + 1e-4, 1e-4)));

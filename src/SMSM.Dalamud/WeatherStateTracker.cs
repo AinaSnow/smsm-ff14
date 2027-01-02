@@ -97,6 +97,12 @@ public sealed class WeatherStateTracker
     /// <summary>r18 Roof eave drainage reserve [0..1]: tracks rain with lag and drains at 0.16/s after rain ends.</summary>
     public float LiveEaveDrainage { get; private set; }
 
+    /// <summary>r18 Stage 3 ground puddle water level [0..1]: accumulates during rain and drains over ~14.7s after rain stops.</summary>
+    public float LivePuddleLevel { get; private set; }
+
+    /// <summary>r18 Stage 4 porous stone/soil dampness [0..1]: wets quickly, evaporates slowly (~25s), always >= LivePuddleLevel.</summary>
+    public float LivePorousDampness { get; private set; }
+
     /// <summary>r18 Weather-differentiated dynamic rainfall intensity [0..1] (Rain 15-65%, Showers 55-100%, Thunderstorms 35-100%).</summary>
     public float LiveDynamicRainIntensity { get; private set; }
 
@@ -114,6 +120,12 @@ public sealed class WeatherStateTracker
 
     /// <summary>r18 Coherent multi-band gust envelope [0..1].</summary>
     public float LiveGustPulse => _windSim.GustPulse;
+
+    /// <summary>r18 Continuous wind-rain simulation clock in seconds.</summary>
+    public float LiveRainClock => _windSim.RainClock;
+
+    /// <summary>r18 Integrated continuous world-space wind transport offset (XZ) for coherent volumetric rain advection.</summary>
+    public Vector2 LiveWindTransportOffsetXZ => _windSim.WindTransportOffsetXZ;
 
     /// <summary>True when wind direction is currently driven by live FF14 native weather.shpk VS0 b3.</summary>
     public bool UsingNativeWind => _windSim.UsingNativeWind;
@@ -177,6 +189,35 @@ public sealed class WeatherStateTracker
             LiveEaveDrainage = Math.Max(0f, LiveEaveDrainage - 0.16f * clampedDt);
         }
 
+        // Stage 3: Ground standing puddle depth [0..1] (fills with rain intensity, relaxes gently in lulls, drains ~14.7s after rain).
+        if (IsRaining)
+        {
+            var targetPool = Math.Clamp(0.42f + 0.68f * LiveDynamicRainIntensity, 0f, 1f);
+            if (LivePuddleLevel < targetPool)
+            {
+                var fillRate = (0.048f + 0.088f * LiveDynamicRainIntensity) * LiveRainPrecipitation;
+                LivePuddleLevel = Math.Min(targetPool, LivePuddleLevel + fillRate * clampedDt);
+            }
+            else
+            {
+                LivePuddleLevel = Math.Max(targetPool, LivePuddleLevel - 0.025f * clampedDt);
+            }
+        }
+        else
+        {
+            LivePuddleLevel = Math.Max(0f, LivePuddleLevel - 0.068f * clampedDt);
+        }
+
+        // Stage 4: Porous stone/cobble dampness [0..1] (wets fast, evaporates slowly over ~25s, never drier than standing puddles).
+        if (IsRaining)
+        {
+            LivePorousDampness = Math.Clamp(Math.Max(LivePorousDampness + 0.32f * LiveRainPrecipitation * clampedDt, LivePuddleLevel), 0f, 1f);
+        }
+        else
+        {
+            LivePorousDampness = Math.Max(LivePuddleLevel, Math.Max(0f, LivePorousDampness - 0.040f * clampedDt));
+        }
+
         // Surface wetness: builds ~4.55s (0.22/s), evaporates slowly ~9.09s (0.11/s) after rain stops.
         var targetWet = IsRaining ? 1f : 0f;
         var wetRate = IsRaining ? 0.22f : 0.11f;
@@ -208,6 +249,8 @@ public sealed class WeatherStateTracker
         IsSnowing = false;
         LiveRainPrecipitation = 0f;
         LiveEaveDrainage = 0f;
+        LivePuddleLevel = 0f;
+        LivePorousDampness = 0f;
         LiveDynamicRainIntensity = 0f;
         LiveWindXZ = Vector2.Zero;
         _windSim.Reset();

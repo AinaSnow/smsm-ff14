@@ -140,7 +140,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         public float Thickness, GroundOnly, FresnelPower, PuddleScale;
         public float MaterialAware, DryMaterialStrength, HasMaterialTex, HasAlbedoTex;
         public float AutoRainRoofAware, HasShaderTypeTable, ElapsedTime, RippleStrength;
-        public float HasRoofMap, RoofUsesPrevCamera, Pad0, Pad1;
+        public float HasRoofMap, RoofUsesPrevCamera, HasPuddleField, Pad1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -349,6 +349,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 _froxelIdleSinceTimestamp = 0;
             }
             _targets.ReleaseEaves();
+            _targets.ReleasePuddleField();
             _targets.ReleaseWeatherRain();
             Weather.ResetEaveClock();
             if (_targets.HasRoofTemporalTarget)
@@ -792,6 +793,10 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
 
             // Pass A: 3D Virtual Studio Light (Fill + Rim + Rig + Contact Shadows + r14 Skin SSSS + r15 Object Motion Blur + r16 Froxel + r17 Snow) -> t124.
+            var waterCompareSrv = _gbuffer.WaterCompareDepthSrv;
+            // F07 + F09: Strictly require same captureSeq AND freshGBuffer (no 2-frame grace reuse)
+            // between PreWaterDepth snapshot and live depth.
+            var hasDww = _gbuffer.HasWaterCompareDepthFor(captureSeq, freshGBuffer, canUse3D, needPreWaterNow) && waterCompareSrv != null;
             var sceneForDownstream = hdrSrv;
             var studioRan = false;
             if (runStudio && _targets.EnsureStudio(fullW, fullH))
@@ -805,10 +810,6 @@ public sealed unsafe class SsgiPipeline : IDisposable
                 var hasObjVel = hasVel && hasPrevCam;
                 var hasRoofMap = hasRoofMapForPass;
                 var roofUsesPrevCam = roofUsesPrevCamForPass;
-                var waterCompareSrv = _gbuffer.WaterCompareDepthSrv;
-                // F07 + F09: Strictly require same captureSeq AND freshGBuffer (no 2-frame grace reuse)
-                // between PreWaterDepth snapshot and live depth.
-                var hasDww = _gbuffer.HasWaterCompareDepthFor(captureSeq, freshGBuffer, canUse3D, needPreWaterNow) && waterCompareSrv != null;
                 Volatile.Write(ref _snowMaskDiagBits, new SnowMaskDiagnosticSnapshot(
                     Requested: needPreWaterNow,
                     Dispatched: true,
@@ -900,6 +901,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
                     _lastFrameworkCameraPose.Position,
                     elapsedSec,
                     fogOrFroxel,
+                    hasDww,
+                    waterCompareSrv,
                     studioCfg,
                     trial,
                     sceneForDownstream,
@@ -912,6 +915,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             }
             else
             {
+                Weather.ClearFrameFlags();
                 Weather.SetCanSuppressNativeRain(false);
             }
             _profiler.MarkAfterWeather(context);
@@ -1066,7 +1070,8 @@ public sealed unsafe class SsgiPipeline : IDisposable
                                         _gbuffer.RoofMatrixSnapshotCb != null &&
                                         _gbuffer.RoofMatParamSnapshotCb != null;
                     var ssrRoofPrevCam = ssrPairedRoof && roofUsesPrevCamForPass;
-                    UpdateSsrCb(context, ssrCfg, sW, sH, matSrv != null, albSrv != null, hasStt, elapsedSec, ssrPairedRoof, ssrRoofPrevCam);
+                    var hasPuddleFieldForSsr = ssrCfg.UsePuddleField && Weather.PuddleFieldRanThisFrame && _targets.PuddleField.Srv != null;
+                    UpdateSsrCb(context, ssrCfg, sW, sH, matSrv != null, albSrv != null, hasStt, elapsedSec, ssrPairedRoof, ssrRoofPrevCam, hasPuddleFieldForSsr);
                     var sCbs = stackalloc ID3D11Buffer*[6]
                     {
                         _gbuffer.CameraSnapshotCb,
@@ -1077,7 +1082,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
                         ssrPairedRoof ? _gbuffer.RoofMatParamSnapshotCb : null,
                     };
                     var nullCbs6Ssr = stackalloc ID3D11Buffer*[6] { null, null, null, null, null, null };
-                    var sSrvs = stackalloc ID3D11ShaderResourceView*[7]
+                    var sSrvs = stackalloc ID3D11ShaderResourceView*[8]
                     {
                         sceneForDownstream,
                         _gbuffer.DepthSrv,
@@ -1086,19 +1091,20 @@ public sealed unsafe class SsgiPipeline : IDisposable
                         albSrv != null ? albSrv : _targets.FallbackSrv,
                         hasStt ? _gbuffer.ShaderTypeParamSrv : null,
                         ssrPairedRoof ? _gbuffer.RoofMapSrv : _targets.FallbackSrv,
+                        hasPuddleFieldForSsr ? _targets.PuddleField.Srv : _targets.FallbackSrv,
                     };
-                    var nullSrvs7Ssr = stackalloc ID3D11ShaderResourceView*[7] { null, null, null, null, null, null, null };
+                    var nullSrvs8Ssr = stackalloc ID3D11ShaderResourceView*[8] { null, null, null, null, null, null, null, null };
                     var sUav = _targets.Ssr.Uav;
 
                     context->CSSetShader(_ssrCs, null, 0);
                     context->CSSetSamplers(0, 1, &sampler);
                     context->CSSetConstantBuffers(0, 6, sCbs);
-                    context->CSSetShaderResources(0, 7, sSrvs);
+                    context->CSSetShaderResources(0, 8, sSrvs);
                     context->CSSetUnorderedAccessViews(0, 1, &sUav, null);
                     context->Dispatch((sW + 7u) / 8u, (sH + 7u) / 8u, 1);
 
                     context->CSSetUnorderedAccessViews(0, 1, &nullUav, null);
-                    context->CSSetShaderResources(0, 7, nullSrvs7Ssr);
+                    context->CSSetShaderResources(0, 8, nullSrvs8Ssr);
                     context->CSSetConstantBuffers(0, 6, nullCbs6Ssr);
 
                     var sFinal = _targets.Ssr.Srv;
@@ -1321,7 +1327,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
         }
     }
 
-    private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, float elapsedSec, bool hasRoofMap, bool roofUsesPrevCamera)
+    private void UpdateSsrCb(ID3D11DeviceContext* context, SsrSettings cfg, uint sW, uint sH, bool hasMaterialTex, bool hasAlbedoTex, bool hasShaderTypeTable, float elapsedSec, bool hasRoofMap, bool roofUsesPrevCamera, bool hasPuddleField)
     {
         WriteCb(context, _ssrParamsCb, new SsrParamsCb
         {
@@ -1343,6 +1349,7 @@ public sealed unsafe class SsgiPipeline : IDisposable
             RippleStrength = Math.Clamp(cfg.RippleStrength, 0f, 1.5f),
             HasRoofMap = hasRoofMap ? 1f : 0f,
             RoofUsesPrevCamera = roofUsesPrevCamera ? 1f : 0f,
+            HasPuddleField = hasPuddleField ? 1f : 0f,
         });
     }
 

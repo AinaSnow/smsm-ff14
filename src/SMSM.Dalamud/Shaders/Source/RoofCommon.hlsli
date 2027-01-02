@@ -56,4 +56,16 @@ bool Ff14WorldToRoofCoord(
     return Ff14ProjectViewToRoof(vp, rm0, rm1, rm2, rm3, margin, rCoord);
 }
 
+// Shared cross-cell parabolic wind deflection for eave water streams, falling droplets,
+// and synchronized puddle impact ripples (mirrors EaveAnchorPlan.ComputeWindDeflectionXZ).
+float2 EaveWindOffsetXZ(float2 windXZ, float fallSeconds)
+{
+    float t = max(fallSeconds, 0.0);
+    float2 off = windXZ * (0.14 * t * t + 0.08 * t);
+    float len = length(off);
+    if (len > 0.62)
+        off *= (0.62 / len);
+    return off;
+}
+
 #endif // SMSM_ROOF_COMMON_HLSLI

@@ -705,5 +705,99 @@ internal static class R18Regression
             check(!windSim.UsingNativeWind && windSim.GustWindXZ == System.Numerics.Vector2.Zero && windSim.RainTiltXZ == System.Numerics.Vector2.Zero,
                 "R2.9 WindRainSimulation.Reset clears state cleanly");
         }
+
+        // R2.10: Phase 3+4 4-stage hydrology, PuddleField + SSR coupling gating, continuous 3-tier rain clock, cross-cell wind deflection, presets.
+        {
+            var hydro = new WeatherStateTracker();
+            var dampGePuddle = true;
+            for (var i = 0; i < 360; i++) // 18s of Showers (#8)
+            {
+                hydro.Update(8, 0.05f);
+                dampGePuddle &= hydro.LivePorousDampness + 1e-5f >= hydro.LivePuddleLevel;
+            }
+            check(dampGePuddle && hydro.LivePuddleLevel > 0.70f && hydro.LivePorousDampness >= 0.99f &&
+                hydro.LiveRainClock > 17.5f && hydro.LiveWindTransportOffsetXZ.Length() > 0.1f,
+                "R2.10 4-stage hydrology saturates Showers puddles & porous dampness while integrating RainClock and WindTransportOffsetXZ");
+
+            float hPrecipZero = -1f, hDrainZero = -1f, hPuddleZero = -1f, hDampZero = -1f;
+            for (var i = 1; i <= 800; i++) // 40s of Clear (#1)
+            {
+                hydro.Update(1, 0.05f);
+                var sec = i * 0.05f;
+                dampGePuddle &= hydro.LivePorousDampness + 1e-5f >= hydro.LivePuddleLevel;
+                if (hPrecipZero < 0f && hydro.LiveRainPrecipitation <= 0f) hPrecipZero = sec;
+                if (hDrainZero < 0f && hydro.LiveEaveDrainage <= 0f) hDrainZero = sec;
+                if (hPuddleZero < 0f && hydro.LivePuddleLevel <= 0f) hPuddleZero = sec;
+                if (hDampZero < 0f && hydro.LivePorousDampness <= 0f) { hDampZero = sec; break; }
+            }
+            check(dampGePuddle && hPrecipZero > 0f && hPrecipZero < hDrainZero && hDrainZero < hPuddleZero && hPuddleZero < hDampZero,
+                $"R2.10 4-stage drying order holds (precip={hPrecipZero:F1}s < drain={hDrainZero:F1}s < puddle={hPuddleZero:F1}s < damp={hDampZero:F1}s)");
+
+            hydro.Update(8, 0.2f);
+            hydro.OnTerritoryChanged();
+            check(hydro.LivePuddleLevel == 0f && hydro.LivePorousDampness == 0f && hydro.LiveRainClock == 0f &&
+                hydro.LiveWindTransportOffsetXZ == System.Numerics.Vector2.Zero,
+                "R2.10 OnTerritoryChanged resets PuddleLevel, PorousDampness, RainClock, and WindTransportOffsetXZ");
+
+            // Continuous gameplay 3-tier rain + PuddleField + PreWaterDepth + SSR coupling gating.
+            var r210Cfg = new Configuration();
+            r210Cfg.ApplyDefaultPreset();
+            r210Cfg.RainHazeEnabled = true;
+            r210Cfg.EaveRainDripsEnabled = true;
+            r210Cfg.RainPuddlesEnabled = true;
+            r210Cfg.SsrEnabled = true;
+
+            IniParamsBuffer.FromConfiguration(
+                r210Cfg, SceneMode.Normal, 0f, null,
+                out _, out _, out _, out var stDry, out _, out var ssrDry, out _,
+                liveRainPrecipitation: 0f, liveSnowCoverage: 0f, liveEaveDrainage: 0f, liveDynamicRain: 0f,
+                livePuddleLevel: 0f, livePorousDampness: 0f, liveRainClock: 12f, liveWindTransportXZ: new(2f, -1f));
+            check(!stDry.NeedsPreWaterDepth && !ssrDry.UsePuddleField && stDry.LayerTime == 0f && stDry.PuddleAmount == 0f,
+                "R2.10 Dry clear weather keeps NeedsPreWaterDepth=false, UsePuddleField=false, and LayerTime=0");
+
+            IniParamsBuffer.FromConfiguration(
+                r210Cfg, SceneMode.Normal, 0.9f, null,
+                out _, out _, out _, out var stWet, out _, out var ssrWet, out _,
+                liveRainPrecipitation: 1f, liveSnowCoverage: 0f, liveEaveDrainage: 0.7f, liveDynamicRain: 0.85f,
+                livePuddleLevel: 0.65f, livePorousDampness: 0.92f, liveRainClock: 24.5f, liveWindTransportXZ: new(3.2f, -1.4f));
+            check(stWet.NeedsPreWaterDepth && ssrWet.UsePuddleField && stWet.PuddleAmount > 0.4f &&
+                stWet.PorousDampAmount > stWet.PuddleAmount && stWet.SkyRippleAmount > 0.5f && stWet.EaveRippleAmount > 0.4f &&
+                stWet.LayerTime > 25.0f && stWet.LayerOffset == new System.Numerics.Vector2(3.2f, -1.4f),
+                "R2.10 Active rain enables continuous LayerTime/LayerOffset, PuddleField, NeedsPreWaterDepth, and SSR coupling");
+
+            IniParamsBuffer.FromConfiguration(
+                r210Cfg, SceneMode.Duty, 0.9f, null,
+                out _, out _, out _, out var stDuty, out _, out var ssrDuty, out _,
+                liveRainPrecipitation: 1f, liveSnowCoverage: 0f, liveEaveDrainage: 0.7f, liveDynamicRain: 0.85f,
+                livePuddleLevel: 0.65f, livePorousDampness: 0.92f, liveRainClock: 24.5f, liveWindTransportXZ: new(3.2f, -1.4f));
+            check(!stDuty.NeedsPreWaterDepth && !ssrDuty.UsePuddleField && stDuty.PuddleAmount == 0f && stDuty.LayerTime == 0f,
+                "R2.10 Duty mode with AutoDisableSsgiInDuty=true disables PuddleField, PreWaterDepth copy, and 3D rain");
+
+            // Cross-cell parabolic wind deflection math.
+            var dZero = EaveAnchorPlan.ComputeWindDeflectionXZ(new(1f, 0f), 0f);
+            var dNeg = EaveAnchorPlan.ComputeWindDeflectionXZ(new(1f, 0f), -0.5f);
+            var dMid = EaveAnchorPlan.ComputeWindDeflectionXZ(new(1f, 0f), 1.0f);
+            var dHigh = EaveAnchorPlan.ComputeWindDeflectionXZ(new(1.2f, 0.9f), 3.0f);
+            var dNan = EaveAnchorPlan.ComputeWindDeflectionXZ(new(float.NaN, 0f), 1.0f);
+            check(dZero == System.Numerics.Vector2.Zero && dNeg == System.Numerics.Vector2.Zero && dNan == System.Numerics.Vector2.Zero &&
+                MathF.Abs(dMid.X - 0.22f) < 1e-4f && MathF.Abs(dMid.Y) < 1e-6f &&
+                MathF.Abs(dHigh.Length() - EaveAnchorPlan.MaxCrossCellWindDeflection) < 1e-4f,
+                "R2.10 EaveAnchorPlan.ComputeWindDeflectionXZ matches quadratic+linear arc and caps cleanly at 0.62 m");
+
+            // Official rain preset & performance preset alignment.
+            var perfCfg = new Configuration();
+            perfCfg.ApplyPerformancePreset();
+            check(!perfCfg.RainPuddlesEnabled && !perfCfg.RainHazeEnabled && !perfCfg.EaveRainDripsEnabled && !perfCfg.WorldRoofEnabled,
+                "R2.10 ApplyPerformancePreset disables RainPuddles, RainHaze, EaveRainDrips, and WorldRoof");
+
+            var envSuite = new Configuration();
+            envSuite.InstallOfficialEnvPresetSuite();
+            check(envSuite.SavedPresets.TryGetValue("官方·雨夜镜面", out var rCode) &&
+                envSuite.TryDeserializeShareCode(rCode!, out var rPreset) && rPreset != null &&
+                rPreset.RainPuddlesEnabled && rPreset.RainPuddleStrength >= 0.85f &&
+                rPreset.RainHazeEnabled && rPreset.EaveRainDripsEnabled && rPreset.NativeRainTakeoverEnabled &&
+                !rPreset.GodRayEnabled && rPreset.FroxelFogEnabled && rPreset.RainRipplesEnabled && rPreset.LensRaindropsEnabled,
+                "R2.10 Official Rain preset enables PuddleField, 3D Rain, EaveDrips, and PS0/PS1 takeover while preserving r16 flags");
+        }
     }
 }

@@ -30,6 +30,8 @@ public sealed class WindRainSimulation
     public Vector2 GustWindXZ { get; private set; }
     public Vector2 RainTiltXZ { get; private set; }
     public float GustPulse { get; private set; }
+    public float RainClock { get; private set; }
+    public Vector2 WindTransportOffsetXZ { get; private set; }
     public bool UsingNativeWind { get; private set; }
     public Vector3 LastNativeTrajectoryDir { get; private set; } = new(0f, -1f, 0f);
 
@@ -147,6 +149,9 @@ public sealed class WindRainSimulation
         var synthTilt = synth.WindXZ * 0.24f;
         var baseTilt = Vector2.Lerp(synthTilt, _nativeTiltSmoothed, nativeBlend);
         RainTiltXZ = baseTilt * (0.88f + 0.26f * GustPulse);
+
+        RainClock = (float)_clock;
+        WindTransportOffsetXZ += GustWindXZ * (0.85f + 0.55f * GustPulse) * clampedDt;
     }
 
     public void Reset()
@@ -159,6 +164,8 @@ public sealed class WindRainSimulation
         GustWindXZ = Vector2.Zero;
         RainTiltXZ = Vector2.Zero;
         GustPulse = 0f;
+        RainClock = 0f;
+        WindTransportOffsetXZ = Vector2.Zero;
         UsingNativeWind = false;
         LastNativeTrajectoryDir = new(0f, -1f, 0f);
     }

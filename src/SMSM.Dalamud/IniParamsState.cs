@@ -39,7 +39,11 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         float liveDynamicRain = 0f,
         Vector2 liveWindXZ = default,
         Vector2 liveRainTiltXZ = default,
-        float liveGustPulse = 0f)
+        float liveGustPulse = 0f,
+        float livePuddleLevel = 0f,
+        float livePorousDampness = 0f,
+        float liveRainClock = 0f,
+        Vector2 liveWindTransportXZ = default)
     {
         shouldBypassAll = !config.Enabled;
 
@@ -139,6 +143,30 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             : config.FogColor;
         var effFogScale = (active && config.FogAutoAdaptEnabled) ? adaptiveAtmo.FogDensityScale : 1f;
 
+        var puddleDriver = config.SsrAutoRainWetness
+            ? Math.Max(Math.Clamp(livePuddleLevel, 0f, 1f), config.SsrManualWetness)
+            : config.SsrManualWetness;
+        var dampDriver = config.SsrAutoRainWetness
+            ? Math.Max(Math.Max(Math.Clamp(livePorousDampness, 0f, 1f), puddleDriver), config.SsrManualWetness)
+            : config.SsrManualWetness;
+        var puddleStrength = Math.Clamp(config.RainPuddleStrength, 0f, 1.5f);
+        var puddleAmt = (active && !dutyReduceHeavyFx && config.RainPuddlesEnabled)
+            ? Math.Clamp(puddleDriver * puddleStrength, 0f, 1.5f)
+            : 0f;
+        var dampAmt = (active && !dutyReduceHeavyFx && config.RainPuddlesEnabled)
+            ? Math.Clamp(dampDriver * puddleStrength, 0f, 1.5f)
+            : 0f;
+        var skyRippleAmt = (active && !dutyReduceHeavyFx && config.RainRipplesEnabled)
+            ? Math.Clamp(activePrecip * Math.Clamp(config.RainRippleStrength, 0f, 1.5f), 0f, 1.5f)
+            : 0f;
+        var eaveRippleAmt = (active && !dutyReduceHeavyFx && config.RainRipplesEnabled && config.EaveRainDripsEnabled)
+            ? Math.Clamp(Math.Max(config.SsrManualWetness * 0.65f, Math.Clamp(liveEaveDrainage, 0f, 1f))
+                * Math.Clamp(config.RainRippleStrength, 0f, 1.5f), 0f, 1.5f)
+            : 0f;
+        var rainCurtainAmt = active && !dutyReduceHeavyFx && config.RainHazeEnabled
+            ? Math.Clamp(config.RainCurtainStrength, 0f, 1.5f) * activePrecip * Math.Clamp(liveDynamicRain, 0f, 1f)
+            : 0f;
+
         studioCompute = new StudioAtmoSettings
         {
             FillEnabled = active && studioAllowed && config.StudioFillEnabled,
@@ -192,17 +220,21 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             RainHaze = active && !dutyReduceHeavyFx && config.RainHazeEnabled
                 ? Math.Clamp(config.RainHazeStrength, 0f, 1.5f) * activePrecip * Math.Clamp(liveDynamicRain, 0f, 1f)
                 : 0f,
-            RainCurtain = active && !dutyReduceHeavyFx && config.RainHazeEnabled
-                ? Math.Clamp(config.RainCurtainStrength, 0f, 1.5f) * activePrecip * Math.Clamp(liveDynamicRain, 0f, 1f)
-                : 0f,
+            RainCurtain = rainCurtainAmt,
             EaveWindXZ = liveWindXZ,
             RainTiltXZ = liveRainTiltXZ,
             GustPulse = Math.Clamp(liveGustPulse, 0f, 1f),
             LayerRain = liveDynamicRain,
+            LayerTime = rainCurtainAmt > 0.005f ? Math.Max(0f, liveRainClock) + 1.0f : 0f,
+            LayerOffset = rainCurtainAmt > 0.005f ? liveWindTransportXZ : Vector2.Zero,
             EaveStreamRatio = Math.Clamp(Math.Max(config.SsrManualWetness,
                 activePrecip * (0.65f * liveDynamicRain + 0.35f * liveEaveDrainage)), 0f, 1f),
             WorldRoofEnabled = active && config.WorldRoofEnabled && !dutyReduceHeavyFx,
             NativeRainTakeover = active && config.NativeRainTakeoverEnabled && !dutyReduceHeavyFx,
+            PuddleAmount = puddleAmt,
+            PorousDampAmount = dampAmt,
+            SkyRippleAmount = skyRippleAmt,
+            EaveRippleAmount = eaveRippleAmt,
         };
 
         bloomCompute = new BloomSettings
@@ -235,6 +267,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
             AutoRainRoofAware = config.SsrAutoRainWetness && config.SsrManualWetness < 0.01f && liveRainWetness > 0.05f,
             TemporalBlend = config.SsrTemporalEnabled ? Math.Clamp(config.SsrTemporalBlend, 0f, 0.92f) : 0f,
             RippleStrength = config.RainRipplesEnabled ? Math.Clamp(config.RainRippleStrength * activePrecip, 0f, 1.5f) : 0f,
+            UsePuddleField = puddleAmt > 0.005f || dampAmt > 0.005f,
         };
 
         var finalTemp = config.ColorTemp;
