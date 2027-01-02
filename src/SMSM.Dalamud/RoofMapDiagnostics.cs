@@ -102,6 +102,7 @@ public sealed class RoofMapDiagnostics
     private readonly HashSet<(nint Resource, int Width, int Height, int Format)> _unclassifiedClears = new();
     private long _draws, _roofTargetDraws, _rainSampleDraws, _otherDraws, _clears, _unclassifiedClearsTotal, _deferredRoofDraws;
     private long _producerDraws, _producerBindsTotal, _producerCopiesTotal, _producerDeferredTotal;
+    private long _redirectBinds, _redirectClears, _redirectVpScales, _redirectScissorScales, _redirectSrvSwaps, _redirectActivations;
     private long _loggedSignatures, _loggedProducers, _loggedProducerBinds, _loggedProducerCopies, _loggedProducerDeferred;
     private long _lastHeartbeatMs = -1;
     private long _lastHeartbeatDraws, _lastHeartbeatClears;
@@ -120,6 +121,12 @@ public sealed class RoofMapDiagnostics
     public long ProducerCopies { get { lock (_gate) return _producerCopiesTotal; } }
     public long ProducerDeferredDraws { get { lock (_gate) return _producerDeferredTotal; } }
     public int LoggedProducerCount { get { lock (_gate) return (int)_loggedProducers; } }
+    public long RedirectBinds { get { lock (_gate) return _redirectBinds; } }
+    public long RedirectClears { get { lock (_gate) return _redirectClears; } }
+    public long RedirectViewportScales { get { lock (_gate) return _redirectVpScales; } }
+    public long RedirectScissorScales { get { lock (_gate) return _redirectScissorScales; } }
+    public long RedirectSrvSwaps { get { lock (_gate) return _redirectSrvSwaps; } }
+    public long RedirectActivations { get { lock (_gate) return _redirectActivations; } }
 
     public void NoteDeferredDraw()
     {
@@ -150,6 +157,23 @@ public sealed class RoofMapDiagnostics
     }
 
     public bool HasRoofResources { get { lock (_gate) return _roofResources.Count > 0; } }
+
+    /// <summary>Registers a roof-map resource that is not learned from draws (the self-built 2048 redirect target).</summary>
+    public void NoteRoofResource(nint resource)
+    {
+        if (resource == 0) return;
+        lock (_gate) _roofResources.Add(resource);
+    }
+
+    public void NoteRedirectBind() { lock (_gate) _redirectBinds++; }
+    public void NoteRedirectClear() { lock (_gate) _redirectClears++; }
+    public void NoteRedirectViewport() { lock (_gate) _redirectVpScales++; }
+    public void NoteRedirectScissor() { lock (_gate) _redirectScissorScales++; }
+    public void NoteRedirectSrv() { lock (_gate) _redirectSrvSwaps++; }
+    public void NoteRedirectActivation(bool active) { if (active) lock (_gate) _redirectActivations++; }
+
+    private bool IsRoofResourceLocked(nint resource)
+        => resource != 0 && (_roofTargetResources.Contains(resource) || _roofResources.Contains(resource));
 
     public void NoteShaderName(nint ptr, string? name)
     {
@@ -182,6 +206,10 @@ public sealed class RoofMapDiagnostics
         {
             _draws++;
             var kind = Classify(sig);
+            // With the 2048x2048 roof redirect the weather draw samples the high-resolution roof SRV,
+            // which is not a small square; classify it as a rain sample by learned roof resource identity.
+            if (kind == RoofDiagKind.Other && sig.SrvWidth > 0 && IsRoofResourceLocked(sig.SrvResource))
+                kind = RoofDiagKind.RainSample;
             switch (kind)
             {
                 case RoofDiagKind.RoofTarget:
@@ -343,7 +371,7 @@ public sealed class RoofMapDiagnostics
     }
 
     private string FormatCountersLocked()
-        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws} deferred={_deferredRoofDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} producer={_producerDraws} binds={_producerBindsTotal} copies={_producerCopiesTotal} producerDeferred={_producerDeferredTotal} lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
+        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws} deferred={_deferredRoofDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} producer={_producerDraws} binds={_producerBindsTotal} copies={_producerCopiesTotal} producerDeferred={_producerDeferredTotal} redirect=(binds={_redirectBinds} clears={_redirectClears} vp={_redirectVpScales} scissor={_redirectScissorScales} srv={_redirectSrvSwaps} act={_redirectActivations}) lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
 
     private static uint ColorKey(float r, float g, float b, float a)
     {

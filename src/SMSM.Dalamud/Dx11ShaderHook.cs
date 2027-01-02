@@ -36,6 +36,7 @@ public sealed unsafe class ShaderRuntimeSlot
 public sealed unsafe partial class Dx11ShaderHook : IDisposable
 {
     private const int VtblCreatePixelShader = 15;
+    private const int VtblPSSetShaderResources = 8;
     private const int VtblPSSetShader = 9;
     private const int VtblDrawIndexed = 12;
     private const int VtblDraw = 13;
@@ -49,6 +50,8 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     // 47 CopyResource, 50 ClearRenderTargetView, 57 ResolveSubresource.
     private const int VtblOMSetRenderTargets = 33;
     private const int VtblOMSetRenderTargetsAndUAV = 34;
+    private const int VtblRSSetViewports = 44;
+    private const int VtblRSSetScissorRects = 45;
     private const int VtblCopySubresourceRegion = 46;
     private const int VtblCopyResource = 47;
     private const int VtblClearRenderTargetView = 50;
@@ -195,6 +198,9 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 StatusMessage = "创建 IniParams (t120) 动态纹理失败";
                 return false;
             }
+
+            // r18 Route A: self-built 2048x2048 roof-map target (redirect is enabled by config later).
+            EnsureRoofRedirectResources();
 
             var loadedCount = LoadReplacementShaders(shaderDirectory);
             if (loadedCount == 0)
@@ -519,6 +525,8 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         InstallRoofProducerHooks();
         // Also observe DrawAuto / Draw*Indirect draws while a small-square render target is bound.
         InstallRoofProducerDrawHooks();
+        // r18 Route A: hook PSSetShaderResources / RSSetViewports / RSSetScissorRects for the 2048 roof redirect.
+        InstallRoofRedirectHooks();
 
         // Also inspect and hook DX11 Deferred Context vtable if any Draw*/PSSetShader entry differs from Immediate Context.
         ID3D11DeviceContext* tempDeferred = null;
@@ -1031,6 +1039,9 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try { _omSetRtvUavHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _omSetRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _clearRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _psSetSrvHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _rsSetViewportsHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _rsSetScissorHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawIndexedInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawHook?.Disable(); } catch { /* ignore during shutdown */ }
@@ -1080,6 +1091,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         _defCopySubresourceHook = null;
         _defCopyResourceHook = null;
         _defOmSetRtvHook = null;
+        DisposeRoofRedirectHooks();
         _resolveSubresourceHook = null;
         _copySubresourceHook = null;
         _copyResourceHook = null;
@@ -1109,6 +1121,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         {
             ReleaseRainBlend();
             ReleaseEngineData();
+            ReleaseRoofRedirectResources();
         }
         Ssgi.Dispose();
 

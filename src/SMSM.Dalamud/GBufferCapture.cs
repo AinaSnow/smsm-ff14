@@ -381,7 +381,7 @@ internal sealed unsafe class GBufferCapture : IDisposable
                 return;
 
             if (!GpuTargetSet.TryGetSrvInfo(roofSrv, out var rw, out var rh, out var rFmt) ||
-                rw < 128 || rw > 512 || rw != rh ||
+                !RoofRedirectPlan.IsAcceptableRoofCaptureSize((int)rw, (int)rh) ||
                 rFmt is not (DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM or
                              DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM or
                              DXGI_FORMAT.DXGI_FORMAT_R16G16_UNORM or

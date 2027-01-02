@@ -1545,6 +1545,16 @@ public sealed class MainWindow : Window
                     ImGui.TextColored(MutedCol, "world_roof_compute.bin 未加载。");
                 ImGui.Unindent(12f);
             }
+            var roofHiResOn = config.RoofMapHiResRedirect;
+            if (ImGui.Checkbox("原生屋顶图 2048×2048 重定向（r18 Route A 实验）", ref roofHiResOn)) { config.RoofMapHiResRedirect = roofHiResOn; changed = true; }
+            HelpMark("雨天时把游戏原生 256×256 屋顶图的生成绘制（river / water / bg / terrain）重定向到自建 2048×2048 目标，雨着色器与屋檐效果读取高分辨率屋顶图；原生 256×256 目标保留清屏作为回退。");
+            if (config.RoofMapHiResRedirect)
+            {
+                ImGui.Indent(12f);
+                ImGui.TextColored(MutedCol, hook.RoofHiResRedirectReady ? "2048×2048 目标已就绪" : "2048×2048 目标未创建（回退原生 256×256）");
+                ImGui.TextColored(MutedCol, $"3D 屋顶图：{hook.Ssgi.RoofMapInfo}");
+                ImGui.Unindent(12f);
+            }
             ImGui.EndDisabled();
             ImGui.Unindent(8f);
         }

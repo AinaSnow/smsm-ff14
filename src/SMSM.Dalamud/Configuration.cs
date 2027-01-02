@@ -203,6 +203,9 @@ public sealed class Configuration : IPluginConfiguration
     public float RainHazeStrength { get; set; } = 0.75f;
     public bool EaveRainDripsEnabled { get; set; } = false;
     public float EaveRainDripStrength { get; set; } = 0.85f;
+    // r18 Route A: redirect the native 256x256 roof-map producer draws into a self-built 2048x2048 target
+    public bool RoofMapHiResRedirect { get; set; } = true;
+
     // r18.5 Self-built 2048x2048 world-anchored occlusion map (0.05 m cells; refines native 256x256 RoofMap)
     public bool WorldRoofEnabled { get; set; } = false;
 

@@ -384,7 +384,11 @@ public sealed unsafe partial class Dx11ShaderHook
                 Interlocked.Increment(ref _activeCallbacks);
                 try
                 {
-                    if (!_shuttingDown) ObserveRoofClear(ctx, rtv, color);
+                    if (!_shuttingDown)
+                    {
+                        ObserveRoofClear(ctx, rtv, color);
+                        MirrorRoofClearToHiRes(hook!.Original, ctx, rtv, color);
+                    }
                     hook!.Original(ctx, rtv, color);
                 }
                 finally { Interlocked.Decrement(ref _activeCallbacks); }
@@ -406,7 +410,11 @@ public sealed unsafe partial class Dx11ShaderHook
             Interlocked.Increment(ref _activeCallbacks);
             try
             {
-                if (!_shuttingDown) ObserveRoofClear(ctx, rtv, color);
+                if (!_shuttingDown)
+                {
+                    ObserveRoofClear(ctx, rtv, color);
+                    MirrorRoofClearToHiRes(hook!.Original, ctx, rtv, color);
+                }
                 hook!.Original(ctx, rtv, color);
             }
             finally { Interlocked.Decrement(ref _activeCallbacks); }
@@ -428,8 +436,7 @@ public sealed unsafe partial class Dx11ShaderHook
                 Interlocked.Increment(ref _activeCallbacks);
                 try
                 {
-                    if (!_shuttingDown && numViews > 0 && ppRtvs != null) OnRoofRtvBind(ctx, ppRtvs[0], "OMSetRenderTargets");
-                    hook!.Original(ctx, numViews, ppRtvs, dsv);
+                    HandleRoofOmSetRenderTargets(hook!.Original, ctx, numViews, ppRtvs, dsv, "OMSetRenderTargets");
                 }
                 finally { Interlocked.Decrement(ref _activeCallbacks); }
             });
@@ -445,9 +452,7 @@ public sealed unsafe partial class Dx11ShaderHook
                 Interlocked.Increment(ref _activeCallbacks);
                 try
                 {
-                    if (!_shuttingDown && numViews > 0 && numViews != 0xFFFFFFFFu && ppRtvs != null)
-                        OnRoofRtvBind(ctx, ppRtvs[0], "OMSetRenderTargetsAndUAV");
-                    hook!.Original(ctx, numViews, ppRtvs, dsv, uavSlot, numUavs, ppUavs, initCounts);
+                    HandleRoofOmSetRenderTargetsAndUav(hook!.Original, ctx, numViews, ppRtvs, dsv, uavSlot, numUavs, ppUavs, initCounts);
                 }
                 finally { Interlocked.Decrement(ref _activeCallbacks); }
             });
@@ -521,8 +526,7 @@ public sealed unsafe partial class Dx11ShaderHook
                 Interlocked.Increment(ref _activeCallbacks);
                 try
                 {
-                    if (!_shuttingDown && numViews > 0 && ppRtvs != null) OnRoofRtvBind(ctx, ppRtvs[0], "OMSetRenderTargets");
-                    hook!.Original(ctx, numViews, ppRtvs, dsv);
+                    HandleRoofOmSetRenderTargets(hook!.Original, ctx, numViews, ppRtvs, dsv, "OMSetRenderTargets");
                 }
                 finally { Interlocked.Decrement(ref _activeCallbacks); }
             });
@@ -585,8 +589,7 @@ public sealed unsafe partial class Dx11ShaderHook
                             Interlocked.Increment(ref _activeCallbacks);
                             try
                             {
-                                if (!_shuttingDown && numViews > 0 && ppRtvs != null) OnRoofRtvBind(c, ppRtvs[0], "OMSetRenderTargets");
-                                hook!.Original(c, numViews, ppRtvs, dsv);
+                                HandleRoofOmSetRenderTargets(hook!.Original, c, numViews, ppRtvs, dsv, "OMSetRenderTargets");
                             }
                             finally { Interlocked.Decrement(ref _activeCallbacks); }
                         });
@@ -599,6 +602,10 @@ public sealed unsafe partial class Dx11ShaderHook
             }
             for (int slot = VtblDrawAuto; slot <= VtblDrawInstancedIndirect; slot++)
                 TryHookRoofDrawSlot(vtbl, slot);
+            // Safety net for swapped vtables: keep the redirect hook slots covered as well.
+            TryHookRoofRedirectSlot(vtbl, VtblPSSetShaderResources);
+            TryHookRoofRedirectSlot(vtbl, VtblRSSetViewports);
+            TryHookRoofRedirectSlot(vtbl, VtblRSSetScissorRects);
         }
         catch { /* diagnostics must never disturb rendering */ }
     }

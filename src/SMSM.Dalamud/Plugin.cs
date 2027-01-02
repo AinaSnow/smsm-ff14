@@ -247,6 +247,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // R16-F04: Detect territory transitions BEFORE reading weather so stale zone state is cleared first.
         UpdateCutsceneAndZoneState(dt);
         UpdateEnvironmentState(dt);
+        // r18 Route A: push the roof-map 2048 redirect switch every frame (cheap volatile write).
+        ShaderHook.SetRoofHiResRedirect(Config.RoofMapHiResRedirect);
         UpdateTrackedTargetDistance();
         UpdateStudioLightTracking();
         UpdateSunScreenProjection();

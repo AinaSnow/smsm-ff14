@@ -490,5 +490,66 @@ internal static class R18Regression
             rp.ObserveProducer(prod with { PsName = shName, VsName = "weather.shpk[vs2]" }) is { } namedLine &&
             namedLine.Contains("ps=0xAAAA(shader/sm5/shpk/weather.shpk[ps3])") && namedLine.Contains("vs=0xBBBB(weather.shpk[vs2])"),
             "R2.6 roof producer diag registers shader names and prints them next to pointers");
+
+        // R2.7: 2048x2048 native roof-map redirect planner + high-resolution roof resource diagnostics.
+        check(RoofRedirectPlan.HiResSize == 2048 &&
+            RoofRedirectPlan.ShouldRedirect(true, true, true, true, 256, 256) &&
+            !RoofRedirectPlan.ShouldRedirect(false, true, true, true, 256, 256) &&
+            !RoofRedirectPlan.ShouldRedirect(true, false, true, true, 256, 256) &&
+            !RoofRedirectPlan.ShouldRedirect(true, true, false, true, 256, 256) &&
+            !RoofRedirectPlan.ShouldRedirect(true, true, true, false, 256, 256) &&
+            !RoofRedirectPlan.ShouldRedirect(true, true, true, true, 256, 128) &&
+            !RoofRedirectPlan.ShouldRedirect(true, true, true, true, 64, 64) &&
+            !RoofRedirectPlan.ShouldRedirect(true, true, true, true, 1024, 1024) &&
+            RoofRedirectPlan.ShouldRedirect(true, true, true, true, 512, 512),
+            "R2.7 roof redirect decides only for immediate-context native roof RTV0 binds with a divisible 2048 target");
+        check(RoofRedirectPlan.TryScaleViewport(new RoofVpRect(0, 0, 256, 256), 256, 256, out var vpFull) &&
+            vpFull == new RoofVpRect(0, 0, 2048, 2048) &&
+            RoofRedirectPlan.TryScaleViewport(new RoofVpRect(10, 20, 128, 128), 256, 256, out var vpSub) &&
+            vpSub == new RoofVpRect(80, 160, 1024, 1024) &&
+            !RoofRedirectPlan.TryScaleViewport(new RoofVpRect(0, 0, 1920, 1080), 256, 256, out var vpMain) &&
+            vpMain == new RoofVpRect(0, 0, 1920, 1080) &&
+            !RoofRedirectPlan.TryScaleViewport(new RoofVpRect(0, 0, 0, 0), 256, 256, out _) &&
+            !RoofRedirectPlan.TryScaleViewport(new RoofVpRect(0, 0, 256, 256), 0, 0, out _),
+            "R2.7 roof redirect scales only viewports inside the native roof target by 8x");
+        check(RoofRedirectPlan.TryScaleScissor(new RoofScissorRect(0, 0, 256, 256), 256, 256, out var scFull) &&
+            scFull == new RoofScissorRect(0, 0, 2048, 2048) &&
+            RoofRedirectPlan.TryScaleScissor(new RoofScissorRect(16, 16, 64, 64), 256, 256, out var scSub) &&
+            scSub == new RoofScissorRect(128, 128, 512, 512) &&
+            !RoofRedirectPlan.TryScaleScissor(new RoofScissorRect(0, 0, 0, 0), 256, 256, out _) &&
+            !RoofRedirectPlan.TryScaleScissor(new RoofScissorRect(0, 0, 300, 256), 256, 256, out _) &&
+            !RoofRedirectPlan.TryScaleScissor(new RoofScissorRect(-1, 0, 10, 10), 256, 256, out _),
+            "R2.7 roof redirect scales only non-empty scissor rects inside the native roof target");
+        check(RoofRedirectPlan.ShouldSwapRoofSrv(true, false, true, false) &&
+            !RoofRedirectPlan.ShouldSwapRoofSrv(false, false, true, false) &&
+            !RoofRedirectPlan.ShouldSwapRoofSrv(true, true, true, false) &&
+            !RoofRedirectPlan.ShouldSwapRoofSrv(true, false, false, false) &&
+            !RoofRedirectPlan.ShouldSwapRoofSrv(true, false, true, true),
+            "R2.7 roof redirect swaps the native roof SRV only outside active producer passes");
+        check(RoofRedirectPlan.IsAcceptableRoofCaptureSize(256, 256) &&
+            RoofRedirectPlan.IsAcceptableRoofCaptureSize(2048, 2048) &&
+            RoofRedirectPlan.IsAcceptableRoofCaptureSize(128, 128) &&
+            !RoofRedirectPlan.IsAcceptableRoofCaptureSize(2049, 2049) &&
+            !RoofRedirectPlan.IsAcceptableRoofCaptureSize(64, 64) &&
+            !RoofRedirectPlan.IsAcceptableRoofCaptureSize(256, 128),
+            "R2.7 roof capture accepts native 256 and redirected 2048 roof maps only");
+        var rr = new RoofMapDiagnostics();
+        var hiresRain = new RoofDiagSignature(12, 8, 13, 1, 28, 1920, 1080, 1, 0x3000, 1, 0, 0, 1920, 1080, 40, 87, 2048, 2048, 0x9000, 1, 5, 6, 1, 15, 1, 0);
+        var hiresBefore = rr.Observe(hiresRain, 0);
+        check(hiresBefore != null && hiresBefore.Contains("kind=Other") && rr.RainSampleDraws == 0,
+            "R2.7 roof diag treats an unregistered 2048 SRV draw as Other");
+        rr.NoteRoofResource(0x9000);
+        var rr2 = new RoofMapDiagnostics();
+        rr2.NoteRoofResource(0x9000);
+        var hiresAfter = rr2.Observe(hiresRain, 0);
+        check(hiresAfter != null && hiresAfter.Contains("kind=RainSample") && hiresAfter.Contains("srv=2048x2048 B8G8R8A8_UNORM res=0x9000") &&
+            rr2.RainSampleDraws == 1 && rr2.IsRoofTargetResource(0x9000),
+            "R2.7 roof diag classifies 2048 roof SRV draws as rain samples by learned roof resource");
+        rr2.NoteRedirectBind(); rr2.NoteRedirectClear(); rr2.NoteRedirectViewport(); rr2.NoteRedirectScissor(); rr2.NoteRedirectSrv(); rr2.NoteRedirectActivation(true);
+        var rrSummary = rr2.FormatSummary();
+        check(rrSummary.Contains("redirect=(binds=1 clears=1 vp=1 scissor=1 srv=1 act=1)") &&
+            rr2.RedirectBinds == 1 && rr2.RedirectClears == 1 && rr2.RedirectViewportScales == 1 &&
+            rr2.RedirectScissorScales == 1 && rr2.RedirectSrvSwaps == 1 && rr2.RedirectActivations == 1,
+            "R2.7 roof diag summary reports redirect counters");
     }
 }
