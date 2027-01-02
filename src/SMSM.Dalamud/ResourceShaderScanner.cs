@@ -192,6 +192,8 @@ public sealed unsafe class ResourceShaderScanner
         var ps = (PixelShader*)handle->Shader;
         if (ps->DirectXObject == null)
             return;
+        // Read-only diagnostics: remember which source file this PS pointer belongs to.
+        hook.NoteShaderName((nint)ps->DirectXObject, fileName);
 
         // r15: register native velocity-bearing PixelShaders passively so we can snapshot sVelocity.T & sDepthPrev.T before ToneMapping.
         if (fileName.Equals("shader/sm5/posteffect/GlareSource.shcd", StringComparison.OrdinalIgnoreCase))
@@ -244,6 +246,21 @@ public sealed unsafe class ResourceShaderScanner
         var psCount = (int)pkg->PixelShaders.Vector.LongCount;
         if (psCount <= 0)
             return;
+
+        // Read-only diagnostics: remember which shpk + stage index each live PS/VS pointer belongs to.
+        for (var i = 0; i < psCount; i++)
+        {
+            var nps = pkg->PixelShaders.Vector[i].Value;
+            if (nps != null && nps->DirectXObject != null)
+                hook.NoteShaderName((nint)nps->DirectXObject, $"{fileName}[ps{i}]");
+        }
+        var allVsCount = (int)pkg->VertexShaders.Vector.LongCount;
+        for (var v = 0; v < allVsCount; v++)
+        {
+            var nvs = pkg->VertexShaders.Vector[v].Value;
+            if (nvs != null && nvs->DirectXObject != null)
+                hook.NoteShaderName((nint)nvs->DirectXObject, $"{fileName}[vs{v}]");
+        }
 
         // r16: passively observe FF14's native 3D top-down Roof Map (g_RoofSampler.T + g_RoofMatrix) from weather.shpk!
         if (fileName.Equals("shader/sm5/shpk/weather.shpk", StringComparison.OrdinalIgnoreCase))

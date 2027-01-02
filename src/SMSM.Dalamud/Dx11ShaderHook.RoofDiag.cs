@@ -178,6 +178,9 @@ public sealed unsafe partial class Dx11ShaderHook
         catch { /* diagnostics must never disturb rendering */ }
     }
 
+    // Registers a pointer -> shader source name (shpk/shcd path + index) for read-only diagnostics.
+    public void NoteShaderName(nint ptr, string? name) => RoofDiagnostics.NoteShaderName(ptr, name);
+
     private static bool TryGetTextureInfo(ID3D11Resource* res, out int w, out int h, out int fmt)
     {
         w = 0; h = 0; fmt = 0;
@@ -306,11 +309,14 @@ public sealed unsafe partial class Dx11ShaderHook
                     vh = (int)MathF.Round(vps[0].Height);
                 }
 
+                RoofDiagnostics.TryGetShaderName((nint)ps, out var psName);
+                RoofDiagnostics.TryGetShaderName((nint)vs, out var vsName);
                 var sig = new RoofProducerSignature(
                     (nint)ps, (nint)vs, (nint)gs, drawSlot,
                     rtvCount, rtv0Fmt, rtv0W, rtv0H, rtv0Res,
                     dsvFmt, vpCountI, vw, vh,
-                    blendEnabled, srcBlend, dstBlend, blendOp, writeMask, depthEnabled, depthWrite);
+                    blendEnabled, srcBlend, dstBlend, blendOp, writeMask, depthEnabled, depthWrite,
+                    psName.Length > 0 ? psName : null, vsName.Length > 0 ? vsName : null);
                 var line = RoofDiagnostics.ObserveProducer(sig);
                 if (line != null) _log.Information(line);
             }

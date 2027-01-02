@@ -68,7 +68,9 @@ public readonly record struct RoofProducerSignature(
     int BlendOp,
     int WriteMask,
     int DepthEnabled,
-    int DepthWrite);
+    int DepthWrite,
+    string? PsName = null,
+    string? VsName = null);
 
 /// <summary>
 /// Aggregates roof-map draw signatures and roof-target clears, emits a log line on each new signature
@@ -83,10 +85,12 @@ public sealed class RoofMapDiagnostics
     public const int MaxLoggedProducers = 32;
     public const int MaxLoggedProducerBinds = 16;
     public const int MaxLoggedProducerCopies = 16;
+    public const int MaxShaderNames = 8192;
     public const int MinSquare = 128;
     public const int MaxSquare = 512;
 
     private readonly object _gate = new();
+    private readonly Dictionary<nint, string> _shaderNames = new();
     private readonly Dictionary<RoofDiagSignature, long> _signatures = new();
     private readonly HashSet<nint> _roofTargetResources = new();
     private readonly HashSet<nint> _roofResources = new();
@@ -146,6 +150,31 @@ public sealed class RoofMapDiagnostics
     }
 
     public bool HasRoofResources { get { lock (_gate) return _roofResources.Count > 0; } }
+
+    public void NoteShaderName(nint ptr, string? name)
+    {
+        if (ptr == 0 || string.IsNullOrEmpty(name)) return;
+        lock (_gate)
+        {
+            if (_shaderNames.Count < MaxShaderNames || _shaderNames.ContainsKey(ptr))
+                _shaderNames[ptr] = name!;
+        }
+    }
+
+    public bool TryGetShaderName(nint ptr, out string name)
+    {
+        if (ptr != 0)
+        {
+            lock (_gate)
+            {
+                if (_shaderNames.TryGetValue(ptr, out var found)) { name = found; return true; }
+            }
+        }
+        name = string.Empty;
+        return false;
+    }
+
+    public int ShaderNameCount { get { lock (_gate) return _shaderNames.Count; } }
 
     public string? Observe(in RoofDiagSignature sig, long nowMs, long heartbeatMs = 5000)
     {
@@ -290,7 +319,9 @@ public sealed class RoofMapDiagnostics
     {
         var sb = new StringBuilder();
         sb.Append("ps=0x").Append(s.PsPtr.ToString("X"));
+        if (!string.IsNullOrEmpty(s.PsName)) sb.Append('(').Append(s.PsName).Append(')');
         sb.Append(" vs=0x").Append(s.VsPtr.ToString("X"));
+        if (!string.IsNullOrEmpty(s.VsName)) sb.Append('(').Append(s.VsName).Append(')');
         sb.Append(" gs=0x").Append(s.GsPtr.ToString("X"));
         sb.Append(" draw=").Append(DrawSlotName(s.DrawSlot));
         sb.Append(" rtvs=").Append(s.RtvCount);

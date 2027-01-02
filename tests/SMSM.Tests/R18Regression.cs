@@ -483,5 +483,12 @@ internal static class R18Regression
         check(rpSummary.Contains("producer=2") && rpSummary.Contains("binds=3") && rpSummary.Contains("copies=2") &&
             rpSummary.Contains("producerDeferred=1"),
             "R2.6 roof producer diag summary reports producer counters");
+        rp.NoteShaderName(0xAAAA, "shader/sm5/shpk/weather.shpk[ps3]");
+        rp.NoteShaderName(0xBBBB, "shader/sm5/shpk/weather.shpk[vs2]");
+        check(rp.TryGetShaderName(0xAAAA, out var shName) && shName == "shader/sm5/shpk/weather.shpk[ps3]" &&
+            rp.ShaderNameCount == 2 && !rp.TryGetShaderName(0xCCCC, out _) &&
+            rp.ObserveProducer(prod with { PsName = shName, VsName = "weather.shpk[vs2]" }) is { } namedLine &&
+            namedLine.Contains("ps=0xAAAA(shader/sm5/shpk/weather.shpk[ps3])") && namedLine.Contains("vs=0xBBBB(weather.shpk[vs2])"),
+            "R2.6 roof producer diag registers shader names and prints them next to pointers");
     }
 }
