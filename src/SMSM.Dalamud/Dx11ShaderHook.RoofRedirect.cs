@@ -22,6 +22,7 @@ public sealed unsafe partial class Dx11ShaderHook
     private ID3D11ShaderResourceView* _roofHiResSrv;
     private volatile bool _roofRedirectEnabled;
     private bool _roofRedirectActive;
+    private int _roofRedirectLogCount;
     private int _roofNativeW;
     private int _roofNativeH;
     private bool _roofHasLastVp;
@@ -292,7 +293,12 @@ public sealed unsafe partial class Dx11ShaderHook
         ApplyRoofViewport(active);
         ApplyRoofScissor(active);
         RoofDiagnostics.NoteRedirectActivation(active);
-        _log.Information($"[SMSM] RoofRedirect {(active ? "active" : "inactive")} native={_roofNativeW}x{_roofNativeH} hiRes={RoofRedirectPlan.HiResSize}x{RoofRedirectPlan.HiResSize}");
+        // The roof pass toggles active/inactive every frame; log only the first few transitions.
+        if (_roofRedirectLogCount < 4)
+        {
+            _roofRedirectLogCount++;
+            _log.Information($"[SMSM] RoofRedirect {(active ? "active" : "inactive")} native={_roofNativeW}x{_roofNativeH} hiRes={RoofRedirectPlan.HiResSize}x{RoofRedirectPlan.HiResSize}");
+        }
     }
 
     // Mirrors the per-frame native roof clear onto the 2048 target (native target keeps being cleared).
