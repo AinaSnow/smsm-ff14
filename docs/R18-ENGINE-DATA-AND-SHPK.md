@@ -163,6 +163,37 @@ second,zone,weather,rain,progress,stage,slot,byte_width,hash,count,v0..v15
 - **验证手段**：游戏内调试视图 Mode 2（Roof Exposure，`DebugViewMode=2`）直接显示屋顶图开合度，可用来确认 2048 图确实更锐；界面「3D 屋顶图」应显示 `2048x2048 B8G8R8A8_UNORM …`（采图已放宽到 2048）。
 - 原生雨部分无法调阈值（原生着色器），它的收益上限就是檐口截断线变锐；若目标是明显的雨天观感提升，应把力气放在工作室自绘雨层和檐滴上。
 
+## 2.4 消费端细化（r18.6，2027-01-02）
+
+针对 §2.3 的清单，把工作室消费方真正切到 2048 精度上（纯逻辑 `EaveAnchorPlan` 放在 `RoofRedirectPlan.cs`，链接进离线测试；HLSL 常量与 C# 一一对应并写注释）。
+
+**1. 高分辨率屋顶图改浮点格式**
+
+- `Dx11ShaderHook.RoofRedirect.cs`：2048 目标由 `B8G8R8A8_UNORM` 改为 `R16G16B16A16_FLOAT`（`RoofRedirectPlan.HiResFormatName`），清屏仍为 `(1,1,1,1)`；就绪日志变为 `RoofRedirect ready 2048x2048 R16G16B16A16_FLOAT tex=.. rtv=.. srv=..`。生产者 PS 输出与 `ONE+ONE/MIN` 混合不变，浮点目标直接保留 PS 输出的 logit 编码高度，去掉 8-bit 量化（约 0.35 m 的垂直步进）。
+- `R16G16B16A16_FLOAT` 可线性过滤（原生雨与工作室均用线性采样），`GBufferCapture.TryCaptureRoofMap` 原本就接受该格式；界面「3D 屋顶图」会显示 `2048x2048 R16G16B16A16_FLOAT …`。未选 `R32G32B32A32_FLOAT`：D3D11 下不可线性过滤。
+
+**2. 檐滴锚点细化**（`studio_fx_compute.hlsl` + `GpuTargetSet.EaveSide`）
+
+- 世界锚点格 `EAVE_CELL` 0.42 → **0.18 m**，环形缓存 `EAVE_SIDE` 160 → **384**（384×0.18 = 69.12 m，半幅 34.56 m ≥ 32 m 有效距离；384/8 = 48 组，dispatch 48×48；两张 RGBA32F 纹理合计约 4.7 MB）。`EaveAnchorPlan.CoversRange` 与 R2.8 测试保证覆盖与 8×8 整除。
+- `ProbeEave` 步长下限按新格子/纹素重标定（texelM≈0.027 m 时全落在下限）：`stepEdge` 0.38 → **0.20**（≥ 0.18 格，保证檐唇二分区间 `[0, stepEdge]` 覆盖格内任意檐唇），`stepMid` 0.58 → **0.27**（÷√2 = 0.19 ≥ 0.18 格，8 向断崖探测无轴对齐盲区），`stepDeep = stepMid + max(0.36, texelM*1.15)`（0.63；坡度基线保持 0.36 m），`stepOut1` 0.30 → **0.13**，`stepOut2` 0.62 → **0.28**，`reStep` 0.36 → **0.15**。256 图（texelM≈0.219）时仍按纹素倍率放大（0.33 / 0.50 / 0.86 / 0.27 / 0.54 / 0.32）。
+- 檐唇二分 3 → **4 次**（0.20 m 区间 → 0.0125 m 精度，约半个 2048 纹素）；`lipDist` 下限 0.12 → 0.05；檐底偏移 `roofLipTop - 0.14` → `- 0.12`，夹取下界 `-0.22` → `-0.18`、上界 `-0.10` → `-0.06`（浮点高度下不再需要为 8-bit 噪声留大余量）。
+- 切向线性拟合容差 `clamp(0.11 + texelM*0.44, 0.15, 0.24)` → `clamp(0.06 + texelM*0.50, 0.08, 0.22)`：2048 下 0.15 → **0.08 m**，256 下 0.21 → 0.17 m。
+- 锚点持久匹配容差 `(0.55, 0.40)` → **(0.30, 0.25)**（`EaveAnchorPlan.MatchEave/MatchGround`）。
+- 发射密度守恒：`r2` 角色阈值乘 `EAVE_DENSITY = 0.18/0.42`，0.18 m 格上的雨帘/水珠世界空间密度与旧 0.42 m 格一致（每米约 1.76 个发射点）。
+- 副作用：DDA 风偏上限 `reach` 被格边距限制，`WindMargin` 最小 0.18×0.18 = 0.032 m，风偏最大约 6.4 cm（旧 0.42 m 格约 18 cm）；落珠仍会随风弯曲，但更快到达夹取上限。
+
+**3. 雨露天判定**（`RainExposure`）
+
+- `WorldRoofOpen` 的软带 `1 - smoothstep(0.05, 0.30, h - pos.y)` 收窄为 **`smoothstep(0.02, 0.10, h - pos.y)`**（25 cm → 8 cm；叠加 5 点十字 ±0.05 m 后总过渡约 0.15 m），`RainExposure` 的 `min(nativeOpen, wrOpen)` 保守融合与无有效格回退原生图的规则不变。
+- 原生项 `smoothstep(-0.002, 0.008, z - rc.z)` 未改：该窗口是正交深度单位，按 8-bit 量化步进 ≈0.35 m 反推约 1–2 m 的垂直淡入带，但缺少实机 `dzPerMeter` 标定，留待下一步（见下）。
+
+**4. 构建与验证**
+
+- fxc（Windows Kits 10.0.26100.0 x64，`/T cs_5_0 /O3`）重新编译两个入口：`eave_anchors.bin` SHA-256 `40a24548…c4bbb7`（68040 B），`studio_fx_compute.bin` `e2061a92…49ee7e4c`（478348 B）；主着色器仍有原有 X3577，无新增告警。
+- Release 构建 0 警告 0 错误；离线测试 **672 通过 0 失败**（新增 R2.8 共 10 项：格式名、环形覆盖、2048/256/非法 texel 步长、容差、持久容差、锚点抖动、密度守恒、风偏边距）。
+- 部署到 `artifacts/r18-r1-trial`（DLL + 两份 bin，哈希一致）；插件重载日志：`[SMSM] RoofRedirect ready 2048x2048 R16G16B16A16_FLOAT tex=0x1B2F5112920 rtv=0x1B3053B2E20 srv=0x1D4397FEF28`，无报错。重载时未在下雨，心跳未出现——**浮点 RTV 的 MIN 混合、原生雨采样浮点 SRV、檐滴与雨线观感均待下雨实机确认**。
+- 待确认项：若原生雨在浮点 SRV 上无输出/全遮挡，先看心跳 `redirect=(binds=.. srv=..)` 与「3D 屋顶图」格式；可把 `EnsureRoofRedirectResources` 的格式退回 `B8G8R8A8_UNORM` 做 A/B。
+
 ## 3. 游戏资源热挂载与自制 shpk（Penumbra 可行性）
 
 **结论**：Penumbra 的 VFS 可以把游戏资源文件（含 `.shpk` / `.shpk` 对应的着色器包）按路径热替换成自制版本，不需要重启客户端；但「换进去就能跑」只对**接口完全兼容**的 shpk 成立，真正自制 shpk 的难点不在挂载，而在 ABI 与变体体系。

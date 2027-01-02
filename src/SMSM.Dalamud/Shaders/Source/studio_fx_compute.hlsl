@@ -507,7 +507,8 @@ float WorldRoofOpen(float3 pos, out float valid)
         if (f == 0u || f > WorldRoofFrame || (WorldRoofFrame - f) > (uint)WorldRoofMaxAge)
             continue;
         float h = WorldRoofHeightTex.Load(int3(q, 0)) - WorldRoofHeightBias;
-        sum += 1.0 - smoothstep(0.05, 0.30, h - pos.y);
+        // r18.6: narrowed from 0.05..0.30 so the 0.05 m world grid no longer dominates the eave boundary.
+        sum += 1.0 - smoothstep(0.02, 0.10, h - pos.y);
         cnt += 1.0;
     }
     if (cnt < 0.5)
@@ -889,10 +890,14 @@ float LoadRoofZ(int2 tc, int2 maxTex, float2 chW, bool useWeights)
 
 // Third-person orbit: measure from the camera, including its offset from the player.
 static const float EAVE_RANGE = 32.0;
-static const float EAVE_CELL = 0.42;
+// r18.6: 0.18 m world anchor cells (was 0.42 m) for the 2048 float roof map (~0.027 m texels).
+// Keep in sync with EaveAnchorPlan in RoofRedirectPlan.cs.
+static const float EAVE_CELL = 0.18;
 
-// Ring-buffered world cells, not screen pixels. +/-80 cells covers the 32 m ray.
-static const int EAVE_SIDE = 160;
+// Ring-buffered world cells, not screen pixels. +/-192 cells x 0.18 m = +/-34.56 m covers the 32 m ray.
+static const int EAVE_SIDE = 384;
+// Per-cell emitter probability scale keeping the world-space drip/stream density of the old 0.42 m grid.
+static const float EAVE_DENSITY = 0.18 / 0.42;
 Texture2D<float4> EaveAtlas : register(t11);
 
 int2 EaveSlot(int2 cell)
@@ -951,12 +956,15 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
     if (texPerMeter < 0.5) return false;
     float texelM = rcp(texPerMeter);
 
-    // Texel-aware world distances: stepEdge covers full 0.42m cell width so axis-aligned eaves have ZERO dead zone!
-    float stepEdge = max(0.38, texelM * 1.50);
-    float stepMid  = max(0.58, texelM * 2.30);
-    float stepDeep = max(0.94, texelM * 3.45);
-    float stepOut1 = max(0.30, texelM * 1.25);
-    float stepOut2 = max(0.62, texelM * 2.45);
+    // r18.6 texel-aware world distances for the 2048 float roof map (floors sized for the 0.18 m anchor cell):
+    // stepEdge >= cell so the lip bracket [0, stepEdge] contains any lip inside the cell;
+    // stepMid / sqrt(2) >= cell so the 8-direction cliff probe has no axis-aligned dead zone.
+    // Mirrors EaveAnchorPlan.Steps in RoofRedirectPlan.cs.
+    float stepEdge = max(0.20, texelM * 1.50);
+    float stepMid  = max(0.27, texelM * 2.30);
+    float stepDeep = stepMid + max(0.36, texelM * 1.15);
+    float stepOut1 = max(0.13, texelM * 1.25);
+    float stepOut2 = max(0.28, texelM * 2.45);
 
     float3 rc0;
     if (!WorldToRoofCoord(float3(dripXZ.x, camW.y, dripXZ.y), rc0)) return false;
@@ -1003,8 +1011,9 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
             float slopeIn = hIn3 - hIn2;
             float slopePerM = clamp(slopeIn / max(stepDeep - stepMid, 0.15), 0.0, 1.35);
             // Bracket the last height discontinuity instead of assuming a fixed 8 cm lip.
+            // r18.6: 4 iterations over [0, stepEdge] -> 0.0125 m lip precision (about half a 2048 texel).
             float lo = 0, hi = stepEdge;
-            [unroll] for (int j = 0; j < 3; ++j)
+            [unroll] for (int j = 0; j < 4; ++j)
             {
                 float mid = (lo + hi) * 0.5;
                 float hm;
@@ -1013,9 +1022,9 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
                 if (hm > hC + 1.35) hi = mid;
                 else lo = mid;
             }
-            float lipDist = max(stepMid - (lo + hi) * 0.5, 0.12);
+            float lipDist = max(stepMid - (lo + hi) * 0.5, 0.05);
             float roofLipTop = hIn2 - slopePerM * lipDist;
-            float eaveY = clamp(roofLipTop - 0.14, min(hEdge, roofLipTop) - 0.22, hIn2 - 0.10);
+            float eaveY = clamp(roofLipTop - 0.12, min(hEdge, roofLipTop) - 0.18, hIn2 - 0.06);
 
             bool roofPlanarOk = (slopeIn >= -0.32 && slopeIn <= 0.72) &&
                                 (hEdge <= roofLipTop + 0.55 && hEdge >= roofLipTop - 1.25);
@@ -1066,7 +1075,8 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
                         float3 rise = float3(hr1, hr2, hr3) - hIn2;
                         float3 steps = float3(1, 2, 3);
                         float grade = dot(rise, steps) / 14.0;
-                        float tolerance = clamp(0.11 + texelM * 0.44, 0.15, 0.24);
+                        // r18.6: float roof map has no 8-bit height noise, so the residual floor drops 0.15 -> 0.08 m.
+                        float tolerance = clamp(0.06 + texelM * 0.50, 0.08, 0.22);
                         if (abs(grade) < 0.415 && all(abs(rise - grade * steps) < tolerance) &&
                             abs(deepSlopeT - slopeIn) < 0.36 &&
                             deepSlopeT >= -0.28 && deepSlopeT <= 0.72 &&
@@ -1097,7 +1107,7 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
             float2(1.0, 0.0), float2(0.0, 1.0),
             float2(0.70710678, 0.70710678), float2(-0.70710678, 0.70710678)
         };
-        float reStep = max(0.36, texelM * 1.45);
+        float reStep = max(0.15, texelM * 1.45);
         [unroll] for (int a = 0; a < 4; ++a)
         {
             float3 dA = (basisX * Axes4[a].x + basisZ * Axes4[a].y) * reStep;
@@ -1142,7 +1152,7 @@ void UpdateEaveAnchors(uint3 tid : SV_DispatchThreadID)
     if (EaveDelta <= 0 || old.w != tile) old = 0;
     float2 heights;
     bool found = ProbeEave(camW, EavePoint(cell, PcgHash3(int3(cell.x,73,cell.y))), old, heights);
-    bool match = found && all(abs(heights - old.xy) < float2(0.55, 0.40));
+    bool match = found && all(abs(heights - old.xy) < float2(0.30, 0.25));
     float dt = clamp(EaveDelta, 0.001, 0.05);
     float4 result = 0;
     if (old.z > 0)
@@ -1183,7 +1193,7 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
     if (maxDist <= 0.45)
         return curLin;
 
-    // World-locked 2D grid (0.42m spacing -> hangs steadily in world space while camera orbits!).
+    // World-locked 2D grid (0.18m spacing -> hangs steadily in world space while camera orbits!).
     static const float CELL = EAVE_CELL;
     float2 p0 = camW.xz / CELL;
     int2 cell = (int2)floor(p0);
@@ -1267,7 +1277,8 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
                             // Organic spatial clustering breaks up uniform grid "jail bars" into natural roof runoff spots!
                             float runoffCluster = ValueNoise2W(dripXZ * 0.42 + float2(7.3, 13.7));
                             // Stable emitter roles. Stream sites revert to droplets as runoff subsides.
-                            bool isStream = (runoffCluster > 0.60 && r2 < 0.18) || r2 < 0.022;
+                            // r18.6: thresholds scale with cell area so the 0.18 m grid keeps the same world-space density.
+                            bool isStream = (runoffCluster > 0.60 && r2 < 0.18 * EAVE_DENSITY) || r2 < 0.022 * EAVE_DENSITY;
                             float flow = isStream ? smoothstep(0.27 + 0.48 * r0, 0.60 + 0.36 * r0, streamDrive) : 0.0;
 
                             uint h1 = PcgHash3(int3(cell.x * 3 + 11, 137, cell.y * 5 + 7));
@@ -1317,7 +1328,7 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
                             }
 
                             // Role B (~54% organic anchors): Plump glossy crystal teardrops (like Minecraft rain mod!) + clinging bead + splash!
-                            if (isStream || (r2 > 0.20 && r2 < 0.74))
+                            if (isStream || (r2 > 0.20 * EAVE_DENSITY && r2 < 0.74 * EAVE_DENSITY))
                             {
                                 // Sub-phase 1: Plump crystal droplet swelling & hanging right under the eave lip
                                 if (belowEave < 0.16)

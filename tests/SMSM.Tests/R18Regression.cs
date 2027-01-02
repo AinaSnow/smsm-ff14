@@ -235,10 +235,10 @@ internal static class R18Regression
             bool contained = true;
             for (int i = 0; i <= 1023; ++i)
             {
-                float margin = 0.42f * (0.5f - Math.Abs((i / 1023f - 0.5f) * 0.64f));
+                float margin = EaveAnchorPlan.WindMargin(i / 1023f);
                 foreach (float wind in new[] { -1f, -0.30f, 0.30f, 1f })
                 {
-                    float reach = Math.Clamp(margin - 0.026f, 0f, 0.18f);
+                    float reach = EaveAnchorPlan.WindReach(i / 1023f, i / 1023f, 0f);
                     float shift = Math.Clamp(wind * 0.11f * 2f * (span - 0.03f) / 5.4f, -reach, reach);
                     contained &= Math.Abs(shift) + 0.025f <= margin && shift * wind > 0;
                 }
@@ -551,5 +551,64 @@ internal static class R18Regression
             rr2.RedirectBinds == 1 && rr2.RedirectClears == 1 && rr2.RedirectViewportScales == 1 &&
             rr2.RedirectScissorScales == 1 && rr2.RedirectSrvSwaps == 1 && rr2.RedirectActivations == 1,
             "R2.7 roof diag summary reports redirect counters");
+
+        // R2.8: consumer-side refinement for the 2048 float roof map (eave anchor plan).
+        check(RoofRedirectPlan.HiResFormatName == "R16G16B16A16_FLOAT" &&
+            RoofMapDiagnostics.FormatName(10) == RoofRedirectPlan.HiResFormatName,
+            "R2.8 hi-res roof target is R16G16B16A16_FLOAT and the diagnostics name matches");
+        check(EaveAnchorPlan.Cell >= 0.15f && EaveAnchorPlan.Cell <= 0.20f && EaveAnchorPlan.Cell == 0.18f &&
+            EaveAnchorPlan.Side == 384 && EaveAnchorPlan.Side % 8 == 0 &&
+            EaveAnchorPlan.CoversRange() &&
+            !EaveAnchorPlan.CoversRange(side: 160, cell: EaveAnchorPlan.Cell) &&
+            !EaveAnchorPlan.CoversRange(side: 380) &&
+            !EaveAnchorPlan.CoversRange(side: 352, cell: EaveAnchorPlan.Cell),
+            "R2.8 eave ring buffer covers the full 32 m range with 0.18 m cells and an 8x8 dispatch multiple");
+        var st2048 = EaveAnchorPlan.Steps(0.0273f);
+        check(st2048.Edge == 0.20f && st2048.Mid == 0.27f && MathF.Abs(st2048.Deep - 0.63f) < 1e-4f &&
+            st2048.Out1 == 0.13f && st2048.Out2 == 0.28f && st2048.ReStep == 0.15f &&
+            st2048.LipIterations == 4 && st2048.LipMin == 0.05f &&
+            st2048.Edge >= EaveAnchorPlan.Cell && st2048.Mid / MathF.Sqrt(2f) >= EaveAnchorPlan.Cell &&
+            st2048.Deep > st2048.Mid && st2048.Out2 > st2048.Out1 && st2048.ReStep < st2048.Mid &&
+            st2048.FasciaBelowMid < st2048.FasciaBelowEdge && st2048.FasciaDrop > 0f,
+            "R2.8 2048 probe steps shrink to the 0.18 m cell floors and keep edge/mid coverage guarantees");
+        var st256 = EaveAnchorPlan.Steps(0.219f);
+        check(MathF.Abs(st256.Edge - 0.3285f) < 1e-3f && MathF.Abs(st256.Mid - 0.5037f) < 1e-3f &&
+            MathF.Abs(st256.Deep - st256.Mid - 0.36f) < 1e-3f &&
+            MathF.Abs(st256.Out1 - 0.27375f) < 1e-3f && MathF.Abs(st256.Out2 - 0.53655f) < 1e-3f &&
+            MathF.Abs(st256.ReStep - 0.31755f) < 1e-3f,
+            "R2.8 256 texel steps scale with texel size above the floors");
+        var stZero = EaveAnchorPlan.Steps(0f);
+        var stNaN = EaveAnchorPlan.Steps(float.NaN);
+        check(stZero == st2048 && stNaN == st2048 &&
+            EaveAnchorPlan.Steps(0.05f).Edge <= EaveAnchorPlan.Steps(0.10f).Edge &&
+            EaveAnchorPlan.Steps(0.10f).Mid <= EaveAnchorPlan.Steps(0.30f).Mid,
+            "R2.8 probe steps clamp invalid texel sizes to the floors and are monotonic");
+        check(MathF.Abs(EaveAnchorPlan.TangentTolerance(0.0273f) - 0.08f) < 1e-5f &&
+            MathF.Abs(EaveAnchorPlan.TangentTolerance(0.219f) - 0.1695f) < 1e-4f &&
+            EaveAnchorPlan.TangentTolerance(0.44f) == 0.22f &&
+            EaveAnchorPlan.TangentTolerance(0f) == 0.08f &&
+            EaveAnchorPlan.TangentTolerance(float.NaN) == 0.08f,
+            "R2.8 tangent tolerance floor drops to 0.08 m for the float roof map");
+        check(EaveAnchorPlan.MatchEave < 0.55f && EaveAnchorPlan.MatchGround < 0.40f &&
+            EaveAnchorPlan.MatchEave == 0.30f && EaveAnchorPlan.MatchGround == 0.25f,
+            "R2.8 anchor persistence tolerances tighten for float heights");
+        check(EaveAnchorPlan.AnchorFraction(0u) == EaveAnchorPlan.JitterMin &&
+            MathF.Abs(EaveAnchorPlan.AnchorFraction(1023u) - (EaveAnchorPlan.JitterMin + EaveAnchorPlan.JitterSpan)) < 1e-6f &&
+            EaveAnchorPlan.AnchorFraction(1023u) < 1f,
+            "R2.8 anchor jitter stays inside the cell");
+        check(MathF.Abs(EaveAnchorPlan.DensityScale - EaveAnchorPlan.Cell / 0.42f) < 1e-6f &&
+            MathF.Abs((0.18f * EaveAnchorPlan.DensityScale) / EaveAnchorPlan.Cell - 0.18f / 0.42f) < 1e-6f &&
+            EaveAnchorPlan.DensityScale > 0.4f && EaveAnchorPlan.DensityScale < 0.45f,
+            "R2.8 emitter thresholds keep the world-space drip density of the 0.42 m grid");
+        bool reachOk = true, reachPositive = true;
+        for (int i = 0; i <= 1023; ++i)
+        {
+            float r = i / 1023f;
+            float reach = EaveAnchorPlan.WindReach(r, 1f - r, 0f);
+            reachOk &= reach + 0.025f <= EaveAnchorPlan.WindMargin(r) + 1e-6f;
+            reachPositive &= reach > 0f;
+        }
+        check(reachOk && reachPositive && EaveAnchorPlan.WindReach(0.5f, 0.5f, 1f) < EaveAnchorPlan.WindReach(0.5f, 0.5f, 0f),
+            "R2.8 wind reach stays inside the 0.18 m cell margin and shrinks with pixel footprint");
     }
 }

@@ -83,7 +83,8 @@ internal sealed unsafe class GpuTargetSet : IDisposable
 
     private GpuRenderTarget _studio;
     private GpuRenderTarget _eaveRead, _eaveWrite;
-    public const uint EaveSide = 160;
+    // r18.6: 384x384 cells x 0.18 m = 69.12 m ring (half = 34.56 m >= 32 m eave range). Mirrors EaveAnchorPlan.Side / EAVE_SIDE.
+    public const uint EaveSide = 384;
     public ID3D11ShaderResourceView* EaveRead => _eaveRead.Srv;
     public ID3D11UnorderedAccessView* EaveWrite => _eaveWrite.Uav;
     public bool EnsureEaves() => _device != null &&

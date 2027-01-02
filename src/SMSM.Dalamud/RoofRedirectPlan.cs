@@ -17,6 +17,8 @@ public static class RoofRedirectPlan
     public const int MinNativeSize = 128;
     public const int MaxNativeSize = 512;
     public const int MaxCaptureSize = 2048;
+    /// <summary>r18.6: float target keeps the producer's logit-encoded height at full precision (no 8-bit ~0.35 m steps).</summary>
+    public const string HiResFormatName = "R16G16B16A16_FLOAT";
 
     public static bool ShouldRedirect(
         bool enabled,
@@ -101,4 +103,84 @@ public static class RoofRedirectPlan
     /// <summary>Accepted roof-map capture sizes for the studio pipeline (native 256 and redirected 2048).</summary>
     public static bool IsAcceptableRoofCaptureSize(int width, int height)
         => width >= MinNativeSize && width <= MaxCaptureSize && width == height;
+}
+
+/// <summary>
+/// Pure parameters for the r18.6 consumer-side eave anchor refinement. The 2048 float roof map has
+/// ~0.027 m texels, so the world anchor grid, probe steps, lip bracket and tolerances are re-scaled
+/// from the 0.42 m / 8-bit values. Mirrors studio_fx_compute.hlsl (ProbeEave, UpdateEaveAnchors,
+/// ApplyEaveRainDrips); keep both in sync.
+/// </summary>
+public static class EaveAnchorPlan
+{
+    public const float Range = 32.0f;
+    public const float Cell = 0.18f;
+    /// <summary>Ring-buffer side in cells; must be a multiple of the 8x8 compute group.</summary>
+    public const int Side = 384;
+    /// <summary>Anchor fraction of a cell: [JitterMin, JitterMin + JitterSpan].</summary>
+    public const float JitterMin = 0.18f;
+    public const float JitterSpan = 0.64f;
+
+    public readonly record struct ProbeSteps(
+        float Edge,
+        float Mid,
+        float Deep,
+        float Out1,
+        float Out2,
+        float ReStep,
+        int LipIterations,
+        float LipMin,
+        float FasciaDrop,
+        float FasciaBelowEdge,
+        float FasciaBelowMid);
+
+    /// <summary>
+    /// Probe distances in metres for a roof map with the given texel size. Floors are sized for the
+    /// 0.18 m anchor cell: Edge &gt;= Cell so the lip bracket [0, Edge] contains any lip inside the cell,
+    /// Mid / sqrt(2) &gt;= Cell so the 8-direction cliff probe has no axis-aligned dead zone.
+    /// </summary>
+    public static ProbeSteps Steps(float texelMeters)
+    {
+        var t = float.IsFinite(texelMeters) && texelMeters > 0f ? texelMeters : 0f;
+        var edge = MathF.Max(0.20f, t * 1.50f);
+        var mid = MathF.Max(0.27f, t * 2.30f);
+        var deep = mid + MathF.Max(0.36f, t * 1.15f);
+        var out1 = MathF.Max(0.13f, t * 1.25f);
+        var out2 = MathF.Max(0.28f, t * 2.45f);
+        var reStep = MathF.Max(0.15f, t * 1.45f);
+        return new ProbeSteps(edge, mid, deep, out1, out2, reStep, 4, 0.05f, 0.12f, 0.18f, 0.06f);
+    }
+
+    /// <summary>Tangent linear-fit residual tolerance (metres). Lower floor than the 8-bit 0.15 m floor.</summary>
+    public static float TangentTolerance(float texelMeters)
+    {
+        var t = float.IsFinite(texelMeters) && texelMeters > 0f ? texelMeters : 0f;
+        return Math.Clamp(0.06f + t * 0.50f, 0.08f, 0.22f);
+    }
+
+    /// <summary>Anchor persistence match tolerances (eave height, ground height) in metres.</summary>
+    public const float MatchEave = 0.30f;
+    public const float MatchGround = 0.25f;
+
+    /// <summary>True when the ring buffer covers the full eave ray range on both sides of the camera.</summary>
+    public static bool CoversRange(int side = Side, float cell = Cell, float range = Range)
+        => side > 0 && side % 8 == 0 && cell > 0f && (side / 2) * cell >= range;
+
+    /// <summary>Anchor position inside its cell, matching EavePoint in the shader.</summary>
+    public static float AnchorFraction(uint hash10)
+        => JitterMin + JitterSpan * (hash10 / 1023f);
+
+    /// <summary>Distance from the anchor to the nearest cell edge in metres (DDA containment margin).</summary>
+    public static float WindMargin(float r)
+        => Cell * (0.5f - MathF.Abs((r - 0.5f) * 0.64f));
+
+    /// <summary>Maximum lateral wind deflection allowed before the drop would leave its DDA cell.</summary>
+    public static float WindReach(float r0, float r1, float pxWorld)
+        => Math.Clamp(MathF.Min(WindMargin(r0), WindMargin(r1)) - MathF.Max(0.026f, 1.7f * pxWorld), 0f, 0.18f);
+
+    /// <summary>
+    /// Per-cell emitter probability scale that keeps the world-space drip/stream density of the old
+    /// 0.42 m grid when the anchor cell shrinks.
+    /// </summary>
+    public const float DensityScale = Cell / 0.42f;
 }
