@@ -98,7 +98,47 @@ second,zone,weather,rain,progress,stage,slot,byte_width,hash,count,v0..v15
 - `VertexShader` 包装体的 `DirectXObject` 在偏移 0x70，`PixelShader`/`ComputeShader` 在 0x60：`.shcd` 顶点着色器必须按 DXBC stage tag 选择布局，否则登记到无效指针（表现为 VS 永远无名）。
 - 名字表上限原为 8192，60 个 shpk 包的实际着色器对象总数超过 3 万，扫描途中被占满导致部分包（river / water / bg）没有名字——这正是早先 3 组 producer 显示未命名的原因。上限已提到 131072，并额外遍历 `Render.Manager.ShaderManager.ShaderPackageResourceHandles`（60 槽固定表）；修正后一次扫描登记 34246 个名字，4 组 producer 全部命名。
 
-**下一步**：在 `OMSetRenderTargets` / `ClearRenderTargetView` 钩子里把屋顶图资源替换为自建 2048×2048 `B8G8R8A8_UNORM` RTV（同步把视口从 256×256 换成 2048×2048），并让高分辨率屋顶图进入雨着色器消费；原生 256×256 资源保留兼容回退。
+**下一步**：在 `OMSetRenderTargets` / `ClearRenderTargetView` 钩子里把屋顶图资源替换为自建 2048×2048 `B8G8R8A8_UNORM` RTV（同步把视口从 256×256 换成 2048×2048），并让高分辨率屋顶图进入雨着色器消费；原生 256×256 资源保留兼容回退。→ 已实现并实机验证，见 §2.2。
+
+## 2.2 屋顶图 2048×2048 RTV 重定向（r18 Route A 实现，2027-01-02）
+
+**思路**：不替换任何游戏资源，只在 DX11 层把原生屋顶图生产者的 RTV/视口/裁剪/清屏改到自建的 2048×2048 目标上，再把采样方（`weather.shpk` 雨着色器、工作室采图）的屋顶图 SRV 换成高分辨率版本。全部按「资源指针」识别，不依赖具体 shpk 名，对 4 组 producer 一视同仁。
+
+**纯逻辑**（`src/SMSM.Dalamud/RoofRedirectPlan.cs`，链接进离线测试）：
+
+- `HiResSize = 2048`；`ShouldRedirect(...)` 要求立即上下文、开关开启、高分辨率目标已建、RTV0 资源是已学习的原生屋顶图资源、原生尺寸为 128..512 的正方形且 `2048 % nativeWidth == 0`（256 → ×8）。
+- `TryScaleViewport`：只缩放 `Width/Height > 0` 且不超过原生尺寸 + 0.5 的视口；大于原生尺寸的视口（如 1920×1080）原样透传。
+- `TryScaleScissor`：只缩放落在原生边界内的非空裁剪矩形（floor/ceil）。
+- `ShouldSwapRoofSrv`：仅在「重定向未激活」时把屋顶图 SRV 换成高分辨率 SRV（激活期间生产者若采样旧屋顶图不会被替换）。
+- `IsAcceptableRoofCaptureSize`：128..2048 的正方形，供 `GBufferCapture.TryCaptureRoofMap` 放宽原有的 512 上限。
+
+**Hook 与状态**（`src/SMSM.Dalamud/Dx11ShaderHook.RoofRedirect.cs`，`RoofDiag.cs` 调用）：
+
+- 资源：`Initialize` 时 `EnsureRoofRedirectResources()` 创建 2048×2048 `B8G8R8A8_UNORM`（`DEFAULT`，`RENDER_TARGET | SHADER_RESOURCE`）纹理、RTV、SRV，清为 `(1,1,1,1)`，并 `RoofDiagnostics.NoteRoofResource` 登记（此后该资源上的采样也会被归类为 `RainSample`）。日志 `[SMSM] RoofRedirect ready 2048x2048 ... tex=.. rtv=.. srv=..`。
+- 新 hook（`ID3D11DeviceContext` vtable）：`PSSetShaderResources`(8)、`RSSetViewports`(44)、`RSSetScissorRects`(45)；复用已有的 `OMSetRenderTargets`(33) / `OMSetRenderTargetsAndUnorderedAccessViews`(34) / `ClearRenderTargetView`(50) 钩子。
+- `OMSetRenderTargets` / `AndUAV`：命中 `ShouldRedirect` 时把 RTV0 替换为高分辨率 RTV（其余 RTV 不变），置 `redirectActive`；否则置非激活并原样透传。`numViews == 0xFFFFFFFF` 原样透传不改状态。
+- `ClearRenderTargetView`：清原生屋顶图时额外对高分辨率 RTV 执行同一清屏；原生清屏照常执行，原生 256×256 目标始终是有效回退。
+- `RSSetViewports` / `RSSetScissorRects`：记录原始值；`redirectActive` 时把 256 视口/裁剪缩放为 2048 再下发；激活/取消切换时立即用缩放值/原始值重设一次，避免残留旧状态。
+- `PSSetShaderResources`：`redirectActive == false` 时把任何指向原生屋顶图资源的 SRV 换成高分辨率 SRV（按 16 个一组分块，`srv → resource` 指针做缓存，上限 4096 条）。雨着色器 12 个 PS 的屋顶槽由此拿到 2048 图。
+- 安全边界：所有替换只在立即上下文、开关开启、目标已建时生效；释放时先禁用三个新 hook，再等回调归零后释放 SRV/RTV/纹理与缓存。
+- 开关：配置项 `RoofMapHiResRedirect`（默认开）；`Plugin.OnFrameworkUpdate` 每帧 `ShaderHook.SetRoofHiResRedirect(Config.RoofMapHiResRedirect)`；界面「风雨实验室」复选框「原生屋顶图 2048×2048 重定向（r18 Route A 实验）」，开启时显示「2048×2048 目标已就绪 / 未创建（回退原生 256×256）」与 `3D 屋顶图` 信息。
+- 诊断：心跳行末尾新增 `redirect=(binds=.. clears=.. vp=.. scissor=.. srv=.. act=..)`（`RoofMapDiagnostics` 的 `RedirectBinds/Clears/ViewportScales/ScissorScales/SrvSwaps/Activations`）。
+
+**实机验证（2027-01-02，延夏下雨，日志 `dalamud.log`）**：
+
+- 构建 Release 0 警告 0 错误；离线测试 662 通过 0 失败（新增 R2.7：`RoofRedirectPlan` 各判定、2048 SRV 未登记为 `Other` / 登记后归类 `RainSample`、心跳计数格式）。
+- 插件重载后日志：`RoofRedirect ready 2048x2048 B8G8R8A8_UNORM tex=0x1B30542C3A0 rtv=0x1B358534E20 srv=0x1B3287523A8`。
+- 4 组 producer 的绘制记录全部变成 `rtv0=2048x2048 B8G8R8A8_UNORM res=0x1B30542C3A0 vp=1:2048x2048`（原生 256 的 `producer#10..#13` 只在学习到屋顶图资源之前短暂出现，属预期）。
+- 雨着色器绘制记录：`new#2 kind=RainSample ... srv=2048x2048 B8G8R8A8_UNORM res=0x1B30542C3A0`，即 `weather.shpk` 的屋顶槽已采到高分辨率图。
+- 心跳（5 s 窗口）：`redirect=(binds=2014 clears=2014 vp=2014 scissor=2014 srv=6040 act=2014)` ≈ 每秒 60 次 RTV 替换 / 清屏镜像 / 视口缩放 / 裁剪缩放（= 每帧 1 次），每帧约 3 次 SRV 替换（12 个雨 PS 中实际绘制的那些）；重载后无 warn/error/exception。
+- 首版构建每帧记录 `RoofRedirect active/inactive`（约 120 行/秒，屋顶通道每帧开/关一次），已改为只记录前 4 次切换（提交 `da6422f`）。
+
+**已知限制与后续**：
+
+- 视觉收益（檐边/廊下雨线边界是否更细）尚未由用户目视确认；重定向只提高屋顶图分辨率，不改雨着色器本身。
+- 工作室着色器与分辨率无关（`GetDimensions` / 归一化 UV），但 `roof_temporal` 的 PCF 核（±2 texel）与域扭曲（`0.90 / size`）在 2048 下世界空间尺度细了 8 倍，可能需要在视觉评估后重新调参；`GBufferCapture` 已接受 2048 采图，界面「3D 屋顶图」文本尚未单独核对。
+- 生产者现在按 64 倍像素数着色（2048² vs 256²），按用户「不考虑性能」的约束暂不优化；如以后需要，可只对 bg/terrain 等重负载降级或加开关。
+- 原生 256×256 目标仍每帧清屏并被写入（未重定向的绘制或关闭开关时），回退路径完整。
 
 ## 3. 游戏资源热挂载与自制 shpk（Penumbra 可行性）
 

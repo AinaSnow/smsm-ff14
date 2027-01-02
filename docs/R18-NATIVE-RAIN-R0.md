@@ -41,7 +41,7 @@ VS0–7 的 DXBC SHA256 前缀依次为 768eb183c4d7、10f0ec0589f3、32546542ce
 
 VS0 的 WorldView、WorldViewProj、RoofMatrix、GeometryParam 依次在 b0–3。VS1/2/4/5 为 b1–4，VS3/6/7 为 b2–5。后两组在 GeometryParam 后另有 MaterialParam。PS 的 CommonParameter 为 b0，奇数 PS 的 DofCocParam 为 b1。
 
-所有 PS 均先采 Roof RG，按每通道 0.5 − 0.069315 × log2(1/x − 1) 解码，与 MaterialParam[3].xy 点乘后比较投影深度并 discard，另有透明度裁剪。未见显式深度输出或 UAV 写。固定管线仍可能写深度、模板或覆盖率。**此包采样屋顶图。** 生成屋顶图的绘制已于 2027-01-02 定位：river / water / bg / terrain 四个 shpk 的 PS/VS 以 `ONE+ONE/MIN` 写入 256×256 屋顶图资源，详见 `docs/R18-ENGINE-DATA-AND-SHPK.md` §2.1。
+所有 PS 均先采 Roof RG，按每通道 0.5 − 0.069315 × log2(1/x − 1) 解码，与 MaterialParam[3].xy 点乘后比较投影深度并 discard，另有透明度裁剪。未见显式深度输出或 UAV 写。固定管线仍可能写深度、模板或覆盖率。**此包采样屋顶图。** 生成屋顶图的绘制已于 2027-01-02 定位：river / water / bg / terrain 四个 shpk 的 PS/VS 以 `ONE+ONE/MIN` 写入 256×256 屋顶图资源，详见 `docs/R18-ENGINE-DATA-AND-SHPK.md` §2.1；同日实现并实机验证了把 4 组生产者重定向到自建 2048×2048 RTV、本包屋顶槽改采 2048 图的方案（§2.2，配置项 `RoofMapHiResRedirect`，默认开）。
 
 偶数 PS 只声明 o0，奇数还声明 o1。PS1 将同一透明度写入 o0.w 和 o1.w，o1.x 来自按视深查表的景深值，yz 为零。实际 RTV 是否绑定、混合和后续消费仍未知。直接将 RGB 清零可能画出黑线，清 alpha 也可能改变裁剪与景深。修改材质常量还可能污染采集。
 
