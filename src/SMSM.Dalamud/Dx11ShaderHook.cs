@@ -44,10 +44,15 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     private const int VtblDrawAuto = 38;
     private const int VtblDrawIndexedInstancedIndirect = 39;
     private const int VtblDrawInstancedIndirect = 40;
-    // Verified against TerraFX.Interop.DirectX.ID3D11DeviceContext Vtbl field order (RSSetState=43,
-    // RSSetViewports=44, RSSetScissorRects=45, CopySubresourceRegion=46, CopyResource=47, ...,
-    // CopyStructureCount=49, ClearRenderTargetView=50, ClearDepthStencilView=53).
+    // Verified against TerraFX.Interop.DirectX.ID3D11DeviceContext Vtbl field order:
+    // 33 OMSetRenderTargets, 34 OMSetRenderTargetsAndUnorderedAccessViews, 46 CopySubresourceRegion,
+    // 47 CopyResource, 50 ClearRenderTargetView, 57 ResolveSubresource.
+    private const int VtblOMSetRenderTargets = 33;
+    private const int VtblOMSetRenderTargetsAndUAV = 34;
+    private const int VtblCopySubresourceRegion = 46;
+    private const int VtblCopyResource = 47;
     private const int VtblClearRenderTargetView = 50;
+    private const int VtblResolveSubresource = 57;
     private const uint IniParamsSlot = 120;
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -111,6 +116,8 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot)> _weatherRoofPsMap = new();
     private readonly ConcurrentDictionary<nint, uint> _weatherRoofVsSlotMap = new();
     private readonly ConcurrentDictionary<nint, (uint RoofSrvSlot, uint MatCbSlot, int PsIndex)> _contextRoofPending = new();
+    // Last PS pointer set per context (immediate or deferred), used only by the read-only roof producer diagnostics.
+    private readonly ConcurrentDictionary<nint, nint> _lastPsPtr = new();
 
     private ID3D11Device* _device;
     private ID3D11DeviceContext* _immediateContext;
@@ -325,6 +332,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
             return;
 
         var ctxKey = (nint)context;
+        _lastPsPtr[ctxKey] = (nint)pPixelShader;
         _contextVelocityPending.TryRemove(ctxKey, out _);
         _contextRoofPending.TryRemove(ctxKey, out _);
         if (pPixelShader != null)
@@ -349,6 +357,8 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
             return;
 
         var ctxKey = (nint)context;
+        if (!_roofProducerPending.IsEmpty && _roofProducerPending.ContainsKey(ctxKey))
+            ObserveRoofProducer(context, drawSlot);
         if (!_contextVelocityPending.IsEmpty && _contextVelocityPending.TryRemove(ctxKey, out var info))
             Ssgi.CaptureVelocityOnRenderThread(context, info.VelSlot, info.PrevDepthSlot, info.Source);
 
@@ -505,6 +515,10 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
 
         // Read-only roof-map diagnostics: observe clears of the native roof render target.
         InstallRoofClearHook();
+        // Read-only roof-map producer diagnostics: detect OMSetRenderTargets/Copy* targeting the learned roof resource.
+        InstallRoofProducerHooks();
+        // Also observe DrawAuto / Draw*Indirect draws while a small-square render target is bound.
+        InstallRoofProducerDrawHooks();
 
         // Also inspect and hook DX11 Deferred Context vtable if any Draw*/PSSetShader entry differs from Immediate Context.
         ID3D11DeviceContext* tempDeferred = null;
@@ -557,6 +571,7 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
 
                 _log.Information($"[SMSM] Installed {defCount} distinct DX11 DeferredContext vtable hooks.");
                 InstallRoofClearHookForDeferred(tempDeferred);
+                InstallRoofProducerHooksForDeferred(tempDeferred);
             }
             finally
             {
@@ -1003,7 +1018,18 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
         try { _defDrawHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _defDrawIndexedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _defPsSetShaderHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _defCopySubresourceHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _defCopyResourceHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _defOmSetRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _defClearRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _roofDrawAutoHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _roofDrawIdxIndirectHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _roofDrawInstIndirectHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _resolveSubresourceHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _copySubresourceHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _copyResourceHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _omSetRtvUavHook?.Disable(); } catch { /* ignore during shutdown */ }
+        try { _omSetRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _clearRtvHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
         try { _drawIndexedInstancedHook?.Disable(); } catch { /* ignore during shutdown */ }
@@ -1026,14 +1052,39 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
             _dynamicHooks.Clear();
             _dynamicHookDisablers.Clear();
             _hookedDrawAddrs.Clear();
+            _hookedRoofBindAddrs.Clear();
+            _hookedRoofCopyAddrs.Clear();
+            _hookedRoofDrawAddrs.Clear();
         }
         try { _defDrawInstancedHook?.Dispose(); } catch { /* ignore */ }
         try { _defDrawIndexedInstancedHook?.Dispose(); } catch { /* ignore */ }
         try { _defDrawHook?.Dispose(); } catch { /* ignore */ }
         try { _defDrawIndexedHook?.Dispose(); } catch { /* ignore */ }
         try { _defPsSetShaderHook?.Dispose(); } catch { /* ignore */ }
+        try { _defCopySubresourceHook?.Dispose(); } catch { /* ignore */ }
+        try { _defCopyResourceHook?.Dispose(); } catch { /* ignore */ }
+        try { _defOmSetRtvHook?.Dispose(); } catch { /* ignore */ }
         try { _defClearRtvHook?.Dispose(); } catch { /* ignore */ }
+        try { _roofDrawAutoHook?.Dispose(); } catch { /* ignore */ }
+        try { _roofDrawIdxIndirectHook?.Dispose(); } catch { /* ignore */ }
+        try { _roofDrawInstIndirectHook?.Dispose(); } catch { /* ignore */ }
+        _roofDrawAutoHook = null;
+        _roofDrawIdxIndirectHook = null;
+        _roofDrawInstIndirectHook = null;
+        try { _resolveSubresourceHook?.Dispose(); } catch { /* ignore */ }
+        try { _copySubresourceHook?.Dispose(); } catch { /* ignore */ }
+        try { _copyResourceHook?.Dispose(); } catch { /* ignore */ }
+        try { _omSetRtvUavHook?.Dispose(); } catch { /* ignore */ }
+        try { _omSetRtvHook?.Dispose(); } catch { /* ignore */ }
         try { _clearRtvHook?.Dispose(); } catch { /* ignore */ }
+        _defCopySubresourceHook = null;
+        _defCopyResourceHook = null;
+        _defOmSetRtvHook = null;
+        _resolveSubresourceHook = null;
+        _copySubresourceHook = null;
+        _copyResourceHook = null;
+        _omSetRtvUavHook = null;
+        _omSetRtvHook = null;
         _defClearRtvHook = null;
         _clearRtvHook = null;
         try { _drawInstancedHook?.Dispose(); } catch { /* ignore */ }

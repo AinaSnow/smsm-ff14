@@ -437,5 +437,51 @@ internal static class R18Regression
             rdCap.LoggedSignatureCount == RoofMapDiagnostics.MaxLoggedSignatures &&
             rdCap.SignatureCount == RoofMapDiagnostics.MaxLoggedSignatures + 6 && rdCap.Draws == RoofMapDiagnostics.MaxLoggedSignatures + 6,
             "R2.5 roof diag caps new-signature log lines but keeps counting");
+
+        // R2.6: Roof-map producer diagnostics (learned roof resource from rain sample SRV, producer binds/draws/copies).
+        var rp = new RoofMapDiagnostics();
+        var rainSig = new RoofDiagSignature(12, 8, 13, 1, 28, 1920, 1080, 1, 0x3000, 1, 0, 0, 1920, 1080, 40, 87, 256, 256, 0x7000, 1, 5, 6, 1, 15, 1, 0);
+        check(!rp.HasRoofResources && !rp.IsRoofTargetResource(0x7000),
+            "R2.6 roof producer diag starts without learned roof resource");
+        rp.Observe(rainSig, 0);
+        check(rp.HasRoofResources && rp.IsRoofTargetResource(0x7000) && !rp.IsRoofTargetResource(0x3000),
+            "R2.6 roof producer diag learns roof resource from rain sample SRV");
+        var learnedClear = rp.ObserveClear(0x7000, 1, 1, 1, 1, 100);
+        check(learnedClear != null && learnedClear.Contains("clear#1") && learnedClear.Contains("res=0x7000") && rp.Clears == 1,
+            "R2.6 roof producer diag classifies clears of learned roof resource");
+        var bind1 = rp.ObserveProducerBind(0x1111, false, 0x7000, 256, 256, 87, 0x2222, "OMSetRenderTargets");
+        check(bind1 != null && bind1.Contains("bind#1") && bind1.Contains("kind=OMSetRenderTargets") &&
+            bind1.Contains("ctx=0x1111") && bind1.Contains("deferred=0") && bind1.Contains("res=0x7000") &&
+            bind1.Contains("256x256 B8G8R8A8_UNORM") && bind1.Contains("lastPs=0x2222") && rp.ProducerBinds == 1,
+            "R2.6 roof producer diag logs first roof RTV bind");
+        check(rp.ObserveProducerBind(0x1111, false, 0x7000, 256, 256, 87, 0x3333, "OMSetRenderTargets") == null && rp.ProducerBinds == 2,
+            "R2.6 roof producer diag dedupes repeated bind per context and kind");
+        var bindDef = rp.ObserveProducerBind(0x4444, true, 0x7000, 256, 256, 87, 0x5555, "OMSetRenderTargets");
+        check(bindDef != null && bindDef.Contains("bind#2") && bindDef.Contains("ctx=0x4444") && bindDef.Contains("deferred=1"),
+            "R2.6 roof producer diag logs deferred-context bind separately");
+        var prod = new RoofProducerSignature(0xAAAA, 0xBBBB, 0, 12, 1, 87, 256, 256, 0x7000, 0, 1, 256, 256, 0, 0, 0, 0, 15, 0, 0);
+        var prodLine = rp.ObserveProducer(prod);
+        check(prodLine != null && prodLine.Contains("producer#1") && prodLine.Contains("ps=0xAAAA") && prodLine.Contains("vs=0xBBBB") &&
+            prodLine.Contains("draw=DrawIndexed") && prodLine.Contains("rtv0=256x256 B8G8R8A8_UNORM") && prodLine.Contains("res=0x7000") &&
+            prodLine.Contains("vp=1:256x256") && prodLine.Contains("dsv=none") && prodLine.Contains("blend=off mask=15") &&
+            prodLine.Contains("depth=off") && prodLine.Contains("producer=1"),
+            "R2.6 roof producer diag logs producer draw signature");
+        check(rp.ObserveProducer(prod) == null && rp.ProducerDraws == 2 && rp.LoggedProducerCount == 1,
+            "R2.6 roof producer diag counts repeated producer draw without logging");
+        var prodDef = rp.ObserveProducerDeferred(0x4444, 20, 0xCCCC);
+        check(prodDef != null && prodDef.Contains("producerDeferred#1") && prodDef.Contains("ctx=0x4444") &&
+            prodDef.Contains("draw=DrawIndexedInstanced") && prodDef.Contains("lastPs=0xCCCC") && rp.ProducerDeferredDraws == 1,
+            "R2.6 roof producer diag logs deferred producer draw");
+        var copyLine = rp.ObserveProducerCopy("CopyResource", 0x7000, 256, 256, 87, 0x8000, 1024, 1024, 87);
+        check(copyLine != null && copyLine.Contains("copy#1") && copyLine.Contains("kind=CopyResource") &&
+            copyLine.Contains("dst=0x7000 256x256 B8G8R8A8_UNORM") && copyLine.Contains("src=0x8000 1024x1024 B8G8R8A8_UNORM") &&
+            rp.ProducerCopies == 1,
+            "R2.6 roof producer diag logs copies into roof resource with source size");
+        check(rp.ObserveProducerCopy("CopyResource", 0x7000, 256, 256, 87, 0x8000, 1024, 1024, 87) == null && rp.ProducerCopies == 2,
+            "R2.6 roof producer diag dedupes repeated copies");
+        var rpSummary = rp.FormatSummary();
+        check(rpSummary.Contains("producer=2") && rpSummary.Contains("binds=3") && rpSummary.Contains("copies=2") &&
+            rpSummary.Contains("producerDeferred=1"),
+            "R2.6 roof producer diag summary reports producer counters");
     }
 }

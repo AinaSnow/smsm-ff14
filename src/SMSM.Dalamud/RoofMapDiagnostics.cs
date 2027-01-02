@@ -45,6 +45,32 @@ public readonly record struct RoofDiagSignature(
 }
 
 /// <summary>
+/// Read-only record of a draw that targets the native roof-map resource while it is bound as RTV0,
+/// regardless of which shader package is active (the producer draw is not a weather.shpk draw).
+/// </summary>
+public readonly record struct RoofProducerSignature(
+    nint PsPtr,
+    nint VsPtr,
+    nint GsPtr,
+    int DrawSlot,
+    int RtvCount,
+    int Rtv0Format,
+    int Rtv0Width,
+    int Rtv0Height,
+    nint Rtv0Resource,
+    int DsvFormat,
+    int ViewportCount,
+    int ViewportWidth,
+    int ViewportHeight,
+    int BlendEnabled,
+    int SrcBlend,
+    int DstBlend,
+    int BlendOp,
+    int WriteMask,
+    int DepthEnabled,
+    int DepthWrite);
+
+/// <summary>
 /// Aggregates roof-map draw signatures and roof-target clears, emits a log line on each new signature
 /// (capped), on the first few clears / new clear colors, and on a heartbeat only while activity changed.
 /// </summary>
@@ -54,16 +80,25 @@ public sealed class RoofMapDiagnostics
     public const int MaxLoggedClearColors = 8;
     public const int MaxTrackedClearColors = 64;
     public const int MaxLoggedUnclassifiedClears = 16;
+    public const int MaxLoggedProducers = 32;
+    public const int MaxLoggedProducerBinds = 16;
+    public const int MaxLoggedProducerCopies = 16;
     public const int MinSquare = 128;
     public const int MaxSquare = 512;
 
     private readonly object _gate = new();
     private readonly Dictionary<RoofDiagSignature, long> _signatures = new();
     private readonly HashSet<nint> _roofTargetResources = new();
+    private readonly HashSet<nint> _roofResources = new();
+    private readonly Dictionary<RoofProducerSignature, long> _producerSignatures = new();
+    private readonly HashSet<(nint CtxKey, bool Deferred, string Kind)> _producerBinds = new();
+    private readonly HashSet<(string Kind, nint Dst, nint Src, int W, int H, int Fmt)> _producerCopies = new();
+    private readonly HashSet<(nint CtxKey, int DrawSlot, nint PsPtr)> _producerDeferred = new();
     private readonly HashSet<uint> _clearColors = new();
     private readonly HashSet<(nint Resource, int Width, int Height, int Format)> _unclassifiedClears = new();
     private long _draws, _roofTargetDraws, _rainSampleDraws, _otherDraws, _clears, _unclassifiedClearsTotal, _deferredRoofDraws;
-    private long _loggedSignatures;
+    private long _producerDraws, _producerBindsTotal, _producerCopiesTotal, _producerDeferredTotal;
+    private long _loggedSignatures, _loggedProducers, _loggedProducerBinds, _loggedProducerCopies, _loggedProducerDeferred;
     private long _lastHeartbeatMs = -1;
     private long _lastHeartbeatDraws, _lastHeartbeatClears;
     private bool _hasClear;
@@ -76,6 +111,11 @@ public sealed class RoofMapDiagnostics
     public long Clears { get { lock (_gate) return _clears; } }
     public long UnclassifiedClears { get { lock (_gate) return _unclassifiedClearsTotal; } }
     public long DeferredRoofDraws { get { lock (_gate) return _deferredRoofDraws; } }
+    public long ProducerDraws { get { lock (_gate) return _producerDraws; } }
+    public long ProducerBinds { get { lock (_gate) return _producerBindsTotal; } }
+    public long ProducerCopies { get { lock (_gate) return _producerCopiesTotal; } }
+    public long ProducerDeferredDraws { get { lock (_gate) return _producerDeferredTotal; } }
+    public int LoggedProducerCount { get { lock (_gate) return (int)_loggedProducers; } }
 
     public void NoteDeferredDraw()
     {
@@ -102,8 +142,10 @@ public sealed class RoofMapDiagnostics
     public bool IsRoofTargetResource(nint resource)
     {
         if (resource == 0) return false;
-        lock (_gate) return _roofTargetResources.Contains(resource);
+        lock (_gate) return _roofTargetResources.Contains(resource) || _roofResources.Contains(resource);
     }
+
+    public bool HasRoofResources { get { lock (_gate) return _roofResources.Count > 0; } }
 
     public string? Observe(in RoofDiagSignature sig, long nowMs, long heartbeatMs = 5000)
     {
@@ -115,10 +157,13 @@ public sealed class RoofMapDiagnostics
             {
                 case RoofDiagKind.RoofTarget:
                     _roofTargetDraws++;
-                    if (sig.Rtv0Resource != 0) _roofTargetResources.Add(sig.Rtv0Resource);
+                    if (sig.Rtv0Resource != 0) { _roofTargetResources.Add(sig.Rtv0Resource); _roofResources.Add(sig.Rtv0Resource); }
                     break;
                 case RoofDiagKind.RainSample:
                     _rainSampleDraws++;
+                    // The SRV sampled by the rain draw is the native roof map; learn its resource pointer
+                    // so clears/binds/draws targeting it are classified even without a weather.shpk producer.
+                    if (sig.SrvResource != 0) _roofResources.Add(sig.SrvResource);
                     break;
                 default:
                     _otherDraws++;
@@ -161,7 +206,7 @@ public sealed class RoofMapDiagnostics
         if (rtvResource == 0) return null;
         lock (_gate)
         {
-            if (!_roofTargetResources.Contains(rtvResource))
+            if (!_roofTargetResources.Contains(rtvResource) && !_roofResources.Contains(rtvResource))
                 return null;
             _clears++;
             _hasClear = true;
@@ -188,13 +233,86 @@ public sealed class RoofMapDiagnostics
         }
     }
 
+    public string? ObserveProducerBind(nint ctxKey, bool deferred, nint res, int width, int height, int format, nint lastPsPtr, string kind)
+    {
+        lock (_gate)
+        {
+            _producerBindsTotal++;
+            var key = (ctxKey, deferred, kind);
+            if (!_producerBinds.Add(key) || _loggedProducerBinds >= MaxLoggedProducerBinds)
+                return null;
+            _loggedProducerBinds++;
+            return $"[SMSM] RoofDiag bind#{_loggedProducerBinds} kind={kind} ctx=0x{ctxKey:X} deferred={(deferred ? 1 : 0)} res=0x{res:X} {width}x{height} {FormatName(format)} lastPs=0x{lastPsPtr:X}";
+        }
+    }
+
+    public string? ObserveProducer(in RoofProducerSignature sig)
+    {
+        lock (_gate)
+        {
+            _producerDraws++;
+            bool isNew = !_producerSignatures.TryGetValue(sig, out var count);
+            _producerSignatures[sig] = count + 1;
+            if (!isNew || _loggedProducers >= MaxLoggedProducers)
+                return null;
+            _loggedProducers++;
+            return $"[SMSM] RoofDiag producer#{_loggedProducers} {FormatProducerSignature(sig)} {FormatCountersLocked()}";
+        }
+    }
+
+    public string? ObserveProducerDeferred(nint ctxKey, int drawSlot, nint lastPsPtr)
+    {
+        lock (_gate)
+        {
+            _producerDeferredTotal++;
+            var key = (ctxKey, drawSlot, lastPsPtr);
+            if (!_producerDeferred.Add(key) || _loggedProducerDeferred >= MaxLoggedProducerBinds)
+                return null;
+            _loggedProducerDeferred++;
+            return $"[SMSM] RoofDiag producerDeferred#{_loggedProducerDeferred} ctx=0x{ctxKey:X} draw={DrawSlotName(drawSlot)} lastPs=0x{lastPsPtr:X} {FormatCountersLocked()}";
+        }
+    }
+
+    public string? ObserveProducerCopy(string kind, nint dstRes, int dstW, int dstH, int dstFmt, nint srcRes, int srcW, int srcH, int srcFmt)
+    {
+        lock (_gate)
+        {
+            _producerCopiesTotal++;
+            var key = (kind, dstRes, srcRes, srcW, srcH, srcFmt);
+            if (!_producerCopies.Add(key) || _loggedProducerCopies >= MaxLoggedProducerCopies)
+                return null;
+            _loggedProducerCopies++;
+            return $"[SMSM] RoofDiag copy#{_loggedProducerCopies} kind={kind} dst=0x{dstRes:X} {dstW}x{dstH} {FormatName(dstFmt)} src=0x{srcRes:X} {srcW}x{srcH} {FormatName(srcFmt)}";
+        }
+    }
+
+    public static string FormatProducerSignature(in RoofProducerSignature s)
+    {
+        var sb = new StringBuilder();
+        sb.Append("ps=0x").Append(s.PsPtr.ToString("X"));
+        sb.Append(" vs=0x").Append(s.VsPtr.ToString("X"));
+        sb.Append(" gs=0x").Append(s.GsPtr.ToString("X"));
+        sb.Append(" draw=").Append(DrawSlotName(s.DrawSlot));
+        sb.Append(" rtvs=").Append(s.RtvCount);
+        if (s.RtvCount > 0)
+            sb.Append(" rtv0=").Append(s.Rtv0Width).Append('x').Append(s.Rtv0Height)
+              .Append(' ').Append(FormatName(s.Rtv0Format)).Append(" res=0x").Append(s.Rtv0Resource.ToString("X"));
+        sb.Append(" vp=").Append(s.ViewportCount).Append(':').Append(s.ViewportWidth).Append('x').Append(s.ViewportHeight);
+        sb.Append(" dsv=").Append(s.DsvFormat == 0 ? "none" : FormatName(s.DsvFormat));
+        sb.Append(" blend=").Append(s.BlendEnabled != 0
+            ? $"{BlendName(s.SrcBlend)}+{BlendName(s.DstBlend)}/{BlendOpName(s.BlendOp)} mask={s.WriteMask}"
+            : $"off mask={s.WriteMask}");
+        sb.Append(" depth=").Append(s.DepthEnabled == 0 ? "off" : (s.DepthWrite != 0 ? "write" : "test"));
+        return sb.ToString();
+    }
+
     public string FormatSummary()
     {
         lock (_gate) return "[SMSM] RoofDiag summary " + FormatCountersLocked();
     }
 
     private string FormatCountersLocked()
-        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws} deferred={_deferredRoofDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
+        => $"draws={_draws} (roofTarget={_roofTargetDraws} rainSample={_rainSampleDraws} other={_otherDraws} deferred={_deferredRoofDraws}) sigs={_signatures.Count} clears={_clears} smallClears={_unclassifiedClearsTotal} producer={_producerDraws} binds={_producerBindsTotal} copies={_producerCopiesTotal} producerDeferred={_producerDeferredTotal} lastClear=({_clearR:0.###},{_clearG:0.###},{_clearB:0.###},{_clearA:0.###})";
 
     private static uint ColorKey(float r, float g, float b, float a)
     {
