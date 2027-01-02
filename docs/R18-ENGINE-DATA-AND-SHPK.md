@@ -192,6 +192,7 @@ second,zone,weather,rain,progress,stage,slot,byte_width,hash,count,v0..v15
 - fxc（Windows Kits 10.0.26100.0 x64，`/T cs_5_0 /O3`）重新编译两个入口：`eave_anchors.bin` SHA-256 `40a24548…c4bbb7`（68040 B），`studio_fx_compute.bin` `e2061a92…49ee7e4c`（478348 B）；主着色器仍有原有 X3577，无新增告警。
 - Release 构建 0 警告 0 错误；离线测试 **672 通过 0 失败**（新增 R2.8 共 10 项：格式名、环形覆盖、2048/256/非法 texel 步长、容差、持久容差、锚点抖动、密度守恒、风偏边距）。
 - 部署到 `artifacts/r18-r1-trial`（DLL + 两份 bin，哈希一致）；插件重载日志：`[SMSM] RoofRedirect ready 2048x2048 R16G16B16A16_FLOAT tex=0x1B2F5112920 rtv=0x1B3053B2E20 srv=0x1D4397FEF28`，无报错。重载时未在下雨，心跳未出现——**浮点 RTV 的 MIN 混合、原生雨采样浮点 SRV、檐滴与雨线观感均待下雨实机确认**。
+- 2027-01-03 用户选择「稍后再测」，本轮不安排下雨实机验证；部署包与配置保持现状，待下次下雨时直接观察日志与面板。以上待确认项全部顺延。
 - 待确认项：若原生雨在浮点 SRV 上无输出/全遮挡，先看心跳 `redirect=(binds=.. srv=..)` 与「3D 屋顶图」格式；可把 `EnsureRoofRedirectResources` 的格式退回 `B8G8R8A8_UNORM` 做 A/B。
 
 ## 3. 游戏资源热挂载与自制 shpk（Penumbra 可行性）
