@@ -146,6 +146,14 @@ float3 ViewToWorldPos(float3 vp)
     return Ff14ViewToWorldPos(vp, camera[3], camera[4], camera[5]);
 }
 
+bool ProjectWorldToScreenUV(float3 wp, out float2 sUv, out float viewDist)
+{
+    float4 w4 = float4(wp, 1.0);
+    float3 vp = float3(dot(camera[0], w4), dot(camera[1], w4), dot(camera[2], w4));
+    viewDist = length(vp);
+    return Ff14ProjectViewToUV(vp, camera[18], camera[19], camera[21], sUv);
+}
+
 bool WorldToRoofCoord(float3 wp, out float3 rCoord)
 {
     return Ff14WorldToRoofCoord(
@@ -787,13 +795,30 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
             }
             else
             {
+                // Fade out unrealistic sky-high cliffs (> 5.4..7.5 m) and verify opaque roof geometry exists at the eave lip.
+                distFade *= (1.0 - smoothstep(5.4, 7.5, dropSpan));
+                if (distFade <= 0.005)
+                    continue;
+
+                float2 lipUv;
+                float lipViewDist;
+                if (ProjectWorldToScreenUV(float3(dripXZ.x, eaveY + 0.09, dripXZ.y), lipUv, lipViewDist))
+                {
+                    float dLip = DepthTex.SampleLevel(LinearClamp, lipUv, 0.0).x;
+                    if (dLip <= 1e-5)
+                        continue; // Empty sky right above eave lip (e.g. invisible transparent glass canopy) -> never hang water in thin air!
+                    float lipSceneDist = length(ReconstructViewPos(lipUv, dLip));
+                    if (lipSceneDist < lipViewDist - 0.45 || lipSceneDist > lipViewDist + 2.4)
+                        continue;
+                }
+
                 if (!hasEnvLight)
                 {
                     envDropLight = ComputeRainDropLight(curLin, uv, dot(curLin, float3(0.2126, 0.7152, 0.0722)), saturate(amt * 0.8));
                     hasEnvLight = true;
                 }
 
-                float topSoft = smoothstep(-0.004, 0.012, belowEave);
+                float topSoft = smoothstep(0.005, 0.040, belowEave);
                 float botSoft = smoothstep(0.0, 0.07, aboveGround);
                 float tFallTotal = sqrt(2.0 * (dropSpan - 0.03) / GRAV);
                 float2 windOffGround = EaveWindOffsetXZ(EaveWindXZ, tFallTotal);
@@ -809,51 +834,41 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
                 uint h1 = Ff14PcgHash3(int3(candCell.x * 3 + 11, 137, candCell.y * 5 + 7));
                 float rEmit = (h1 & 1023u) * (1.0 / 1023.0);
                 float phase = ((h1 >> 10u) & 1023u) * (1.0 / 1023.0);
-                float dropScale = lerp(1.06, 1.52, r1);
+                float dropScale = lerp(0.95, 1.38, r1);
                 float emitInterval = lerp(0.36, 0.92, rEmit);
-                float beadLight = (0.95 + 0.25 * flow) * clamp(pow(max(amt, 0.0), 0.65), 0.0, 1.45) * smoothstep(0.0, 0.05, amt);
+                float beadLight = (0.90 + 0.22 * flow) * clamp(pow(max(amt, 0.0), 0.65), 0.0, 1.40) * smoothstep(0.0, 0.05, amt);
                 float tCling = 0.18 + 0.12 * r1;
 
-                if (flow > 0.0)
+                // Short, delicate tapered liquid spout right at the eave lip (12..38 cm max), breaking naturally into streaks below.
+                float spoutLen = lerp(0.12, 0.38, flow) * (0.75 + 0.45 * r1);
+                if (flow > 0.02 && belowEave < spoutLen + 0.12)
                 {
-                    float flutter = sin(ElapsedTime * 2.4 + hitY * 1.85 + r0 * 19.0) * (0.005 + 0.007 * windLen) * saturate(belowEave / dropSpan);
+                    float flutter = sin(ElapsedTime * 2.4 + hitY * 1.85 + r0 * 19.0) * (0.003 + 0.004 * windLen) * saturate(belowEave / max(spoutLen, 0.1));
                     float streamOffset = signedLatCurve - flutter;
                     float streamLat = abs(streamOffset);
-                    float pulse = 0.5 + 0.5 * sin(hitY * 5.2 + ElapsedTime * (9.0 + 3.5 * r1) + r0 * 23.0);
-                    float fineRipple = 0.5 + 0.5 * sin(hitY * 13.5 + ElapsedTime * (15.0 + 4.0 * r0) + r1 * 17.0);
-                    float heightTaper = lerp(1.0, 0.48, saturate(belowEave / 2.8));
-                    float ribbonRad = max((0.013 + 0.007 * r1) * heightTaper * lerp(0.58, 1.38, pulse), pxWorld * 1.12);
+                    float spoutU = saturate(belowEave / max(spoutLen, 0.08));
+                    float pulse = 0.5 + 0.5 * sin(hitY * 8.5 + ElapsedTime * (11.0 + 3.5 * r1) + r0 * 23.0);
+                    float ribbonRad = max((0.0065 + 0.0035 * r1) * lerp(1.0, 0.28, spoutU), pxWorld * 0.78);
                     float coreProfile = smoothstep(ribbonRad, 0.0, streamLat);
-                    float parcelAge = frac((ElapsedTime - tCling - tFallAtY) / emitInterval + phase) * emitInterval;
-                    float pulseLength = lerp(0.14, 0.34, flow);
-                    float neckPulse = smoothstep(0.0, 0.018, parcelAge) *
-                                      (1.0 - smoothstep(0.5 * pulseLength, pulseLength, parcelAge));
-                    // Heavy roof runoff forms a continuous tapered glass filament that breaks into Rayleigh pulses lower down.
-                    float continuousFilament = smoothstep(0.22, 0.75, flow) *
-                                               (1.0 - smoothstep(0.65, 2.8 + 1.4 * r1, belowEave)) *
-                                               (0.60 + 0.40 * pulse);
-                    float pulseStream = neckPulse * (1.0 - smoothstep(0.45, 1.65 + 0.85 * r1, belowEave));
-                    float continuity = max(continuousFilament, pulseStream);
-                    float streamMask = pow(coreProfile, 1.32) * topSoft * botSoft * continuity;
-                    if (streamMask > 0.005)
+                    float spoutMask = coreProfile * topSoft * (1.0 - smoothstep(spoutLen * 0.45, spoutLen, belowEave)) * (0.70 + 0.30 * pulse);
+                    if (spoutMask > 0.005)
                     {
                         contributed = true;
                         float sideNorm = clamp(streamOffset / max(ribbonRad, 1e-4), -1.0, 1.0);
-                        float2 refrUv = saturate(uv + float2(sideNorm * 0.0034, 0.0008));
+                        float2 refrUv = saturate(uv + float2(sideNorm * 0.0022, 0.0005));
                         float3 bgS = max(HdrSceneTex.SampleLevel(LinearClamp, refrUv, 0.0).rgb, 0.0);
                         float3 bgLin = bgS * bgS;
                         float bgLum = dot(bgLin, float3(0.2126, 0.7152, 0.0722));
-                        float glassRim = lerp(0.84, 1.12, smoothstep(0.85, 0.18, abs(sideNorm)));
-                        float specThread = pow(smoothstep(0.65, 0.0, abs(sideNorm - 0.15)), 2.0) * (0.45 + 0.55 * pulse * fineRipple);
-                        float3 streamCol = bgLin * glassRim + (envDropLight * 1.90 + float3(0.78, 0.90, 1.0) * (0.040 + bgLum * 0.45)) * ((0.55 + 0.45 * pulse) + specThread * 1.35);
-                        float alpha = saturate(streamMask * 0.78 * min(amt, 1.45) * (0.42 + 0.58 * flow) * distFade);
+                        float specThread = pow(smoothstep(0.65, 0.0, abs(sideNorm - 0.15)), 2.0) * (0.45 + 0.55 * pulse);
+                        float3 streamCol = bgLin * lerp(0.90, 1.08, coreProfile) + (envDropLight * 0.95 + float3(0.76, 0.88, 1.0) * (0.018 + bgLum * 0.28)) * (0.55 + 0.45 * specThread);
+                        float alpha = saturate(spoutMask * 0.46 * min(amt, 1.40) * flow * distFade);
                         outLin = lerp(outLin, streamCol, alpha);
                     }
                 }
 
                 if (isDripper)
                 {
-                    if (belowEave < 0.16)
+                    if (belowEave < 0.08)
                     {
                         float kCling = floor(ElapsedTime / emitInterval + phase);
                         float ageCling = ElapsedTime - (kCling - phase) * emitInterval;
@@ -861,65 +876,58 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
                         {
                             float u = ageCling / tCling;
                             float stretch = smoothstep(0.60, 1.0, u);
-                            float centre = lerp(0.005, 0.014, u) + 0.016 * stretch;
+                            float centre = lerp(0.004, 0.012, u) + 0.012 * stretch;
                             float clingY = eaveY - centre;
-                            float radX = max(0.0132 * dropScale * lerp(0.38, 1.0, u), pxWorld * 1.40);
-                            float radY = max(0.020 * dropScale * lerp(0.42, 1.35, u), pxWorld * 1.95);
+                            float radX = max(0.0055 * dropScale * lerp(0.45, 1.0, u), pxWorld * 0.85);
+                            float radY = max(0.0095 * dropScale * lerp(0.45, 1.35, u), pxWorld * 1.15);
                             float dy = hitY - clingY;
-                            float taper = 1.0 + smoothstep(-0.2, 1.0, dy / max(radY, 0.008)) * 0.85;
-                            float2 dp = float2((signedLatOrigin * taper) / radX, dy / radY);
+                            float2 dp = float2(signedLatOrigin / radX, dy / radY);
                             float dLen = length(dp);
-                            float neckWidth = max(pxWorld * 0.65, radX * lerp(0.63, 0.09, stretch));
-                            float neck = (1.0 - smoothstep(0.0, neckWidth, abs(signedLatOrigin))) *
-                                (1.0 - smoothstep(centre * 0.8, centre, belowEave)) *
-                                (1.0 - smoothstep(0.86, 1.0, u));
-                            float clingMask = max(smoothstep(1.0, 0.22, dLen), neck * 0.68) * smoothstep(0.0, 0.18, u);
-                            dp = clamp(dp, -1.0, 1.0);
+                            float clingMask = smoothstep(1.0, 0.25, dLen) * smoothstep(0.0, 0.18, u);
                             if (clingMask > 0.01)
                             {
                                 contributed = true;
-                                float2 refrUv = saturate(uv + dp * float2(0.0042, -0.0052));
-                                float3 bgS = max(HdrSceneTex.SampleLevel(LinearClamp, refrUv, 0.0).rgb, 0.0);
-                                float3 bgLin = bgS * bgS;
-                                float bgLum = dot(bgLin, float3(0.2126, 0.7152, 0.0722));
-                                float rimDark = lerp(0.62, 1.08, smoothstep(0.95, 0.32, dLen));
-                                float bottomCaustic = smoothstep(-0.05, -0.78, dp.y) * smoothstep(0.78, 0.12, dLen);
-                                float topSpec = smoothstep(0.05, 0.32, dp.y) * smoothstep(0.45, 0.05, length(dp - float2(-0.18, 0.32)));
-                                float3 beadCol = bgLin * rimDark + envDropLight * 2.10 + float3(0.84, 0.93, 1.0) * (0.024 + bgLum * 0.30 + bottomCaustic * (0.18 + bgLum * 0.75) + topSpec * (0.16 + 0.14 * (1.0 - smoothstep(0.01, 0.14, bgLum)) + bgLum * 0.55));
-                                outLin = lerp(outLin, beadCol, saturate(clingMask * 0.90 * beadLight * distFade));
+                                float bgLum = dot(outLin, float3(0.2126, 0.7152, 0.0722));
+                                float3 beadCol = outLin * 0.92 + (envDropLight * 1.10 + float3(0.82, 0.91, 1.0) * (0.016 + bgLum * 0.24));
+                                outLin = lerp(outLin, beadCol, saturate(clingMask * 0.48 * beadLight * distFade));
                             }
                         }
                     }
 
-                    float kFall = round((ElapsedTime - tFallAtY - tCling) / emitInterval + phase);
-                    float fallAge = ElapsedTime - (kFall - phase) * emitInterval - tCling;
-                    if (fallAge >= 0.0 && fallAge <= tFallTotal + 0.03)
+                    // Shutter-blurred, wind-tilted falling water streaks (energy-conserved 1/70s camera exposure).
+                    float bgLumCur = dot(outLin, float3(0.2126, 0.7152, 0.0722));
+                    float3 streakLight = envDropLight * 1.15 + float3(0.78, 0.89, 1.0) * (0.014 + bgLumCur * 0.22);
+                    int subCount = (flow > 0.28) ? 2 : 1;
+                    [loop] for (int sub = 0; sub < subCount; ++sub)
                     {
-                        float dropY = eaveY - 0.03 - 0.5 * GRAV * fallAge * fallAge;
-                        if (dropY >= groundY - 0.02 && dropY <= eaveY)
+                        float subPhase = frac(phase + (float)sub * 0.5);
+                        float kFall = round((ElapsedTime - tFallAtY - tCling) / emitInterval + subPhase);
+                        float fallAge = ElapsedTime - (kFall - subPhase) * emitInterval - tCling;
+                        if (fallAge >= 0.0 && fallAge <= tFallTotal + 0.03)
                         {
-                            float speed = GRAV * fallAge;
-                            float2 dropWindOff = EaveWindOffsetXZ(EaveWindXZ, fallAge);
-                            float signedLatDrop = dot((dripXZ + dropWindOff) - camW.xz, latAxisXZ);
-                            float dy = hitY - dropY;
-                            float radX = max(0.0132 * dropScale, pxWorld * 1.40);
-                            float radY = max((0.025 + speed * 0.0050) * dropScale, pxWorld * 2.60);
-                            float taper = 1.0 + smoothstep(-0.25, 1.0, dy / max(radY, 0.01)) * 0.95;
-                            float2 dp = float2((signedLatDrop * taper) / radX, dy / radY);
-                            float dLen = length(dp);
-                            float beadMask = smoothstep(1.0, 0.22, dLen);
-                            if (beadMask > 0.01)
+                            float dropY = eaveY - 0.03 - 0.5 * GRAV * fallAge * fallAge;
+                            if (dropY >= groundY - 0.02 && dropY <= eaveY)
                             {
-                                contributed = true;
-                                float2 refrUv = saturate(uv + dp * float2(0.0045, -0.0055));
-                                float3 bgS = max(HdrSceneTex.SampleLevel(LinearClamp, refrUv, 0.0).rgb, 0.0);
-                                float3 bgLin = bgS * bgS;
-                                float bgLum = dot(bgLin, float3(0.2126, 0.7152, 0.0722));
-                                float rimDark = lerp(0.64, 1.08, smoothstep(0.95, 0.32, dLen));
-                                float bottomCaustic = smoothstep(-0.05, -0.78, dp.y) * smoothstep(0.80, 0.12, dLen);
-                                float topSpec = smoothstep(0.05, 0.32, dp.y) * smoothstep(0.45, 0.05, length(dp - float2(-0.18, 0.30)));
-                                float3 beadCol = bgLin * rimDark + envDropLight * 2.10 + float3(0.84, 0.93, 1.0) * (0.024 + bgLum * 0.28 + bottomCaustic * (0.18 + bgLum * 0.75) + topSpec * (0.15 + 0.16 * (1.0 - smoothstep(0.01, 0.14, bgLum)) + bgLum * 0.52));
-                                outLin = lerp(outLin, beadCol, saturate(beadMask * 0.90 * beadLight * distFade));
+                                float speed = GRAV * fallAge;
+                                float halfLenY = clamp((0.008 + speed * 0.0155) * dropScale * lerp(1.0, 1.35, flow), 0.011, 0.145);
+                                float dy = hitY - dropY;
+                                if (abs(dy) < halfLenY)
+                                {
+                                    float2 dropWindOff = EaveWindOffsetXZ(EaveWindXZ, fallAge);
+                                    float signedLatDrop = dot((dripXZ + dropWindOff) - camW.xz, latAxisXZ);
+                                    float windVelLat = windLat * (0.28 * fallAge + 0.08);
+                                    float streakSlope = clamp(windVelLat / max(speed, 0.45), -0.65, 0.65);
+                                    float localLat = signedLatDrop + dy * streakSlope;
+                                    float radX = clamp(max(0.0038 * dropScale, pxWorld * 0.82), 0.0025, 0.010);
+                                    float uY = dy / halfLenY;
+                                    float streakProfile = saturate(1.0 - abs(localLat) / radX) * (1.0 - uY * uY) * (0.72 + 0.28 * smoothstep(-0.3, 0.85, -uY));
+                                    if (streakProfile > 0.01)
+                                    {
+                                        contributed = true;
+                                        float shutterConserve = rcp(1.0 + (halfLenY / 0.013) * 0.68);
+                                        outLin += streakLight * (streakProfile * shutterConserve * 0.88 * beadLight * distFade * botSoft);
+                                    }
+                                }
                             }
                         }
                     }
@@ -935,19 +943,19 @@ float3 ApplyEaveRainDrips(float3 curLin, float2 uv, float3 rayDirW, float sceneD
                             {
                                 float2 mist = float2(signedLatGround / (0.035 + sf * 0.07),
                                                      aboveGround / (0.025 + sf * 0.12));
-                                outLin += (envDropLight * 0.85 + float3(0.028, 0.036, 0.044)) * saturate(1.0 - dot(mist, mist)) *
-                                          sin(sf * 3.14159) * flow * min(amt, 1.45) * distFade;
+                                outLin += (envDropLight * 0.65 + float3(0.020, 0.026, 0.032)) * saturate(1.0 - dot(mist, mist)) *
+                                          sin(sf * 3.14159) * flow * min(amt, 1.40) * distFade;
                             }
-                            float splashR = lerp(0.010, 0.068, sf);
-                            float splashH = groundY + 0.060 * sin(sf * 3.14159);
+                            float splashR = lerp(0.010, 0.064, sf);
+                            float splashH = groundY + 0.055 * sin(sf * 3.14159);
                             float sLat = abs(signedLatGround);
-                            float sd = length(float2((sLat - splashR * 0.68) / max(0.015, pxWorld * 1.50), (hitY - splashH) / max(0.022, pxWorld * 1.70)));
+                            float sd = length(float2((sLat - splashR * 0.68) / max(0.014, pxWorld * 1.45), (hitY - splashH) / max(0.020, pxWorld * 1.65)));
                             float sMask = smoothstep(1.0, 0.18, sd) * (1.0 - sf);
                             if (sMask > 0.01)
                             {
                                 contributed = true;
                                 float bgLum = dot(outLin, float3(0.2126, 0.7152, 0.0722));
-                                outLin += (envDropLight * 1.60 + float3(0.78, 0.89, 1.0) * (0.055 + bgLum * 0.45)) * (sMask * beadLight * distFade);
+                                outLin += (envDropLight * 1.25 + float3(0.78, 0.89, 1.0) * (0.040 + bgLum * 0.38)) * (sMask * beadLight * distFade);
                             }
                         }
                     }

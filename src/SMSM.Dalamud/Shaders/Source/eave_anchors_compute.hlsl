@@ -152,13 +152,16 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
         float3 dN = basisX * N.x + basisZ * N.y;
         float3 dT = basisX * T.x + basisZ * T.y;
 
-        float hEdge, hIn2, hIn3, hOut1, hOut2;
-        if (SampleRoofWorldY(rc0 + dN * stepMid,  camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn2) &&
-            SampleRoofWorldY(rc0 + dN * stepDeep, camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn3) &&
-            SampleRoofWorldY(rc0 - dN * stepOut1, camW.y, invDzPerMeter, roofSize, maxTex, chW, hOut1) &&
-            SampleRoofWorldY(rc0 - dN * stepOut2, camW.y, invDzPerMeter, roofSize, maxTex, chW, hOut2))
+        float hEdge, hIn2, hIn3, hIn4, hOut1, hOut2;
+        float stepCatch = stepDeep + 0.52;
+        if (SampleRoofWorldY(rc0 + dN * stepMid,   camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn2) &&
+            SampleRoofWorldY(rc0 + dN * stepDeep,  camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn3) &&
+            SampleRoofWorldY(rc0 + dN * stepCatch, camW.y, invDzPerMeter, roofSize, maxTex, chW, hIn4) &&
+            SampleRoofWorldY(rc0 - dN * stepOut1,  camW.y, invDzPerMeter, roofSize, maxTex, chW, hOut1) &&
+            SampleRoofWorldY(rc0 - dN * stepOut2,  camW.y, invDzPerMeter, roofSize, maxTex, chW, hOut2))
         {
             float slopeIn = hIn3 - hIn2;
+            float slopeCatch = (hIn4 - hIn3) * (max(stepDeep - stepMid, 0.15) / 0.52);
             float slopePerM = clamp(slopeIn / max(stepDeep - stepMid, 0.15), 0.0, 1.35);
             float lo = 0, hi = stepMid;
             [unroll] for (int j = 0; j < 4; ++j)
@@ -179,6 +182,7 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
             float eaveY = clamp(roofLipTop - 0.12, min(hEdge, roofLipTop) - 0.18, hIn2 - 0.06);
 
             bool roofPlanarOk = (slopeIn >= -0.32 && slopeIn <= 0.72) &&
+                                (abs(slopeCatch - slopeIn) < 0.34) &&
                                 (hEdge <= roofLipTop + 0.55 && hEdge >= roofLipTop - 1.25);
 
             bool groundOk = false;
@@ -199,11 +203,12 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
 
             float cliff = eaveY - groundY;
             bool cliffOk = roofPlanarOk && groundOk &&
-                           (cliff > 1.45 && cliff < 22.0) &&
-                           (hC < eaveY - 0.95) &&
-                           (hEdge > groundY + 1.05) &&
-                           (hIn2 > groundY + 1.45) &&
-                           (hIn3 > groundY + 1.35);
+                           (cliff > 1.55 && cliff < 7.5) &&
+                           (hC < eaveY - 1.05) &&
+                           (hEdge > groundY + 1.10) &&
+                           (hIn2 > groundY + 1.50) &&
+                           (hIn3 > groundY + 1.45) &&
+                           (hIn4 > groundY + 1.45);
 
             if (cliffOk)
             {
@@ -224,15 +229,15 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
                         float3 rise = float3(hr1, hr2, hr3) - hIn2;
                         float3 steps = float3(1, 2, 3);
                         float grade = dot(rise, steps) / 14.0;
-                        float tolerance = clamp(0.18 + texelM * 0.50, 0.18, 0.28);
-                        if (abs(grade) < 0.48 && all(abs(rise - grade * steps) < tolerance) &&
-                            abs(deepSlopeT - slopeIn) < 0.42 &&
-                            deepSlopeT >= -0.32 && deepSlopeT <= 0.76 &&
-                            (hr1 - hg1) > 1.25 &&
-                            (hr2 - hg2) > 1.20 &&
-                            (hr3 - hg3) > 1.15 &&
-                            abs(hg1 - groundY) < 1.10 &&
-                            abs(hg2 - groundY) < 1.35)
+                        float tolerance = clamp(0.12 + texelM * 0.50, 0.12, 0.22);
+                        if (abs(grade) < 0.44 && all(abs(rise - grade * steps) < tolerance) &&
+                            abs(deepSlopeT - slopeIn) < 0.38 &&
+                            deepSlopeT >= -0.30 && deepSlopeT <= 0.74 &&
+                            (hr1 - hg1) > 1.30 &&
+                            (hr2 - hg2) > 1.25 &&
+                            (hr3 - hg3) > 1.20 &&
+                            abs(hg1 - groundY) < 1.05 &&
+                            abs(hg2 - groundY) < 1.30)
                         {
                             tangentOk = true;
                         }
@@ -248,7 +253,7 @@ bool ProbeEave(float3 camW, float2 dripXZ, float4 old, out float2 heights)
         }
     }
 
-    if (old.z > 0 && hC < old.x - 1.10)
+    if (old.z > 0 && hC < old.x - 1.10 && (old.x - old.y) < 7.5)
     {
         static const float2 Axes4[4] = {
             float2(1.0, 0.0), float2(0.0, 1.0),
