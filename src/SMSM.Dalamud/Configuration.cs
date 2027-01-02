@@ -198,6 +198,9 @@ public sealed class Configuration : IPluginConfiguration
     public float LensRaindropStrength { get; set; } = 0.65f;
 
     // r18 Experimental 3D World-Locked Eave Rain Curtains & Falling Droplets (driven by FF14 RoofMap height cliffs)
+    public float RainCurtainStrength { get; set; } = 0.85f;
+    public bool RainHazeEnabled { get; set; }
+    public float RainHazeStrength { get; set; } = 0.75f;
     public bool EaveRainDripsEnabled { get; set; } = false;
     public float EaveRainDripStrength { get; set; } = 0.85f;
 
@@ -367,7 +370,10 @@ public sealed class Configuration : IPluginConfiguration
         RainRippleStrength = 0.75f;
         LensRaindropsEnabled = false;
         LensRaindropStrength = 0.60f;
+        RainHazeEnabled = false;
         EaveRainDripsEnabled = false;
+        RainCurtainStrength = 0.85f;
+        RainHazeStrength = 0.75f;
         EaveRainDripStrength = 0.85f;
 
         AutoSnowAccumulationEnabled = true;
@@ -449,6 +455,7 @@ public sealed class Configuration : IPluginConfiguration
         FogEnabled = false;
         RainRipplesEnabled = false;
         LensRaindropsEnabled = false;
+        RainHazeEnabled = false;
         EaveRainDripsEnabled = false;
         AutoSnowAccumulationEnabled = false;
         ManualSnowCoverage = 0.0f;

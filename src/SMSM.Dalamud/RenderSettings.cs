@@ -120,6 +120,9 @@ public struct StudioAtmoSettings
     public bool EaveDripDebug;
     public Vector2 EaveWindXZ;
     public float EaveStreamRatio;
+    public float RainHaze, RainCurtain;
+    public float LayerRain, LayerTime;
+    public Vector2 LayerOffset;
 
     public readonly bool NeedsPreWaterDepth =>
         DebugViewMode == 3 || SnowAccumulationAmount > 0.005f;
@@ -134,6 +137,7 @@ public struct StudioAtmoSettings
         (ObjectMotionBlurEnabled && ObjectMotionBlurStrength > 0.001f) ||
         LensRainAmount > 0.005f ||
         SnowAccumulationAmount > 0.005f ||
+        RainHaze > 0.005f || RainCurtain > 0.005f ||
         EaveDripAmount > 0.005f ||
         EaveDripDebug ||
         LocalMaskEnabled ||

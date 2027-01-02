@@ -41,6 +41,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     // Live environment & target tracking telemetry
     public float CurrentEorzeaHour { get; private set; } = 12f;
+    internal void StartRainDraws() => ShaderHook.RainDraws.Start(Path.Combine(_pluginInterface.ConfigDirectory.FullName, "RainR0"));
+    internal string? RainTrialBlock =>
+        !ShaderHook.IsInitialized || !ShaderHook.RainPairReady ? "天气包未匹配，保持原生" :
+        CurrentTerritoryId != 614 || CurrentWeatherId is not (7 or 8 or 10) ? "仅限延夏，雨 7 / 暴雨 8 / 雷雨 10" :
+        Config.SsgiDebugMode != 0 ? "请关闭渲染调试视图" :
+        !Config.Enabled || ShaderHook.RainBypass || HoldToCompareVanilla || IsInCutscene ||
+        CurrentSceneMode != SceneMode.Normal || PerfGuardThrottled ? "需启用 SMSM，普通场景且未降级" :
+        !ShaderHook.Ssgi.IsStudioReady || !ShaderHook.Ssgi.HasRoofMap || ShaderHook.Ssgi.RoofMissedFrames > 1
+            ? "等待有效屋顶图与合成管线" : null;
+    internal void StartRainTrial(RainTrialMode mode)
+    {
+        if (RainTrialBlock == null)
+            ShaderHook.Ssgi.SetTrial(new RainTrial(mode, CurrentWeatherId, Environment.TickCount64));
+    }
     internal WeatherProbe RainProbe { get; } = new();
     public byte CurrentWeatherId => _weatherState.CurrentWeatherId;
     public string CurrentWeatherName { get; private set; } = "未知";
@@ -237,6 +251,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         UpdateSunScreenProjection();
         UpdateCameraCutDetection();
         UpdateDynamicPerfGuard(dt);
+        if (ShaderHook.Ssgi.Trial is { } trial &&
+            (RainTrialBlock != null || !trial.Valid(Environment.TickCount64, CurrentWeatherId)))
+            ShaderHook.Ssgi.CancelTrial(trial);
         UpdatePersistentBypassResourceReclaim(dt);
         TryApplyEnvAutoPreset();
         var crossfadeStepped = UpdatePresetCrossfade(dt);
@@ -256,7 +273,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                        PerfGuardThrottled != _lastPerfThrottled ||
                        MathF.Abs(LiveRainWetness - _lastSyncedWetness) > 0.01f ||
                        MathF.Abs(LiveRainPrecipitation - _lastSyncedPrecip) > 0.01f ||
-                       (Config.EaveRainDripsEnabled && (
+                       ((Config.EaveRainDripsEnabled || Config.RainHazeEnabled || ShaderHook.Ssgi.Trial?.Mode == RainTrialMode.Layered) && (
                            MathF.Abs(LiveEaveDrainage - _lastSyncedEaveDrainage) > 0.01f ||
                            MathF.Abs(LiveDynamicRainIntensity - _lastSyncedDynamicRain) > 0.01f ||
                            float.IsNaN(_lastSyncedWindXZ.X) ||
@@ -298,8 +315,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void UpdateEnvironmentState(float dt)
     {
         var env = EnvManager.Instance();
+        var draws = ShaderHook.RainDraws;
+        if (draws.Active != null || draws.Saving)
+            draws.Tick(new(CurrentTerritoryId, env == null ? -1 : env->ActiveWeather,
+                env == null ? float.NaN : env->EnvState.Rain, env == null ? float.NaN : env->TransitionProgress,
+                ShaderHook.Ssgi.HasRoofMap ? ShaderHook.Ssgi.RoofMissedFrames : -1, ShaderHook.RainBypass, ShaderHook.ToneExecImmCount));
         if (env == null)
         {
+            ShaderHook.Ssgi.SetTrial(null);
             RainProbe.Gap(dt);
             return;
         }
@@ -901,6 +924,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.ObjectMotionBlurEnabled = false;
             studioCompute.FroxelFogEnabled = false;
             studioCompute.LensRainAmount = 0f;
+            studioCompute.RainHaze = studioCompute.RainCurtain = 0f;
             studioCompute.SnowAccumulationAmount = 0f;
         }
 
@@ -918,6 +942,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             studioCompute.ObjectMotionBlurEnabled = false;
             studioCompute.FroxelFogEnabled = false;
             studioCompute.LensRainAmount = 0f;
+            studioCompute.RainHaze = studioCompute.RainCurtain = 0f;
             studioCompute.SnowAccumulationAmount = 0f;
             studioCompute.RigLight0ColInt = Vector4.Zero;
             studioCompute.RigLight1ColInt = Vector4.Zero;
@@ -1098,6 +1123,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         _commandManager.RemoveHandler(CommandName);
 
         _windowSystem.RemoveAllWindows();
+        ShaderHook.Ssgi.SetTrial(null);
+        ShaderHook.RainDraws.Stop();
         ShaderHook.Dispose();
     }
 }

@@ -22,15 +22,33 @@ cbuffer SsrParams : register(b1)
     float  DryMaterialStrength;  // 0..1.5 dry metallic/marble/water reflection intensity
     float  HasMaterialTex;       // >0.5 when FF14 t4 MaterialTex is bound at t3
     float  HasAlbedoTex;         // >0.5 when FF14 t5 AlbedoTex is bound at t4
-    float  AutoRainRoofAware;    // >0.5 = modulate automatic rain puddles with FF14 native roof-occluded wetness (t4.a)
+    float  AutoRainRoofAware;    // >0.5 = modulate automatic rain puddles with paired RoofMap + FF14 native wetness (t4.a)
     float  HasShaderTypeTable;   // >0.5 = FF14 t2 g_ShaderTypeParameter + cb3 g_LightDrawParam bound
     float  ElapsedTime;          // r16 smooth animation clock (seconds) for live raindrop ripples
     float  RippleStrength;       // r16 0..1.5 animated concentric raindrop puddle ripples + eave splash zone
+    float  HasRoofMap;           // r18 >0.5 when paired FF14 weather.shpk 3D RoofMap (t6 + b4 + b5) is bound
+    float  RoofUsesPrevCamera;   // r18 >0.5 when paired RoofMap uses PrevCamera (b3)
+    float2 SsrPad;
 }
 
 cbuffer LightDrawParam : register(b2)
 {
     float4 LightDrawCtrl; // .x selects t3.a vs t4.r for MaterialShaderTypeID
+}
+
+cbuffer PrevCamera : register(b3)
+{
+    float4 prevCam[22];
+}
+
+cbuffer RoofMatrixCb : register(b4)
+{
+    float4 RoofMatrix[4];
+}
+
+cbuffer RoofMatParamCb : register(b5)
+{
+    float4 RoofMatParam[4];
 }
 
 struct Ff14ShaderTypeParam
@@ -57,6 +75,7 @@ Texture2D<float4> NormalTex   : register(t2);
 Texture2D<float4> MaterialTex : register(t3); // FF14 g_SamplerGBuffer1 (r=matIdB, g=roughness, b=shared Metal/SSS, a=wetness)
 Texture2D<float4> AlbedoTex   : register(t4); // FF14 g_SamplerGBuffer2 (rgb=unlit albedo)
 StructuredBuffer<Ff14ShaderTypeParam> ShaderTypeTable : register(t5); // FF14 t2 g_ShaderTypeParameter (stride 128B)
+Texture2D<float4> RoofMapTex  : register(t6); // r18 paired FF14 weather.shpk top-down RoofMap
 SamplerState LinearClamp      : register(s0);
 
 RWTexture2D<float4> OutSsr    : register(u0); // rgb = reflected linear HDR, a = reflection blend [0..1]
@@ -155,6 +174,76 @@ float InterleavedGradientNoise(float2 pos)
     return frac(52.9829189 * frac(dot(pos, float2(0.06711056, 0.00583715))));
 }
 
+bool WorldToRoofCoordSsr(float3 wp, out float3 rCoord)
+{
+    float4 w4 = float4(wp, 1.0);
+    float3 vp = (RoofUsesPrevCamera > 0.5)
+        ? float3(dot(prevCam[0], w4), dot(prevCam[1], w4), dot(prevCam[2], w4))
+        : float3(dot(camera[0], w4), dot(camera[1], w4), dot(camera[2], w4));
+    float4 camV = float4(vp, 1.0);
+    float4 rc = float4(
+        dot(RoofMatrix[0], camV),
+        dot(RoofMatrix[1], camV),
+        dot(RoofMatrix[2], camV),
+        dot(RoofMatrix[3], camV));
+    if (abs(rc.w) <= 1e-5)
+    {
+        rCoord = 0.0;
+        return false;
+    }
+    rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
+    return all(rCoord.xy > 0.02) && all(rCoord.xy < 0.98);
+}
+
+bool SampleRoofOpenSsr(float3 pos, out float openSky)
+{
+    float3 rc;
+    if (!WorldToRoofCoordSsr(pos, rc))
+    {
+        openSky = 0.0;
+        return false;
+    }
+    float2 r = clamp(RoofMapTex.SampleLevel(LinearClamp, rc.xy, 0.0).xy, 0.0001, 0.9999);
+    float2 decoded = 0.5 - log2(1.0 / r - 1.0) * 0.069315;
+    float2 weights = RoofMatParam[3].xy;
+    float z = dot(weights, weights) > 1e-4 ? dot(weights, decoded) : decoded.x;
+    openSky = smoothstep(-0.002, 0.008, z - rc.z);
+    return true;
+}
+
+// 5-tap geometric shelter check: strictly 0.0 inside covered porches (>0.42m from eave),
+// smooth splash transition right at the drip line, 1.0 outdoors.
+bool ComputeRoofShelterOpenness(float3 worldPos, out float openness)
+{
+    openness = 0.0;
+    if (HasRoofMap <= 0.5)
+        return false;
+    float3 probe = worldPos + float3(0.0, 0.08, 0.0);
+    float cOpen;
+    if (!SampleRoofOpenSsr(probe, cOpen))
+        return false;
+
+    float sum = cOpen * 2.0;
+    float wSum = 2.0;
+    static const float2 Off4[4] = {
+        float2(0.42, 0.0), float2(-0.42, 0.0),
+        float2(0.0, 0.42), float2(0.0, -0.42)
+    };
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        float o;
+        if (SampleRoofOpenSsr(probe + float3(Off4[i].x, 0.0, Off4[i].y), o))
+        {
+            sum += o;
+            wSum += 1.0;
+        }
+    }
+    float avg = sum / wSum;
+    // Require genuine open-sky reach so deep covered wooden porches stay 100% dry.
+    openness = smoothstep(0.08, 0.88, avg);
+    return true;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
@@ -225,32 +314,43 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Real rain puddles only pool on level/flat ground (slope < ~15°), never on sloped flowerbeds or hills!
     float surfaceMask = (GroundOnly > 0.5) ? smoothstep(0.91, 0.975, worldNormal.y) : 1.0;
 
-    // 1. Dry material reflections (PBR energy-conserving: true metals & very smooth marble/water/lacquer; subtle satin on wood).
+    float3 viewPos = ReconstructViewPos(uv, centerDepth);
+    float3 worldPos = ViewToWorldPos(viewPos);
+
+    // 1. Dry material reflections (PBR energy-conserving: true metals & polished marble/lacquer; no mirror sheen on rough wood planks).
     float dryMask = 0.0;
     if (useMat && DryMaterialStrength > 0.001)
     {
-        float smoothMask = pow(saturate((0.38 - roughness) / 0.32), 1.5);
+        float smoothMask = pow(saturate((0.26 - roughness) / 0.22), 1.75);
         float metalMask = specMetal * saturate((0.68 - roughness) / 0.42);
         // Energy conservation: rougher surfaces scatter light widely and never reflect like 100% mirrors at grazing edges.
         float roughEnergy = (1.0 - saturate(roughness));
         roughEnergy *= roughEnergy;
-        dryMask = max(smoothMask * 0.72, metalMask) * lerp(roughEnergy, 1.0, specMetal * 0.5) *
+        dryMask = max(smoothMask * 0.65, metalMask) * lerp(roughEnergy, 1.0, specMetal * 0.5) *
                   (1.0 - skinOrHairMask) * (1.0 - grassReject) * saturate(DryMaterialStrength);
     }
 
-    // 2. Rain / wet ground reflections (with roof-aware native wetness and grass/skin/hair rejection).
+    // 2. Rain / wet ground reflections (strictly upper-bounded by Wetness; zero 10% under-roof leak; geometric RoofMap shelter).
     float wetBase = saturate(Wetness) * surfaceMask;
-    if (useMat)
+    float roofOpen = 1.0;
+    bool hasGeometricRoof = false;
+    if (wetBase > 0.001 && AutoRainRoofAware > 0.5)
     {
-        if (AutoRainRoofAware > 0.5)
+        hasGeometricRoof = ComputeRoofShelterOpenness(worldPos, roofOpen);
+        if (hasGeometricRoof)
         {
-            // Outdoors in rain: nativeWet is high; under eaves/roofs: nativeWet drops to 0.
-            wetBase *= lerp(0.10, 1.0, nativeWet);
+            // Under covered porches (roofOpen == 0), wetBase drops strictly to 0 even if mat.a has non-wetness data!
+            float matFactor = useMat ? lerp(0.32, 1.0, nativeWet) : 1.0;
+            wetBase *= roofOpen * matFactor;
         }
-        else if (nativeWet > 0.05)
+        else if (useMat)
         {
-            wetBase = max(wetBase, nativeWet * surfaceMask * 0.85);
+            // Fallback outside RoofMap bounds: zero under-roof floor (no 10% leak!).
+            wetBase *= smoothstep(0.06, 0.90, nativeWet);
         }
+    }
+    if (useMat && wetBase > 0.001)
+    {
         // Porous matte soil / flowerbeds / foliage (roughness > 0.84) absorb water instead of forming floating mirror puddles.
         float porousReject = smoothstep(0.83, 0.94, roughness);
         wetBase *= (1.0 - skinOrHairMask) * (1.0 - grassReject * 0.92) * (1.0 - porousReject * 0.85);
@@ -261,9 +361,6 @@ void main(uint3 tid : SV_DispatchThreadID)
         OutSsr[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
-
-    float3 viewPos = ReconstructViewPos(uv, centerDepth);
-    float3 worldPos = ViewToWorldPos(viewPos);
 
     // World-locked organic puddles: depressions & stone cracks fill first, linking into mirror pools in heavy rain.
     float puddle = (GroundOnly > 0.5) ? PuddleNoise(worldPos.xz, saturate(Wetness)) : 1.0;
@@ -277,9 +374,12 @@ void main(uint3 tid : SV_DispatchThreadID)
     float rippleCrestGlow = 0.0;
     if (RippleStrength > 0.01 && wetBlend > 0.06 && worldNormal.y > 0.75)
     {
-        float openSkyRain = useMat ? saturate(nativeWet * 1.15) : saturate(Wetness);
-        // Eave transition band (0.15 < nativeWet < 0.75) gets extra heavy splashing drips!
-        float eaveSplash = useMat ? (smoothstep(0.12, 0.38, nativeWet) * smoothstep(0.85, 0.48, nativeWet)) : 0.0;
+        float shelterMetric = hasGeometricRoof ? roofOpen : (useMat ? saturate(nativeWet * 1.15) : saturate(Wetness));
+        float openSkyRain = saturate(shelterMetric * 1.12);
+        // Eave transition band gets extra heavy splashing drips!
+        float eaveSplash = (hasGeometricRoof || useMat)
+            ? (smoothstep(0.10, 0.36, shelterMetric) * smoothstep(0.86, 0.48, shelterMetric))
+            : 0.0;
         float ripAmp = saturate(RippleStrength) * openSkyRain * saturate(wetBlend * 1.5) * (0.14 + 0.12 * eaveSplash);
         if (ripAmp > 0.001)
         {
@@ -376,18 +476,37 @@ void main(uint3 tid : SV_DispatchThreadID)
                 }
             }
 
-            // Roughness-modulated reflection softness (crisp mirrors on puddles/chrome, soft sheen on brushed metal/marble).
-            float blurPx = saturate(effRoughness * 1.4) * 3.0;
+            // Roughness-modulated GGX lobe softness: crisp mirrors on true puddles/chrome, wide IGN-rotated disk blur on semi-rough surfaces
+            // so wooden floorboards and damp stone never form sharp white character cutouts!
+            float coneSpread = saturate((effRoughness - 0.05) * 1.85);
+            float blurPx = coneSpread * coneSpread * 8.5;
             float2 bOff = InvHalfRes * blurPx;
             float3 s0 = max(HdrSceneTex.SampleLevel(LinearClamp, refinedUV, 0.0).rgb, 0.0);
             float3 sampleLin = s0 * s0;
-            if (blurPx > 0.35)
+            if (blurPx > 0.30)
             {
-                float3 s1 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV + float2(bOff.x, 0.0)), 0.0).rgb, 0.0);
-                float3 s2 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV - float2(bOff.x, 0.0)), 0.0).rgb, 0.0);
-                float3 s3 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV + float2(0.0, bOff.y)), 0.0).rgb, 0.0);
-                float3 s4 = max(HdrSceneTex.SampleLevel(LinearClamp, saturate(refinedUV - float2(0.0, bOff.y)), 0.0).rgb, 0.0);
-                sampleLin = sampleLin * 0.40 + (s1 * s1 + s2 * s2 + s3 * s3 + s4 * s4) * 0.15;
+                float ang = ign * 6.2831853;
+                float ca = cos(ang), sa = sin(ang);
+                float2x2 rot = float2x2(ca, -sa, sa, ca);
+                static const float2 Disk6[6] = {
+                    float2( 0.55,  0.00), float2(-0.55,  0.00),
+                    float2( 0.28,  0.86), float2(-0.28, -0.86),
+                    float2(-0.86,  0.48), float2( 0.86, -0.48)
+                };
+                float3 acc = sampleLin * 0.22;
+                float wAcc = 0.22;
+                [unroll] for (int k = 0; k < 6; ++k)
+                {
+                    float2 tapUv = saturate(refinedUV + mul(rot, Disk6[k]) * bOff);
+                    float3 sk = max(HdrSceneTex.SampleLevel(LinearClamp, tapUv, 0.0).rgb, 0.0);
+                    float3 skLin = sk * sk;
+                    // Softly compress single-pixel bright specular/rain-streak fireflies on rough lobes.
+                    float skLuma = dot(skLin, float3(0.2126, 0.7152, 0.0722));
+                    float wTap = 1.0 / (1.0 + coneSpread * skLuma * 0.55);
+                    acc += skLin * wTap;
+                    wAcc += wTap;
+                }
+                sampleLin = acc / max(wAcc, 1e-4);
             }
             // Tint dry metallic reflections gently with surface albedo (e.g. gold archways & brass buckles).
             if (useMat && HasAlbedoTex > 0.5 && specMetal > 0.35)
@@ -399,9 +518,11 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (luma > 5.0)
                 sampleLin *= (5.0 / luma);
 
+            // Attenuate coherent image-forming reflection weight as roughness increases (rough surfaces scatter diffuse energy).
+            float roughCoherence = 1.0 - 0.68 * smoothstep(0.14, 0.48, effRoughness);
             float2 edge2 = saturate(min(refinedUV, 1.0 - refinedUV) * 10.0);
             hitColor = sampleLin;
-            hitFound = edge2.x * edge2.y * saturate(1.0 - t * 0.75);
+            hitFound = edge2.x * edge2.y * saturate(1.0 - t * 0.75) * roughCoherence;
             break;
         }
 

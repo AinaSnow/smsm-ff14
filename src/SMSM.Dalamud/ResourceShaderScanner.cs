@@ -85,6 +85,7 @@ public sealed unsafe class ResourceShaderScanner
 
     public ScanSummary ScanLoadedShaders(Dx11ShaderHook hook, bool allowPathFallback = false)
     {
+        hook.SetRainPair(0, 0);
         var visited = 0;
         var shcdCount = 0;
         var shpkCount = 0;
@@ -261,7 +262,7 @@ public sealed unsafe class ResourceShaderScanner
                     7 or 11 => (2u, 2u),
                     _ => (0u, 1u),
                 };
-                if (hook.RegisterWeatherRoofPixelShader((nint)wps->DirectXObject, srvSlot, matSlot))
+                if (hook.RegisterWeatherRoofPixelShader((nint)wps->DirectXObject, srvSlot, matSlot, i))
                     roofPsCount++;
             }
 
@@ -278,8 +279,31 @@ public sealed unsafe class ResourceShaderScanner
                     1 or 2 or 4 or 5 => 3u,
                     _ => 4u,
                 };
-                if (hook.RegisterWeatherRoofVertexShader((nint)wvs->DirectXObject, vsRoofSlot))
+                if (hook.RegisterWeatherRoofVertexShader((nint)wvs->DirectXObject, vsRoofSlot, v))
                     roofVsCount++;
+            }
+            // R1 is opt-in and restricted to the package audited in the Yanxia trace.
+            if (psCount == 12 && vsCount == 8 &&
+                pkg->PixelShaders.Vector[0].Value != null && pkg->VertexShaders.Vector[0].Value != null)
+            {
+                try
+                {
+                    var data = _dataManager.GetFile(fileName)?.Data;
+                    if (data != null && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)) == RainTrial.PackageSha)
+                    {
+                        var ps1Ptr = pkg->PixelShaders.Vector[1].Value != null
+                            ? (nint)pkg->PixelShaders.Vector[1].Value->DirectXObject
+                            : 0;
+                        hook.SetRainPair((nint)pkg->PixelShaders.Vector[0].Value->DirectXObject,
+                            (nint)pkg->VertexShaders.Vector[0].Value->DirectXObject,
+                            ps1Ptr);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    hook.SetRainPair(0, 0);
+                    _log.Warning(ex, "[SMSM] R1 package verification failed, retaining native rain.");
+                }
             }
             if (roofPsCount > 0 || roofVsCount > 0)
                 _log.Information($"[SMSM] Registered r16 native 3D Roof Map observer (weather.shpk: ps={roofPsCount}, vs={roofVsCount})");

@@ -4,6 +4,83 @@ internal static class R18Regression
 {
     public static void Run(Action<bool, string> check)
     {
+        var native = new RainTrial(RainTrialMode.Native, 7, 500);
+        var hidden = new RainTrial(RainTrialMode.Hidden, 8, 500);
+        var custom = new RainTrial(RainTrialMode.Custom, 8, 500);
+        check(!native.CanHide(501) && hidden.CanHide(501) && !custom.CanHide(501), "R1 cold start passes native until custom ready");
+        check(!hidden.Valid(501, 7) && !hidden.Valid(501, 2) && !hidden.CanHide(15500) &&
+            !new RainTrial(RainTrialMode.Hidden, 3, 500).CanHide(501), "R1 weather and timeout gates");
+        custom.MarkCustom(510);
+        check(custom.CanHide(590) && !custom.CanHide(591), "R1 stale custom falls back");
+        var trialSettings = new StudioAtmoSettings { RainCurtain = .65f, RainHaze = .9f, EaveDripDebug = true, EaveDripAmount = .8f };
+        var local = trialSettings;
+        custom.Apply(ref local);
+        check(local.RainCurtain == 1 && local.RainHaze == 0 && !local.EaveDripDebug && trialSettings.RainCurtain == .65f, "R1 custom override stays local");
+        hidden.Apply(ref local);
+        check(local.RainCurtain == 0 && local.EaveDripAmount == 0, "R1 isolation no added streaks or runoff");
+        var layered = new RainTrial(RainTrialMode.Layered, 8, 500);
+        var lightRain = new RainTrial(RainTrialMode.Layered, 7, 500);
+        var windInput = new StudioAtmoSettings { EaveWindXZ = new(.5f, -.2f), LayerRain = .5f };
+        var heavy = windInput;
+        var light = windInput;
+        layered.Apply(ref heavy, 510);
+        lightRain.Apply(ref light, 510);
+        check(heavy.RainCurtain > light.RainCurtain && light.RainCurtain > 0 && heavy.RainHaze == 0 &&
+            heavy.LayerTime > 1 && heavy.LayerOffset == default, "R2 weather density and first frame");
+        heavy = windInput;
+        layered.Apply(ref heavy, 530);
+        check(heavy.LayerOffset.X > 0 && heavy.LayerOffset.Y < 0 && heavy.LayerOffset.Length() < .1f, "R2 continuous wind transport");
+        var secondPass = windInput;
+        layered.Apply(ref secondPass, 530);
+        check(secondPass.LayerOffset == heavy.LayerOffset, "R2 duplicate pass does not advance wind");
+        var gustTrial = new RainTrial(RainTrialMode.Layered, 8, 1000);
+        float peak = 0;
+        for (int ms = 0; ms < 30000; ms += 16)
+        {
+            var windFrame = new StudioAtmoSettings { EaveWindXZ = new(1, 1) };
+            gustTrial.Apply(ref windFrame, 1000 + ms);
+            peak = Math.Max(peak, 4 * windFrame.EaveWindXZ.Length());
+        }
+        check(peak is > 1.35f and <= 1.40001f, "R2.1 gust magnitude capped even for diagonal wind");
+        check(!layered.CanHide(530) && layered.Alive(30499) && !layered.Alive(30500), "R2 cold and timeout gates");
+        layered.MarkCustom(530);
+        check(layered.CanHide(531) && !layered.CanHide(611), "R2 retains stale-frame fallback");
+        custom.Apply(ref heavy);
+        check(heavy.LayerTime == 0 && heavy.LayerOffset == default && heavy.RainCurtain == 1, "R2 return to C baseline");
+        var signature = new RainDrawProbe.State(0,2,1,10,0,45,15,1,5,6,0,0,0,256,87);
+        check(RainTrial.Matches(signature) && !RainTrial.Matches(signature with { RtMask = 3 }) &&
+            !RainTrial.Matches(signature with { DepthWrite = 1 }) && !RainTrial.Matches(signature with { Stencil = 1 }) &&
+            !RainTrial.Matches(signature with { Vs = 1 }) && !RainTrial.Matches(signature with { RoofWidth = 128 }),
+            "R1 rejects MRT, depth, stencil, unknown VS and roof mismatch");
+        check(RainTrial.CountMatches(1200) && RainTrial.CountMatches(2000) && !RainTrial.CountMatches(1198) &&
+            !RainTrial.CountMatches(1201) && !RainTrial.CountMatches(2002), "R1 measured line list range only");
+        var r0 = new RainDrawProbe.Session();
+        r0.Tick(new(614, 1, 0, 1, -1, false));
+        r0.Tick(new(614, 8, 0.125f, 1, 0, false, 9));
+        r0.Bind(101, 0, 127);
+        r0.Bind(202, 1, 15);
+        check(r0.Bound(101, out var binding) && binding.Ps == 0, "R0 context bindings independent");
+        r0.Record(binding, true, 12, 6, 1, -1, default, 10);
+        check(r0.Bound(101, out var again) && again == binding, "R0 binding survives first draw");
+        r0.Record(again, true, 12, 6, 1, -1, default, 10);
+        r0.Record(again, true, 39, -1, -1, 32, default, 10);
+        r0.Bind(101, -1, 0);
+        check(!r0.Bound(101, out _), "R0 unbind clears attribution");
+        r0.Bound(202, out var deferred);
+        r0.Record(deferred, false, 20, 3, 4, -1, default);
+        r0.Close();
+        r0.Record(again, true, 12, 6, 1, -1, default);
+        check(r0.Calls == 4 && r0.Candidates == 3, "R0 excludes deferred hints and late callbacks");
+        using var output = new StringWriter();
+        r0.WriteCsv(output);
+        var csvRows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => x.Split(',')).ToArray();
+        check(csvRows.All(x => x.Length == 39) && csvRows.Any(x => x[2] == "1" && x[7] == "sample"),
+            "R0 fixed CSV schema and dry weather sample");
+        check(csvRows.Any(x => x[7] == "record_hint" && x[10] == "-1") &&
+            csvRows.Any(x => x[11] == "39" && x[12] == "-1" && x[14] == "32" && x[37] == "1"),
+            "R0 unknown VS and indirect arguments remain unknown");
+        check(csvRows.Skip(1).Sum(x => int.Parse(x[31])) == 2, "R0 repeated draws counted across draw types");
         check(RoofTemporalTracker.CanDrawEaves(true, RoofCameraPairing.CurrentCamera, 22, 0), "r18 current roof camera");
         check(RoofTemporalTracker.CanDrawEaves(true, RoofCameraPairing.PrevCamera, 22, 21), "r18 consecutive camera");
         check(!RoofTemporalTracker.CanDrawEaves(true, RoofCameraPairing.PrevCamera, 22, 20), "r18 stale camera rejected");
@@ -50,7 +127,7 @@ internal static class R18Regression
         // P2: Rain-stop sequence: air rain stops first -> eave drainage stops second -> ground dries last.
         var wt = new WeatherStateTracker();
         for (int i = 0; i < 600; i++) wt.Update(8, 1f / 60f); // 10s of Showers
-        check(wt.LiveRainPrecipitation > 0.99f && wt.LiveEaveDrainage > 0.99f && wt.LiveRainWetness > 0.99f,
+        check(wt.LiveRainPrecipitation > 0.99f && wt.LiveEaveDrainage is > 0.55f and < 1f && wt.LiveRainWetness > 0.99f,
             "r18 rain builds precip, eave drainage, and ground wetness");
         check(wt.LiveDynamicRainIntensity is >= 0.50f and <= 1.0f && wt.LiveWindXZ.Length() > 0.2f,
             "r18 showers drive dynamic rain and live wind");
@@ -86,21 +163,134 @@ internal static class R18Regression
         check(studioDrain.EaveDripAmount > 0.3f && studioDrain.EaveStreamRatio == 0f && studioDrain.EaveWindXZ.X > 0.35f,
             "r18 post-rain drainage drives lingering drips without continuous curtains");
 
-        // P3: O(1) inverse-kinematics multi-drop flight covers 2m, 5m, 10m drops cleanly with zero mid-air cutoff & pinned wind anchor
-        const float grav = 9.0f;
-        const float emitInterval = 0.55f;
-        const float tCling = 0.22f;
-        foreach (float dropSpan in new[] { 2f, 5f, 10f })
+        foreach (byte weather in new byte[] { 7, 8, 10 })
         {
-            float tFallTotal = MathF.Sqrt(2f * dropSpan / grav);
-            float tAtBottom = MathF.Sqrt(2f * MathF.Max(dropSpan - 0.04f, 0f) / grav);
-            check(tAtBottom <= tFallTotal + 0.03f, $"r18 drop spans full {dropSpan}m without mid-air cutoff");
-            float windAtEave = Math.Clamp(0.6f * 0.16f * 0f * 0f, -0.18f, 0.18f);
-            float windAtGround = Math.Clamp(0.6f * 0.16f * tFallTotal * tFallTotal, -0.18f, 0.18f);
-            check(windAtEave == 0f && windAtGround > 0.02f, $"r18 parabolic wind pinned at eave and grows downward ({dropSpan}m)");
-            int simultaneous = (int)MathF.Floor(tFallTotal / emitInterval);
-            if (dropSpan >= 5f)
-                check(simultaneous >= 1 && tCling > 0f, $"r18 tall {dropSpan}m eave supports multiple simultaneous drops");
+            var state = new WeatherStateTracker();
+            float low = 2, high = 0, minFlow = 2, maxFlow = 0;
+            for (int i = 0; i < 305 * 60; ++i)
+            {
+                state.Update(weather, 1f / 60);
+                if (i < 300 || i % 6 != 0) continue;
+                IniParamsBuffer.FromConfiguration(cfg, SceneMode.Normal, state.LiveRainWetness, null,
+                    out _, out _, out _, out var settings, out _, out _, out _,
+                    liveRainPrecipitation: state.LiveRainPrecipitation, liveEaveDrainage: state.LiveEaveDrainage,
+                    liveDynamicRain: state.LiveDynamicRainIntensity, liveWindXZ: state.LiveWindXZ);
+                low = Math.Min(low, settings.EaveDripAmount);
+                high = Math.Max(high, settings.EaveDripAmount);
+                minFlow = Math.Min(minFlow, settings.EaveStreamRatio);
+                maxFlow = Math.Max(maxFlow, settings.EaveStreamRatio);
+            }
+            check(high - low > 0.2f && low >= 0 && high <= 1, $"r18 weather {weather} output {low:F3}..{high:F3}");
+            check(maxFlow - minFlow > 0.2f, $"r18 weather {weather} stream {minFlow:F3}..{maxFlow:F3}");
         }
+
+        var haze = new Configuration { Enabled = true, SsrManualWetness = 1f };
+        float HazeAmount(float air, float rain, SceneMode mode = SceneMode.Normal)
+        {
+            IniParamsBuffer.FromConfiguration(haze, mode, 1, null, out _, out _, out _, out var studio,
+                out _, out _, out _, liveRainPrecipitation: air, liveDynamicRain: rain);
+            return studio.RainHaze;
+        }
+        check(HazeAmount(1, 1) == 0, "r18 rain haze requires opt-in");
+        haze.RainHazeEnabled = true;
+        check(HazeAmount(0, 0) == 0 && HazeAmount(0, 1) == 0, "r18 manual wetness and dry air cannot cause haze");
+        check(HazeAmount(1, .2f) < HazeAmount(1, .9f) && HazeAmount(1, .2f) > 0,
+            "r18 rain haze responds without eave FX");
+        check(new StudioAtmoSettings { RainHaze = .1f }.AnyActive, "r18 haze alone requests Studio");
+        haze.EnableAutoProfiles = true;
+        haze.AutoBypassInDuty = false;
+        haze.AutoDisableSsgiInDuty = true;
+        check(HazeAmount(1, 1, SceneMode.Duty) == 0, "r18 reduced duty disables haze");
+        haze.Enabled = false;
+        check(HazeAmount(1, 1) == 0, "r18 master disable stops haze");
+
+        float Curtain(float air, float rain, SceneMode mode = SceneMode.Normal)
+        {
+            IniParamsBuffer.FromConfiguration(haze, mode, 1, null, out _, out _, out _, out var studio,
+                out _, out _, out _, liveRainPrecipitation: air, liveDynamicRain: rain);
+            return studio.RainCurtain;
+        }
+        check(Curtain(1, 1) == 0, "r18 master disable stops curtain");
+        haze.Enabled = true;
+        haze.RainHazeStrength = 0;
+        check(Curtain(1, .8f) > 0 && HazeAmount(1, .8f) == 0 && new StudioAtmoSettings { RainCurtain = .5f }.AnyActive,
+            "r18 streaks work without haze or eaves");
+        check(Curtain(0, 1) == 0 && Curtain(1, 1, SceneMode.Duty) == 0, "r18 dry air and duty disable curtain");
+        haze.RainCurtainStrength = 0;
+        haze.RainHazeStrength = .75f;
+        check(Curtain(1, 1) == 0 && HazeAmount(1, 1) > 0, "r18 fog alone works");
+        haze.RainCurtainStrength = 1;
+        haze.RainHazeEnabled = false;
+        check(Curtain(1, 1) == 0, "r18 curtain requires opt-in");
+
+        var brief = new WeatherStateTracker();
+        for (int i = 0; i < 30; i++) brief.Update(7, 1f / 60);
+        check(brief.LiveEaveDrainage is > 0 and < 0.10f, "r18 half-second drizzle does not fill the roof");
+        for (int i = 0; i < 60; i++) brief.Update(1, 1f / 60);
+        check(brief.LiveEaveDrainage == 0, "r18 brief drizzle finishes draining");
+
+        // Conservative wind bound for emitter centres at the near and far DDA limits.
+        foreach (float span in new[] { 2f, 5f, 10f, 22f })
+        {
+            bool contained = true;
+            for (int i = 0; i <= 1023; ++i)
+            {
+                float margin = 0.42f * (0.5f - Math.Abs((i / 1023f - 0.5f) * 0.64f));
+                foreach (float wind in new[] { -1f, -0.30f, 0.30f, 1f })
+                {
+                    float reach = Math.Clamp(margin - 0.026f, 0f, 0.18f);
+                    float shift = Math.Clamp(wind * 0.11f * 2f * (span - 0.03f) / 5.4f, -reach, reach);
+                    contained &= Math.Abs(shift) + 0.025f <= margin && shift * wind > 0;
+                }
+            }
+            check(contained, $"r18 wind respects grid margin for {span}m");
+        }
+
+        // Reference replay of the shader's fixed per-emitter clock, including overlapping drops.
+        foreach (float span in new[] { 2f, 5f, 10f })
+        {
+            bool ok = true;
+            foreach (float emit in new[] { 0.62f, 1.05f, 1.48f })
+            foreach (int fps in new[] { 60, 120 })
+            {
+                const float gravity = 5.4f, phase = 0.35f, cling = 0.36f;
+                float flight = MathF.Sqrt(2f * (span - 0.03f) / gravity);
+                float birth = (1000 - phase) * emit + cling;
+                float last = 0;
+                for (int i = 1; i < flight * fps; i++)
+                {
+                    float now = birth + (float)i / fps;
+                    float y = 0.03f + 0.5f * gravity * (now - birth) * (now - birth);
+                    float t = MathF.Sqrt(2f * (y - 0.03f) / gravity);
+                    float k = MathF.Round((now - t - cling) / emit + phase);
+                    ok &= k == 1000 && y > last && y <= span;
+                    last = y;
+                }
+                float hit = MathF.Floor((birth + flight + 0.01f - flight - cling) / emit + phase);
+                ok &= hit == 1000;
+            }
+            check(ok, $"r18 fixed event identity from release to splash {span}m");
+        }
+
+        // R2.2: PS1 DoF variant signature & E-mode (Complete porch experience) checks.
+        var dofSig = new RainDrawProbe.State(0, 2, 3, 10, 61, 45, 15, 1, 5, 6, 0, 0, 0, 256, 87);
+        check(RainTrial.MatchesDof(dofSig) && !RainTrial.Matches(dofSig) &&
+            !RainTrial.MatchesDof(dofSig with { Rt1 = 0 }) &&
+            !RainTrial.MatchesDof(dofSig with { DepthWrite = 1 }) &&
+            !RainTrial.MatchesDof(dofSig with { Stencil = 1 }) &&
+            !RainTrial.MatchesDof(dofSig with { Vs = 1 }) &&
+            !RainTrial.MatchesDof(dofSig with { RoofWidth = 128 }),
+            "R2.2 PS1 DoF variant strict signature check");
+
+        var complete = new RainTrial(RainTrialMode.Complete, 10, 2000);
+        check(complete.Label == "E" && complete.UsesCustom && !complete.CanHide(2010) &&
+            complete.Alive(46999) && !complete.Alive(47000) && complete.Valid(2100, 10) && !complete.Valid(2100, 8),
+            "R2.2 E-mode 45s thunderstorm and cold-start gates");
+        var porchCfg = new StudioAtmoSettings { EaveWindXZ = new(0.6f, 0.2f), LayerRain = 0.7f, EaveDripAmount = 0.9f };
+        complete.Apply(ref porchCfg, 2020);
+        check(porchCfg.LayerTime > 1f && porchCfg.RainCurtain > 0.35f && porchCfg.EaveDripAmount >= 0.9f && porchCfg.RainHaze > 0.08f,
+            "R2.2 E-mode combines 3D layered rain, eave drips, and courtyard veil");
+        complete.MarkCustom(2020);
+        check(complete.CanHide(2090) && !complete.CanHide(2101), "R2.2 E-mode 80ms stale fallback");
     }
 }

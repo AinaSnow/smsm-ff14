@@ -1,0 +1,102 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>听檐 · SMSM 风雨概念预览</title>
+<style>
+body{margin:0;background:#08131a;color:#dbe4e4;font:14px system-ui;display:grid;place-content:center;min-height:100vh}
+main{width:min(96vw,1280px)}canvas{width:100%;display:block;border-radius:4px}header,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,footer{padding:18px 0;justify-content:space-between}b{font:26px serif;letter-spacing:.18em}small{color:#94aaaf;letter-spacing:.08em}button{color:inherit;border:1px solid #34505b;background:transparent;padding:9px 16px;border-radius:30px;cursor:pointer}button[aria-pressed=true]{color:#18262a;background:#ffdaa1}button:hover{border-color:#ffdaa1}
+</style><main><header><b>听檐</b><small>SMSM　/　R18　　雨夜氛围概念稿　·　独立绘制</small></header>
+<canvas width="1280" height="720" aria-label="从木廊下看向雨中的灯笼、远山和庭院水面"></canvas>
+<footer><nav><button>疏雨</button><button>骤雨</button><button>雨歇</button><button>循环</button></nav><small id="read"></small><button id="pause">暂停</button></footer></main>
+<script>
+const canvas=document.querySelector('canvas'),bg=document.createElement('canvas'),W=1280,H=720
+bg.width=W;bg.height=H
+let c=bg.getContext('2d'),seed=85
+const R=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296), sin=Math.sin, tau=2*Math.PI
+function box(x,y,w,h,f){c.fillStyle=f;c.fillRect(x,y,w,h)}
+function line(x,y,u,v,f,w=1){c.beginPath();c.strokeStyle=f;c.lineWidth=w;c.moveTo(x,y);c.lineTo(u,v);c.stroke()}
+function oval(x,y,w,h,f,edge=false){c.beginPath();c.ellipse(x,y,w,h,0,0,tau);if(edge){c.strokeStyle=f;c.lineWidth=1;c.stroke()}else{c.fillStyle=f;c.fill()}}
+function glow(x,y,r,color){let g=c.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,color);g.addColorStop(1,'transparent');box(x-r,y-r,r*2,r*2,g)}
+function grad(y,h,a,b){let g=c.createLinearGradient(0,y,0,y+h);g.addColorStop(0,a);g.addColorStop(1,b);return g}
+box(0,0,W,H,grad(0,450,'#203643','#99b8bf'))
+for(let j=0;j<4;j++)for(let x=0;x<W;x++){
+ let y=207+53*j+50*sin(x/130+j)+26*sin(x/57+j)+9*sin(x/14)+R()*(5+5*j)
+ box(x,y,1,500,['#698993','#50717e','#345360','#233e49'][j])}
+box(0,265,W,252,grad(265,240,'#88baca00','#96bcceac'))
+function tree(x,y,h,f){line(x,y,x-8,y-h,f,h*.04);for(let i=1;i<32;i++){let a=R()*2-1,v=y-h*(.4+i/55),u=x+a*h*.34*(1-i/43);line(x-6,v+26,u,v,f,4);for(let n=0;n<58;n++){let k=R()*tau,r=R()*h*.13;oval(u+r*Math.cos(k),v+.4*r*sin(k),R()*10+2,R()*6+1,f)}}}
+for(let i=0;i<16;i++)tree(R()*W,500,85+R()*136,'#294754')
+function house(x,y,w,h){
+ box(x,y,w,h,'#172932')
+ for(let i=x+10;i<x+w-15;i+=18){box(i,y+18,15,h*.56,R()<.22?'#986756':'#5b4941');for(let j=0;j<4;j++)box(i,y+26+j*h*.13,15,1,'#302c29')}
+ for(let i=x;i<x+w;i+=70)box(i,y,8,h,'#0e1d24')
+ for(let i=-24;i<w+24;i++){let a=Math.pow(Math.abs(i/w-.5)*1.82,5);box(x+i,y-48,1,54-38*a,'#132732');box(x+i,y-47,1,42-34*a,i%7==0?'#364d57':'#233a45');box(x+i,y-8-34*a,1,2,'#485962')}
+ line(x+50,y-48,x+w-50,y-48,'#14232b',7)
+}
+house(920,349,333,148);house(42,390,346,110)
+tree(272,500,342,'#122a33');tree(1230,510,381,'#112630')
+box(0,482,W,34,'#21333a');box(0,485,W,3,'#61727a')
+for(let x=0;x<W;x+=53)box(x,488,2,26,'#112329')
+box(0,513,W,207,grad(513,207,'#415d66','#0c202b'))
+for(let i=0;i<5600;i++)box(R()*W,514+R()*206,R()*23,1,R()<.6?'#9eb8bc19':'#00111c38')
+function lamp(x,y,r){
+ glow(x,y,6*r,'#ff903950');oval(x,y,r,r*1.28,'#d67b39');glow(x,y,r*1.35,'#fff2a8')
+ for(let i=-3;i<=3;i++)line(x-.92*r,y+i*r*.3,x+.92*r,y+i*r*.3,'#864c2e77')
+ for(let i of [-1,1])box(x-.56*r,y+i*1.22*r-2,r*1.12,5,'#211b19')
+}
+for(let x of [164,353,968,1104]){lamp(x,x<400?411:372,10)}
+for(let x of [420,854]){box(x-4,409,8,73,'#162126');box(x-14,449,28,6,'#1f2223');lamp(x,431,14);box(x-26,409,52,6,'#1e2328');for(let i=0;i<12;i++)box(x-25+i*1.6,409-i,50-i*3.2,1,'#18242b')}
+for(let i=0;i<30000;i++)box(R()*W,R()*H,1,1,'#cbebff0f')
+c=canvas.getContext('2d')
+let t=3,last=0,mode=3,paused=false,rain=.43,drain=.38,wind=0
+const drops=[],slots=[];let pts=Array.from({length:1700},()=>[R(),R(),R(),R()])
+const buttons=[...document.querySelectorAll('nav button')]
+function select(i){mode=i;buttons.forEach((b,k)=>b.setAttribute('aria-pressed',i==k))}
+buttons.forEach((b,i)=>b.onclick=()=>select(i));select(3)
+const pause=document.getElementById('pause'),read=document.getElementById('read');pause.onclick=()=>{paused=!paused;pause.textContent=paused?'继续':'暂停'}
+function frame(ms){
+ requestAnimationFrame(frame);let dt=Math.min((ms-last)/1000,.06);last=ms;if(paused)return;t+=dt
+ let phase=mode==3?Math.floor(t%28/10):mode
+ let target=[.24+.09*sin(t*1.4),.88+.10*sin(t*2),0][phase]
+ rain+=(target-rain)*(1-Math.exp(-dt*2.1));if(rain<.003)rain=0
+ drain=target?drain+(rain-drain)*(1-Math.exp(-dt*.76)):Math.max(0,drain-dt*.15)
+ wind=.012+rain*(.09+.072*sin(t*1.4)+.042*sin(t*2.6))
+ c.drawImage(bg,0,0)
+ for(let i=0;i<7;i++){let x=(i*238+t*35)%1700-210;glow(x,425+28*sin(i+t*.5),245,'rgba(146,188,202,'+rain*.31+')')}
+ for(let i=0;i<540;i++){let [a,b,d,q]=pts[i],x=[164,353,420,854,968,1104][i%6],y=515+b*204
+ box(x+(a-.5)*(14+b*82)+8*sin(45*b+t*2),y,2+q*19,1.4,'rgba(255,177,96,'+(.49*(1-b)*d*(.75+.25*sin(t*5+q*30)))+')')}
+ for(let i=0;i<pts.length;i++){
+ let [a,b,d,q]=pts[i];if(q>rain)continue
+ let y=((b+t*(.83+1.16*d))%1)*725,x=a*1470-180+wind*y
+ if(y<495+d*231)line(x,y,x+wind*(9+24*d),y+9+24*d,'rgba(204,235,253,'+(.05+.19*d)+')',.45+d*.55)
+ if(i<290){let age=(b+t*1.7)%1;oval(a*W,519+d*202,age*23,age*(1+3*d),'rgba(193,226,246,'+.36*(1-age)+')',true)}
+ }
+ for(let i=0;i<26;i++){
+ let [a,b,d,q]=pts[i+300],x=96+i*41+a*52,period=.62+.86*b,hang=.28+d*.16
+ let flow=i%4==1?Math.max(0,Math.min(1,(rain-.42-q*.37)*5)):0
+ if(flow){for(let k=0;k<48;k++){let y=88+12*k,xx=x+wind*k*k*.026+sin(k*.45-t*5)*.8;line(xx,y,xx+.1,y+13,'rgba(206,233,249,'+flow*(.3+.2*sin(t*9-k*.6))+')',1.55)}}
+ let n=Math.floor(t/period+q)
+ if(slots[i]!==n){
+    slots[i]=n
+    let chance=Math.min(1,drain*(.4+1.1*a))*(1-flow)
+    if(R()<chance)drops.push({x,start:(n-q)*period,hang,wind,size:.6+.5*d})
+ }
+ }
+ for(let j=drops.length-1;j>=0;j--){
+ let drop=drops[j],{x,start,hang,size}=drop,age=t-start,f=age-hang,land=Math.sqrt(571/470)
+ if(f<0){oval(x,87+6*age/hang,3.8*size,8*age/hang,'#c5deec9a');continue}
+ let y=90+470*f*f,xx=x+drop.wind*(y-90)*.52
+ if(f<land){
+ c.save();c.translate(xx,y);c.scale(size,size*(1+.42*f))
+ oval(0,0,3.6,7,'#1734498c');oval(0,0,3.6,7,'#c1dfed88',true);oval(-1,-3,1.25,2,'#e2faff');oval(1,4,1.6,1,'#b0d6ec')
+ c.restore()
+ }else if(f<land+.86){
+ let z=(f-land)/.86,hit=x+drop.wind*571*.52
+ oval(hit,661,1+z*64,1+z*8,'rgba(191,236,251,'+(.76*(1-z))+')',true)
+ if(z<.3)for(let k=-2;k<=2;k++)oval(hit+z*32*k,660-12*sin(z*10)*(1-.15*Math.abs(k)),1,1.8,'#c2e3eea6')
+ }else drops.splice(j,1)
+ }
+ box(0,0,W,89,grad(0,89,'#080f14','#251e1a'));box(0,68,W,19,'#0d1013');box(0,87,W,3,'#685041')
+ for(let x of [54,1178]){box(x,0,51,720,grad(0,720,'#0e1114','#251e1c'));box(x+48,0,3,720,'#593e2e')}
+ line(182,0,182,177,'#1b1716',3);lamp(182,183,36)
+ box(0,680,W,40,'#120f10');box(0,680,W,3,'#715345')
+ read.textContent=['疏雨','骤雨','雨歇'][phase]+'　雨势 '+Math.round(100*rain)+'%　檐下余水 '+Math.round(100*drain)+'%'
+}
+requestAnimationFrame(frame)
+</script></html>

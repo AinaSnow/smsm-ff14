@@ -94,7 +94,7 @@ public sealed class WeatherStateTracker
     /// <summary>Surface puddle wetness [0..1]: builds over ~4.5s in rain and evaporates slowly over ~9s after rain ends.</summary>
     public float LiveRainWetness { get; private set; }
 
-    /// <summary>r18 Roof eave drainage reserve [0..1]: builds ~3s in rain and drains ~5.5s after rain ends (stops after air rain, before ground dries).</summary>
+    /// <summary>r18 Roof eave drainage reserve [0..1]: tracks rain with lag and drains at 0.16/s after rain ends.</summary>
     public float LiveEaveDrainage { get; private set; }
 
     /// <summary>r18 Weather-differentiated dynamic rainfall intensity [0..1] (Rain 15-65%, Showers 55-100%, Thunderstorms 35-100%).</summary>
@@ -140,14 +140,6 @@ public sealed class WeatherStateTracker
             ? Math.Min(targetPrecip, LiveRainPrecipitation + precipStep)
             : Math.Max(targetPrecip, LiveRainPrecipitation - precipStep);
 
-        // r18 Roof eave drainage: builds ~3.0s (0.33/s), drains ~5.55s (0.18/s) after rain ends.
-        var targetDrain = IsRaining ? 1f : 0f;
-        var drainRate = IsRaining ? 0.33f : 0.18f;
-        var drainStep = Math.Clamp(clampedDt * drainRate, 0f, 0.10f);
-        LiveEaveDrainage = LiveEaveDrainage < targetDrain
-            ? Math.Min(targetDrain, LiveEaveDrainage + drainStep)
-            : Math.Max(targetDrain, LiveEaveDrainage - drainStep);
-
         // r18 Dynamic rain cadence & gusting wind vector (FPS-independent smooth filtering).
         var dynamicTarget = WindRainPreview.At(weatherId, _weatherClock);
         var dynRainTarget = Math.Clamp(dynamicTarget.Rain, 0f, 1f);
@@ -157,6 +149,18 @@ public sealed class WeatherStateTracker
             : Math.Max(dynRainTarget, LiveDynamicRainIntensity - dynRainStep);
         var windAlpha = 1f - MathF.Exp(-clampedDt * 1.4f);
         LiveWindXZ = Vector2.Lerp(LiveWindXZ, dynamicTarget.WindXZ, windAlpha);
+
+        // Runoff follows the storm with a lag. A dry roof cannot discharge a full tank.
+        if (IsRaining)
+        {
+            var target = LiveDynamicRainIntensity * LiveRainPrecipitation;
+            var response = target > LiveEaveDrainage ? 0.95f : 0.48f;
+            LiveEaveDrainage += (target - LiveEaveDrainage) * (1f - MathF.Exp(-response * clampedDt));
+        }
+        else
+        {
+            LiveEaveDrainage = Math.Max(0f, LiveEaveDrainage - 0.16f * clampedDt);
+        }
 
         // Surface wetness: builds ~4.55s (0.22/s), evaporates slowly ~9.09s (0.11/s) after rain stops.
         var targetWet = IsRaining ? 1f : 0f;

@@ -183,18 +183,20 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 : 0f,
             SnowSparkleIntensity = Math.Clamp(config.SnowSparkleIntensity, 0f, 1f),
             EaveDripAmount = (active && config.EaveRainDripsEnabled && !dutyReduceHeavyFx)
-                ? Math.Clamp(
-                    Math.Max(
-                        Math.Max(
-                            liveDynamicRain > 0.005f
-                                ? activePrecip * (0.40f + 0.60f * Math.Clamp(liveDynamicRain, 0f, 1f))
-                                : activePrecip,
-                            Math.Clamp(liveEaveDrainage, 0f, 1f) * 0.85f),
-                        config.SsrManualWetness) * Math.Clamp(config.EaveRainDripStrength, 0f, 1.5f),
-                    0f, 1.5f)
+                ? Math.Clamp(Math.Max(config.SsrManualWetness,
+                    0.72f * Math.Clamp(liveEaveDrainage, 0f, 1f) + 0.28f * activePrecip * Math.Clamp(liveDynamicRain, 0f, 1f))
+                    * Math.Clamp(config.EaveRainDripStrength, 0f, 1.5f), 0f, 1.5f)
+                : 0f,
+            RainHaze = active && !dutyReduceHeavyFx && config.RainHazeEnabled
+                ? Math.Clamp(config.RainHazeStrength, 0f, 1.5f) * activePrecip * Math.Clamp(liveDynamicRain, 0f, 1f)
+                : 0f,
+            RainCurtain = active && !dutyReduceHeavyFx && config.RainHazeEnabled
+                ? Math.Clamp(config.RainCurtainStrength, 0f, 1.5f) * activePrecip * Math.Clamp(liveDynamicRain, 0f, 1f)
                 : 0f,
             EaveWindXZ = liveWindXZ,
-            EaveStreamRatio = Math.Clamp(Math.Max(activePrecip, config.SsrManualWetness), 0f, 1f),
+            LayerRain = liveDynamicRain,
+            EaveStreamRatio = Math.Clamp(Math.Max(config.SsrManualWetness,
+                activePrecip * (0.65f * liveDynamicRain + 0.35f * liveEaveDrainage)), 0f, 1f),
         };
 
         bloomCompute = new BloomSettings

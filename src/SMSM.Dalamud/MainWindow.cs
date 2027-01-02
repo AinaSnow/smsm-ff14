@@ -1356,11 +1356,89 @@ public sealed class MainWindow : Window
     private void DrawWindRainDevelopment(Configuration config, Dx11ShaderHook hook, ref bool visualChanged, ref bool prefChanged)
     {
         var changed = false;
-        var title = _plugin.RainProbe.Recording ? "风雨实验室 · 采集中###WindRainLab" : "风雨实验室###WindRainLab";
+        var title = _plugin.RainProbe.Recording || hook.RainDraws.Active != null ? "风雨实验室 · 采集中###WindRainLab" : "风雨实验室###WindRainLab";
         if (ImGui.CollapsingHeader(title, ImGuiTreeNodeFlags.DefaultOpen))
         {
             ImGui.Indent(8f);
             ImGui.TextColored(MutedCol, $"天气：{_plugin.CurrentWeatherName}  ·  SMSM 模拟降雨 {_plugin.LiveRainPrecipitation:P0}  ·  地面湿润 {_plugin.LiveRainWetness:P0}");
+            var trial = hook.Ssgi.Trial;
+            if (ImGui.TreeNode(trial == null ? "R2.2 风雨分层 · 原雨与材质对照###RainTrial" : "R2.2 风雨分层 · 试验中###RainTrial"))
+            {
+                ImGui.TextWrapped("A–C 各 15 秒，D 立体雨（含露天溅水）30 秒，E 暗廊全效（立体雨 + 檐滴 + 薄雾）45 秒。冷启动首帧自动防叠雨，原生景深 PS1 同步防残影。");
+                var timing = hook.Ssgi.LastTiming;
+                ImGui.TextColored(MutedCol, $"GPU 耗时：StudioFX {timing.StudioMs:F2} ms  ·  SSR {timing.SsrMs:F2} ms  ·  管线总计 {timing.TotalMs:F2} ms  ·  屋顶配对：{hook.Ssgi.EavePairInfo}");
+
+                var quickSsr = config.SsrEnabled;
+                if (ImGui.Checkbox("同机位启用 SSR 反射对照###TrialQuickSsr", ref quickSsr))
+                {
+                    config.SsrEnabled = quickSsr;
+                    changed = true;
+                }
+                if (config.SsrEnabled && config.SsrMaterialAware)
+                {
+                    ImGui.SameLine();
+                    ImGui.SetNextItemWidth(115f);
+                    var quickDry = config.SsrDryStrength;
+                    if (ImGui.SliderFloat("干材质反射###TrialQuickDry", ref quickDry, 0f, 1.5f, "%.2f"))
+                    {
+                        config.SsrDryStrength = quickDry;
+                        changed = true;
+                    }
+                }
+                if (config.SsrManualWetness > 0.001f)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton("手动湿润归零###TrialZeroWet"))
+                    {
+                        config.SsrManualWetness = 0f;
+                        changed = true;
+                    }
+                }
+
+                if (_plugin.RainTrialBlock is { } reason) ImGui.TextUnformatted(reason);
+                else
+                {
+                    if (ImGui.Button("A 原生雨丝")) _plugin.StartRainTrial(RainTrialMode.Native);
+                    ImGui.SameLine();
+                    if (ImGui.Button("B 隐藏原雨")) _plugin.StartRainTrial(RainTrialMode.Hidden);
+                    ImGui.SameLine();
+                    if (ImGui.Button("C 自绘近景")) _plugin.StartRainTrial(RainTrialMode.Custom);
+                    if (ImGui.Button("D 立体雨 · 微风")) _plugin.StartRainTrial(RainTrialMode.Layered);
+                    ImGui.SameLine();
+                    if (ImGui.Button("E 暗廊全效（立体雨+檐滴）")) _plugin.StartRainTrial(RainTrialMode.Complete);
+                }
+                if (trial != null)
+                {
+                    ImGui.TextUnformatted($"{trial.Label} · 剩余 {Math.Max(0, trial.Deadline - Environment.TickCount64) / 1000f:F1}s   {trial.Counts}");
+                    if (ImGui.Button("立即恢复原设置")) hook.Ssgi.SetTrial(null);
+                }
+                if (hook.Ssgi.PreviousTrial is { } previous)
+                    ImGui.TextUnformatted($"上次 {previous.Label} · {previous.Counts}");
+                ImGui.TreePop();
+            }
+            var draws = hook.RainDraws;
+            if (ImGui.TreeNode(draws.Active != null ? "R0 原生雨丝 · 采集中###RainR0" : "R0 原生雨丝识别###RainR0"))
+            {
+                ImGui.TextWrapped("只读记录天气绘制，不隐藏原雨。关闭面板后继续，5 分钟自动导出，可提前结束。");
+                ImGui.TextUnformatted($"天气着色器 PS {hook.RainPsCount} / VS {hook.RainVsCount}  ·  {draws.Status}");
+                if (draws.Active is { } run)
+                {
+                    ImGui.TextUnformatted($"{run.Second} / {RainDrawProbe.Duration} 秒   绘制 {run.Calls}   雨丝候选 {run.Candidates}   异常 {run.Errors}   绑定不符 {run.Mismatches}");
+                    if (ImGui.Button("停止并导出 R0")) draws.Stop();
+                }
+                else if (draws.Failed)
+                {
+                    if (ImGui.Button("重试导出 R0")) draws.Retry();
+                }
+                else if (!draws.Saving && hook.IsInitialized && ImGui.Button("开始采集 R0"))
+                    _plugin.StartRainDraws();
+                if (draws.LastPath is { } csv)
+                {
+                    ImGui.TextWrapped(csv);
+                    if (ImGui.Button("复制 R0 文件路径")) ImGui.SetClipboardText(csv);
+                }
+                ImGui.TreePop();
+            }
             var probe = _plugin.RainProbe;
             if (ImGui.TreeNode(probe.Recording ? "原生雨量探针 · 采集中###RainProbe" : "原生雨量探针###RainProbe"))
             {
@@ -1402,6 +1480,16 @@ public sealed class MainWindow : Window
                 ImGui.TextColored(WarnCol, "启用插件后可测试屋檐效果。采集和数值预览仍可使用。");
             ImGui.BeginDisabled(!config.Enabled);
             ImGui.Spacing();
+            var haze = config.RainHazeEnabled;
+            if (ImGui.Checkbox("庭院雨幕与薄雾（实验）", ref haze)) { config.RainHazeEnabled = haze; changed = true; }
+            HelpMark("两项可分别调到 0 做对照。近处 3 米保留原景，缺屋顶图或显示定位线时暂停。");
+            if (haze)
+            {
+                var streaks = config.RainCurtainStrength;
+                if (ImGui.SliderFloat("檐外雨丝", ref streaks, 0f, 1.5f, "%.2f")) { config.RainCurtainStrength = streaks; changed = true; }
+                var density = config.RainHazeStrength;
+                if (ImGui.SliderFloat("雨雾浓度", ref density, 0f, 1.5f, "%.2f")) { config.RainHazeStrength = density; changed = true; }
+            }
             var eaveOn = config.EaveRainDripsEnabled;
             if (ImGui.Checkbox("3D 屋檐雨帘与滴水（r18 实验原型）", ref eaveOn)) { config.EaveRainDripsEnabled = eaveOn; changed = true; }
             HelpMark("基于游戏 3D 屋顶图高度断崖估算屋檐边缘，垂落 3D 细水帘与重力水珠（雨天自动生效，晴天可调高「环境与天气 → 材质反射与雨天生态 → 手动湿润预览」配合已有屋顶图的区域测试）。");
@@ -1414,7 +1502,7 @@ public sealed class MainWindow : Window
                 var eaveStr = config.EaveRainDripStrength;
                 if (ImGui.SliderFloat("屋檐滴水亮度/密度", ref eaveStr, 0.1f, 1.5f, "%.2f")) { config.EaveRainDripStrength = eaveStr; changed = true; }
                 ImGui.TextColored(MutedCol, $"动态雨量 {_plugin.LiveDynamicRainIntensity:P0} · 屋檐排水 {_plugin.LiveEaveDrainage:P0} · 模拟风力 {_plugin.LiveWindXZ.Length():P0}");
-                ImGui.TextColored(MutedCol, $"屋檐锚点缓存 v5 · 檐底贴合+水珠质感 · 上次采样：{hook.Ssgi.EavePairInfo}");
+                ImGui.TextColored(MutedCol, $"屋檐 v5.3 · 断流与落珠 · 上次采样：{hook.Ssgi.EavePairInfo}");
                 var eaveDbg = _plugin.EaveDripDebugPreview;
                 if (ImGui.Checkbox("显示 3D 屋檐定位调试线（洋红=檐顶 / 金=地面 / 青=垂线）", ref eaveDbg))
                 {
