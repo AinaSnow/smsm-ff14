@@ -568,12 +568,12 @@ float3 ComputeRainDropLight(float3 sceneLin, float2 uv, float luma, float power)
     return transLight * (0.76 + 0.24 * power) * contrastGuard;
 }
 
-float3 ApplyRainHaze(float3 scene, float2 uv, float3 direction, float distanceM, float surfaceUpY, bool allowGroundSplash, float puddleDepth)
+float3 ApplyRainHaze(float3 scene, float2 uv, float3 direction, float distanceM, float surfaceUpY, bool allowGroundSplash, float puddleDepth, bool applyVeil)
 {
     if (HasRoofMap < 0.5 || distanceM <= 0.66 || EaveDripDebug > 0.5) return scene;
     float3 eye = float3(camera[3].w, camera[4].w, camera[5].w);
     float luma = dot(scene, float3(0.2126, 0.7152, 0.0722));
-    if (RainHaze > 0.005 && distanceM > 10.0)
+    if (applyVeil && RainHaze > 0.005 && distanceM > 10.0)
     {
         float exposed = 0;
         [unroll] for (int i = 0; i < 6; ++i)
@@ -588,7 +588,7 @@ float3 ApplyRainHaze(float3 scene, float2 uv, float3 direction, float distanceM,
         if (FogActive > 0.5) density *= 0.52;
         float veil = min(0.14, 1.0 - exp(-0.014 * density * exposed));
         float3 scatter = float3(0.68, 0.83, 0.92) * (0.045 + 0.105 * smoothstep(0.02, 0.32, luma));
-        scene = lerp(scene, scatter, veil * (1.0 - 0.70 * smoothstep(0.22, 0.95, luma)));
+        scene = lerp(scene, scatter, veil * (1.0 - 0.86 * smoothstep(0.18, 0.85, luma)));
         luma = dot(scene, float3(0.2126, 0.7152, 0.0722));
     }
     [branch] if (RainParams.y > 0.5 && RainParams.x > 0.005)
@@ -1133,7 +1133,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             float3 skyVP = ReconstructViewPos(uv, 0.5);
             float3 skyRayW = normalize(float3(dot(camera[3].xyz, skyVP), dot(camera[4].xyz, skyVP), dot(camera[5].xyz, skyVP)));
-            lin = ApplyRainHaze(lin, uv, skyRayW, 56.0, 0.0, false, 0.0);
+            lin = ApplyRainHaze(lin, uv, skyRayW, 56.0, 0.0, false, 0.0, false);
             if (EaveDripAmount > 0.005 || EaveDripDebug > 0.5)
                 lin = ApplyEaveRainDrips(lin, uv, skyRayW, EAVE_RANGE);
         }
@@ -1181,7 +1181,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             allowSplash = !dmRain.IsUnlit && !dmRain.IsSkin && !dmRain.IsHair &&
                           (!dmRain.HasValidMatId || dmRain.IsEnvironment);
         }
-        lin = ApplyRainHaze(lin, uv, rayDirW, dist, worldUpY, allowSplash, puddleDepth);
+        lin = ApplyRainHaze(lin, uv, rayDirW, dist, worldUpY, allowSplash, puddleDepth, true);
     }
 
     if (EaveDripAmount > 0.005 || EaveDripDebug > 0.5)

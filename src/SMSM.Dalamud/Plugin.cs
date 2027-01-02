@@ -259,7 +259,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         UpdateCutsceneAndZoneState(dt);
         UpdateEnvironmentState(dt);
         // r18 Route A: push the roof-map 2048 redirect switch every frame (cheap volatile write).
-        ShaderHook.SetRoofHiResRedirect(Config.RoofMapHiResRedirect);
+        ShaderHook.SetRoofHiResRedirect(Config.Enabled && !HoldToCompareVanilla && Config.RoofMapHiResRedirect);
         UpdateTrackedTargetDistance();
         UpdateStudioLightTracking();
         UpdateSunScreenProjection();

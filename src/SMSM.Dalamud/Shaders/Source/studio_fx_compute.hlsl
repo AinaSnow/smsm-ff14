@@ -462,22 +462,32 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (LocalMaskPreview > 0.5)
                 lin = lerp(lin, float3(0.95, 0.78, 0.25), 0.35);
         }
-        if (FroxelEnable > 0.5)
+        if (FroxelEnable > 0.5 || (FogEnable > 0.5 && FogDensity > 0.001))
         {
-            float4 fx = FroxelTex.SampleLevel(LinearClamp, float3(uv, 0.985), 0.0);
-            float horizonBand = smoothstep(0.24, 0.62, uv.y);
-            float fxTrans = lerp(1.0, fx.a, horizonBand);
-            lin = lin * fxTrans + fx.rgb * horizonBand;
-        }
-        else if (FogEnable > 0.5 && FogDensity > 0.001)
-        {
-            float horizonBand = smoothstep(0.32, 0.64, uv.y);
-            float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
-            float skyFogAmt = min(horizonBand * heightFade * saturate(FogDensity * 2.0), saturate(FogMaxOpacity) * 0.36);
-            float3 fogLin = FogColor * FogColor * 0.24;
-            if (FogAutoSkyMatch > 0.5)
-                fogLin = lerp(fogLin, clamp(lin, 0.002, 0.48) * 0.85, 0.78);
-            lin = lerp(lin, fogLin, skyFogAmt);
+            float3 skyVP = ReconstructViewPos(uv, 0.01);
+            float3 skyRayW = normalize(float3(dot(camera[3].xyz, skyVP), dot(camera[4].xyz, skyVP), dot(camera[5].xyz, skyVP)));
+            // True 3D world-horizon elevation band (anchored to horizon regardless of camera pitch).
+            float horizonBand = 1.0 - smoothstep(0.01, 0.20, skyRayW.y);
+            // Protect vivid/luminous skybox landmarks (Crystal Tower spires, moon, stars, auroras) from muddy gray extinction.
+            float skyPeak = max(lin.r, max(lin.g, lin.b));
+            float skyChroma = skyPeak - min(lin.r, min(lin.g, lin.b));
+            float landmarkProtect = saturate(smoothstep(0.20, 0.68, skyPeak) * 0.65 + smoothstep(0.06, 0.26, skyChroma) * 0.65);
+            horizonBand *= (1.0 - landmarkProtect * 0.85);
+
+            if (FroxelEnable > 0.5)
+            {
+                float4 fx = FroxelTex.SampleLevel(LinearClamp, float3(uv, 0.985), 0.0);
+                float fxTrans = lerp(1.0, fx.a, horizonBand);
+                lin = lin * fxTrans + fx.rgb * horizonBand;
+            }
+            else
+            {
+                float skyFogAmt = min(horizonBand * saturate(FogDensity * 2.0), saturate(FogMaxOpacity) * 0.34);
+                float3 fogLin = FogColor * FogColor * 0.24;
+                if (FogAutoSkyMatch > 0.5)
+                    fogLin = lerp(fogLin, clamp(lin, 0.002, 0.48) * 0.85, 0.78);
+                lin = lerp(lin, fogLin, skyFogAmt);
+            }
         }
         OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), 1.0);
         return;
@@ -889,57 +899,80 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     // 3. 3D Volumetric Fog: prefer r16 160x90x64 3D Froxel Texture3D when enabled, else classic exponential height fog.
-    if (FroxelEnable > 0.5)
+    // Protects forward-rendered transparent/additive VFX (Aetheryte swirls, magic doors, spell glows) & unlit emissives
+    // from being dimmed or cut by opaque background depth behind them.
+    if (FroxelEnable > 0.5 || (FogEnable > 0.5 && FogDensity > 0.001))
     {
-        // Exponential slice inverse: log2(dist / 0.5) / log2(240.0), where log2(240.0) = 7.9068906.
-        float sliceU = saturate(log2(max(dist, 0.5) * 2.0) * (1.0 / 7.9068906));
-        float4 fx = FroxelTex.SampleLevel(LinearClamp, float3(uv, sliceU), 0.0);
-        lin = lin * fx.a + fx.rgb;
-    }
-    else if (FogEnable > 0.5 && FogDensity > 0.001)
-    {
-        float dAfterStart = max(dist - FogStartDist, 0.0);
-        float expFog = 1.0 - exp(-dAfterStart * FogDensity * 0.014);
-        // Vertical attenuation in view space (more mist near ground/horizon, clearer high up).
-        float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
-        float fogAmt = min(expFog * heightFade, saturate(FogMaxOpacity));
-        // Calibrated to FF14's pre-tonemap linear HDR scale; optionally matches live horizon sky color!
-        float3 fogLin = FogColor * FogColor * 0.24;
-        if (FogAutoSkyMatch > 0.5)
+        float fogLuma = dot(lin, float3(0.2126, 0.7152, 0.0722));
+        float vfxProtect = smoothstep(0.55, 2.40, fogLuma) * 0.72;
+        if (HasMaterialTex > 0.5)
         {
-            // Viewport-uniform 6-tap upper-sky probe (independent of uv.x -> zero vertical bands!)
-            float3 skyAccum = 0.0;
-            float skyW = 0.0;
-            static const float2 SkySamples[6] = {
-                float2(0.15, 0.08), float2(0.50, 0.08), float2(0.85, 0.08),
-                float2(0.25, 0.22), float2(0.50, 0.22), float2(0.75, 0.22)
-            };
-            [unroll] for (int si = 0; si < 6; ++si)
-            {
-                float2 suv = SkySamples[si];
-                float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
-                if (sd <= 0.00025)
-                {
-                    float3 sc = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
-                    float3 sLin = sc * sc;
-                    float sLuma = dot(sLin, float3(0.2126, 0.7152, 0.0722));
-                    if (sLuma > 0.60) sLin *= (0.60 / sLuma);
-                    skyAccum += sLin;
-                    skyW += 1.0;
-                }
-            }
-            float skyConf = saturate(skyW / 2.5);
-            if (skyW > 0.5)
-            {
-                float3 liveSkyLin = clamp(skyAccum / skyW, 0.002, 0.48);
-                float skyLuma = dot(liveSkyLin, float3(0.2126, 0.7152, 0.0722));
-                float3 calmSkyLin = lerp(float3(skyLuma, skyLuma, skyLuma), liveSkyLin, 0.55);
-                fogLin = lerp(fogLin * lerp(0.68, 1.0, skyConf), calmSkyLin * 0.75, 0.76 * skyConf);
-            }
-            else
-                fogLin *= 0.68;
+            DecodedMaterial dmFog = DecodeFf14Material(uv);
+            if (dmFog.IsUnlit)
+                vfxProtect = max(vfxProtect, 0.86);
         }
-        lin = lerp(lin, fogLin, fogAmt);
+        if (HasAlbedoTex > 0.5)
+        {
+            float3 albF = max(AlbedoTex.SampleLevel(LinearClamp, uv, 0.0).rgb, 0.0);
+            float albLumF = dot(albF * albF, float3(0.2126, 0.7152, 0.0722));
+            float forwardVfx = smoothstep(0.12, 0.58, fogLuma - albLumF * 1.90);
+            vfxProtect = max(vfxProtect, forwardVfx * 0.88);
+        }
+
+        if (FroxelEnable > 0.5)
+        {
+            // Exponential slice inverse: log2(dist / 0.5) / log2(240.0), where log2(240.0) = 7.9068906.
+            float sliceU = saturate(log2(max(dist, 0.5) * 2.0) * (1.0 / 7.9068906));
+            float4 fx = FroxelTex.SampleLevel(LinearClamp, float3(uv, sliceU), 0.0);
+            float effTrans = lerp(fx.a, 1.0, vfxProtect);
+            float3 effScatter = fx.rgb * (1.0 - vfxProtect * 0.86);
+            lin = lin * effTrans + effScatter;
+        }
+        else if (FogEnable > 0.5 && FogDensity > 0.001)
+        {
+            float dAfterStart = max(dist - FogStartDist, 0.0);
+            float expFog = 1.0 - exp(-dAfterStart * FogDensity * 0.014);
+            // Vertical attenuation in view space (more mist near ground/horizon, clearer high up).
+            float heightFade = lerp(1.0, saturate(1.0 - max(uv.y < 0.5 ? (0.5 - uv.y) * 1.6 : 0.0, 0.0)), saturate(FogHeightFalloff));
+            float fogAmt = min(expFog * heightFade, saturate(FogMaxOpacity)) * (1.0 - vfxProtect * 0.88);
+            // Calibrated to FF14's pre-tonemap linear HDR scale; optionally matches live horizon sky color!
+            float3 fogLin = FogColor * FogColor * 0.24;
+            if (FogAutoSkyMatch > 0.5)
+            {
+                // Viewport-uniform 6-tap upper-sky probe (independent of uv.x -> zero vertical bands!)
+                float3 skyAccum = 0.0;
+                float skyW = 0.0;
+                static const float2 SkySamples[6] = {
+                    float2(0.15, 0.08), float2(0.50, 0.08), float2(0.85, 0.08),
+                    float2(0.25, 0.22), float2(0.50, 0.22), float2(0.75, 0.22)
+                };
+                [unroll] for (int si = 0; si < 6; ++si)
+                {
+                    float2 suv = SkySamples[si];
+                    float sd = DepthTex.SampleLevel(LinearClamp, suv, 0.0).x;
+                    if (sd <= 0.00025)
+                    {
+                        float3 sc = max(HdrSceneTex.SampleLevel(LinearClamp, suv, 0.0).rgb, 0.0);
+                        float3 sLin = sc * sc;
+                        float sLuma = dot(sLin, float3(0.2126, 0.7152, 0.0722));
+                        if (sLuma > 0.60) sLin *= (0.60 / sLuma);
+                        skyAccum += sLin;
+                        skyW += 1.0;
+                    }
+                }
+                float skyConf = saturate(skyW / 2.5);
+                if (skyW > 0.5)
+                {
+                    float3 liveSkyLin = clamp(skyAccum / skyW, 0.002, 0.48);
+                    float skyLuma = dot(liveSkyLin, float3(0.2126, 0.7152, 0.0722));
+                    float3 calmSkyLin = lerp(float3(skyLuma, skyLuma, skyLuma), liveSkyLin, 0.55);
+                    fogLin = lerp(fogLin * lerp(0.68, 1.0, skyConf), calmSkyLin * 0.75, 0.76 * skyConf);
+                }
+                else
+                    fogLin *= 0.68;
+            }
+            lin = lerp(lin, fogLin, fogAmt);
+        }
     }
 
     OutScene[tid.xy] = float4(sqrt(max(lin, 0.0)), 1.0);
