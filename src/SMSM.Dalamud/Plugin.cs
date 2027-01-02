@@ -44,13 +44,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
     internal void StartRainDraws() => ShaderHook.RainDraws.Start(Path.Combine(_pluginInterface.ConfigDirectory.FullName, "RainR0"));
     internal void StartEngineData() => ShaderHook.EngineData.Start(Path.Combine(_pluginInterface.ConfigDirectory.FullName, "EngineData"));
     internal string? RainTrialBlock =>
-        !ShaderHook.IsInitialized || !ShaderHook.RainPairReady ? "天气包未匹配，保持原生" :
-        CurrentTerritoryId != 614 || CurrentWeatherId is not (7 or 8 or 10) ? "仅限延夏，雨 7 / 暴雨 8 / 雷雨 10" :
+        !ShaderHook.IsInitialized || (!ShaderHook.RainPairReady && !ShaderHook.IsWeatherRainTakeoverLoaded) ? "天气包未匹配，保持原生" :
+        (!ShaderHook.IsWeatherRainTakeoverLoaded && CurrentTerritoryId != 614) || CurrentWeatherId is not (7 or 8 or 10) ? (ShaderHook.IsWeatherRainTakeoverLoaded ? "仅限雨 7 / 暴雨 8 / 雷雨 10" : "仅限延夏，雨 7 / 暴雨 8 / 雷雨 10") :
         Config.SsgiDebugMode != 0 ? "请关闭渲染调试视图" :
         !Config.Enabled || ShaderHook.RainBypass || HoldToCompareVanilla || IsInCutscene ||
         CurrentSceneMode != SceneMode.Normal || PerfGuardThrottled ? "需启用 SMSM，普通场景且未降级" :
-        !ShaderHook.Ssgi.IsStudioReady || !ShaderHook.Ssgi.HasRoofMap || ShaderHook.Ssgi.RoofMissedFrames > 1
-            ? "等待有效屋顶图与合成管线" : null;
+        !ShaderHook.Ssgi.IsWeatherRainReady || !ShaderHook.Ssgi.HasRoofMap || ShaderHook.Ssgi.RoofMissedFrames > 1
+            ? "等待有效屋顶图与风雨管线" : null;
     internal void StartRainTrial(RainTrialMode mode)
     {
         if (RainTrialBlock == null)
@@ -66,6 +66,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public float LiveEaveDrainage => _weatherState.LiveEaveDrainage;
     public float LiveDynamicRainIntensity => _weatherState.LiveDynamicRainIntensity;
     public Vector2 LiveWindXZ => _weatherState.LiveWindXZ;
+    public Vector2 LiveRainTiltXZ => _weatherState.LiveRainTiltXZ;
+    public float LiveGustPulse => _weatherState.LiveGustPulse;
+    public bool UsingNativeWind => _weatherState.UsingNativeWind;
+    public Vector3 LastNativeTrajectoryDir => _weatherState.LastNativeTrajectoryDir;
     public float LiveSnowCoverage => _weatherState.LiveSnowCoverage;
     public float LiveGodRayWeatherFactor => _weatherState.LiveGodRayWeatherFactor;
     public AdaptiveToneResult CurrentAdaptiveTone => Config.AdaptiveToneEnabled
@@ -343,8 +347,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             CurrentWeatherName = LookupWeatherName(weatherId);
         }
 
-        // P1-1 + P2-1 + R16-F01: Explicit Weather ID classification + FPS-independent precipitation vs surface wetness.
-        _weatherState.Update(weatherId, dt);
+        // P1-1 + P2-1 + R16-F01 + r18 Phase 2: Weather ID classification + live native VS0 b3 wind field integration.
+        var hasNativeWind = ShaderHook.Ssgi.TryGetFreshNativeWindSample(out var nativeWindSample);
+        _weatherState.Update(weatherId, dt, in nativeWindSample, hasNativeWind);
         if (RainProbe.Recording)
             RainProbe.Observe(dt, CurrentTerritoryId, weatherId, env->EnvState.Rain,
                 env->ActiveTransitionTime, env->CurrentTransitionTime, env->TransitionProgress,
@@ -871,7 +876,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             CurrentWeatherId,
             LiveEaveDrainage,
             LiveDynamicRainIntensity,
-            LiveWindXZ);
+            LiveWindXZ,
+            LiveRainTiltXZ,
+            LiveGustPulse);
 
         studioCompute.UseWorldAnchor = (Config.StudioAnchorMode != 0 || Config.LocalMaskEnabled) && StudioAnchorWorldPos.HasValue;
         studioCompute.AnchorWorldPos = StudioAnchorWorldPos ?? Vector3.Zero;

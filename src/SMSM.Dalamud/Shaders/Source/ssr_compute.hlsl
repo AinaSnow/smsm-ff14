@@ -4,6 +4,8 @@
 //  - Mirror-like puddle SSR reflecting characters, lamps, and buildings + sky sheen fallback
 //  - Packs wet-stone darkening + reflection blend so rainy stone immediately looks authentically rain-soaked
 
+#include "RoofCommon.hlsli"
+
 cbuffer Camera : register(b0)
 {
     float4 camera[22]; // 0..2 = View, 3..5 = InvView, 14..17 = InvProj, 18..21 = Proj
@@ -176,23 +178,14 @@ float InterleavedGradientNoise(float2 pos)
 
 bool WorldToRoofCoordSsr(float3 wp, out float3 rCoord)
 {
-    float4 w4 = float4(wp, 1.0);
-    float3 vp = (RoofUsesPrevCamera > 0.5)
-        ? float3(dot(prevCam[0], w4), dot(prevCam[1], w4), dot(prevCam[2], w4))
-        : float3(dot(camera[0], w4), dot(camera[1], w4), dot(camera[2], w4));
-    float4 camV = float4(vp, 1.0);
-    float4 rc = float4(
-        dot(RoofMatrix[0], camV),
-        dot(RoofMatrix[1], camV),
-        dot(RoofMatrix[2], camV),
-        dot(RoofMatrix[3], camV));
-    if (abs(rc.w) <= 1e-5)
-    {
-        rCoord = 0.0;
-        return false;
-    }
-    rCoord = (rc.xyz / rc.w) * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
-    return all(rCoord.xy > 0.02) && all(rCoord.xy < 0.98);
+    return Ff14WorldToRoofCoord(
+        wp,
+        RoofUsesPrevCamera > 0.5,
+        camera[0], camera[1], camera[2],
+        prevCam[0], prevCam[1], prevCam[2],
+        RoofMatrix[0], RoofMatrix[1], RoofMatrix[2], RoofMatrix[3],
+        0.02,
+        rCoord);
 }
 
 bool SampleRoofOpenSsr(float3 pos, out float openSky)
@@ -203,10 +196,7 @@ bool SampleRoofOpenSsr(float3 pos, out float openSky)
         openSky = 0.0;
         return false;
     }
-    float2 r = clamp(RoofMapTex.SampleLevel(LinearClamp, rc.xy, 0.0).xy, 0.0001, 0.9999);
-    float2 decoded = 0.5 - log2(1.0 / r - 1.0) * 0.069315;
-    float2 weights = RoofMatParam[3].xy;
-    float z = dot(weights, weights) > 1e-4 ? dot(weights, decoded) : decoded.x;
+    float z = Ff14DecodeRoofLogit(RoofMapTex.SampleLevel(LinearClamp, rc.xy, 0.0).xy, RoofMatParam[3].xy);
     openSky = smoothstep(-0.002, 0.008, z - rc.z);
     return true;
 }

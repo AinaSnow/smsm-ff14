@@ -363,8 +363,8 @@ internal static class R18Regression
 
         // R2.5: Read-only native roof-map draw diagnostics (Route A experiment).
         var rd = new RoofMapDiagnostics();
-        var roofTarget = new RoofDiagSignature(12, 8, 13, 1, 34, 256, 256, 1, 0x1000, 1, 0, 0, 256, 256, 0, 34, 256, 256, 0x2000, 0, 0, 0, 0, 15, 0, 0);
-        var rainSample = new RoofDiagSignature(12, 8, 13, 1, 28, 1920, 1080, 1, 0x3000, 1, 0, 0, 1920, 1080, 40, 34, 256, 256, 0x1000, 1, 5, 6, 1, 15, 1, 0);
+        var roofTarget = new RoofDiagSignature(12, 8, 13, 1, 35, 256, 256, 1, 0x1000, 1, 0, 0, 256, 256, 0, 35, 256, 256, 0x2000, 0, 0, 0, 0, 15, 0, 0);
+        var rainSample = new RoofDiagSignature(12, 8, 13, 1, 28, 1920, 1080, 1, 0x3000, 1, 0, 0, 1920, 1080, 40, 35, 256, 256, 0x1000, 1, 5, 6, 1, 15, 1, 0);
         var otherSig = new RoofDiagSignature(1, 0, 20, 1, 28, 1920, 1080, 1, 0x3000, 1, 0, 0, 1920, 1080, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         check(RoofMapDiagnostics.Classify(roofTarget) == RoofDiagKind.RoofTarget &&
             RoofMapDiagnostics.Classify(rainSample) == RoofDiagKind.RainSample &&
@@ -373,7 +373,7 @@ internal static class R18Regression
             RoofMapDiagnostics.IsSmallSquare(128, 128) && RoofMapDiagnostics.IsSmallSquare(512, 512),
             "R2.5 roof diag classifies roof target, rain sample and other draws");
         check(!roofTarget.SameResource &&
-            new RoofDiagSignature(12, 8, 13, 1, 34, 256, 256, 1, 0x1000, 1, 0, 0, 256, 256, 0, 34, 256, 256, 0x1000, 0, 0, 0, 0, 15, 0, 0).SameResource,
+            new RoofDiagSignature(12, 8, 13, 1, 35, 256, 256, 1, 0x1000, 1, 0, 0, 256, 256, 0, 35, 256, 256, 0x1000, 0, 0, 0, 0, 15, 0, 0).SameResource,
             "R2.5 roof diag flags same-resource SRV/RTV");
 
         var rtLine = rd.Observe(roofTarget, 0);
@@ -552,10 +552,12 @@ internal static class R18Regression
             rr2.RedirectScissorScales == 1 && rr2.RedirectSrvSwaps == 1 && rr2.RedirectActivations == 1,
             "R2.7 roof diag summary reports redirect counters");
 
-        // R2.8: consumer-side refinement for the 2048 float roof map (eave anchor plan).
-        check(RoofRedirectPlan.HiResFormatName == "R16G16B16A16_FLOAT" &&
-            RoofMapDiagnostics.FormatName(10) == RoofRedirectPlan.HiResFormatName,
-            "R2.8 hi-res roof target is R16G16B16A16_FLOAT and the diagnostics name matches");
+        // R2.8: consumer-side refinement for the 2048 R16G16_UNORM roof map (eave anchor plan).
+        check(RoofRedirectPlan.HiResFormatName == "R16G16_UNORM" &&
+            RoofRedirectPlan.HiResDxgiFormat == 35 &&
+            RoofMapDiagnostics.FormatName(35) == RoofRedirectPlan.HiResFormatName &&
+            RoofMapDiagnostics.FormatName(34) == "R16G16_FLOAT",
+            "R2.8 hi-res roof target is R16G16_UNORM (fmt 35) and the diagnostics names match");
         check(EaveAnchorPlan.Cell >= 0.15f && EaveAnchorPlan.Cell <= 0.20f && EaveAnchorPlan.Cell == 0.18f &&
             EaveAnchorPlan.Side == 384 && EaveAnchorPlan.Side % 8 == 0 &&
             EaveAnchorPlan.CoversRange() &&
@@ -610,5 +612,98 @@ internal static class R18Regression
         }
         check(reachOk && reachPositive && EaveAnchorPlan.WindReach(0.5f, 0.5f, 1f) < EaveAnchorPlan.WindReach(0.5f, 0.5f, 0f),
             "R2.8 wind reach stays inside the 0.18 m cell margin and shrinks with pixel footprint");
+
+        // R2.9: Phase 1+2 RoofRedirect <-> RainTrial compatibility, PS0/PS1 takeover polarity, native VS0 b3 wind decode, and Studio/Weather split.
+        {
+            var sig256 = new RainDrawProbe.State(0, 2, 1, 10, 0, 45, 15, 1, 5, 6, 0, 0, 0, 256, 87);
+            var sig2048Unorm = sig256 with { RoofWidth = 2048, RoofFormat = 35 };
+            var sig2048Float = sig256 with { RoofWidth = 2048, RoofFormat = 10 };
+            var sig2048BadFmt = sig256 with { RoofWidth = 2048, RoofFormat = 28 };
+            check(RainTrial.Matches(sig256) && RainTrial.Matches(sig2048Unorm) && RainTrial.Matches(sig2048Float) &&
+                !RainTrial.Matches(sig2048BadFmt) && !RainTrial.Matches(sig256 with { RoofWidth = 128 }),
+                "R2.9 RainTrial.Matches accepts native 256 BGRA8 and redirected 2048 R16G16_UNORM while rejecting bad sizes/formats");
+
+            var dof2048 = new RainDrawProbe.State(0, 2, 3, 10, 10, 45, 15, 1, 5, 6, 1, 0, 0, 2048, 35);
+            check(RainTrial.MatchesDof(dof2048) && !RainTrial.MatchesDof(dof2048 with { RoofFormat = 28 }),
+                "R2.9 RainTrial.MatchesDof accepts redirected 2048 R16G16_UNORM");
+
+            // Fail-safe NativeRainSuppress polarity in IniParams.Row4.Y (0 = native untouched, 1 = full takeover).
+            var r29Cfg = new Configuration
+            {
+                Enabled = true,
+                RainHazeEnabled = true,
+                RainCurtainStrength = 0.85f,
+                NativeRainTakeoverEnabled = true,
+                StudioFillEnabled = false,
+                StudioRimEnabled = false,
+                FogEnabled = false,
+                FroxelFogEnabled = false,
+                ContactShadowEnabled = false,
+                SsssEnabled = false,
+                ObjectMotionBlurEnabled = false,
+                AutoSnowAccumulationEnabled = false,
+                ManualSnowCoverage = 0f,
+                LocalMaskEnabled = false,
+            };
+            var dryIni = IniParamsBuffer.FromConfiguration(r29Cfg, SceneMode.Normal, 0f, null, out _, out _, out _, out var dryStudio, out _, out _, out _, liveRainPrecipitation: 0f, liveDynamicRain: 0f);
+            check(dryIni.Row4.Y == 0f, "R2.9 NativeRainSuppress is 0 when dry (fail-safe)");
+
+            var rainIni = IniParamsBuffer.FromConfiguration(r29Cfg, SceneMode.Normal, 0.8f, null, out _, out _, out _, out var rainStudio, out _, out _, out _, liveRainPrecipitation: 1f, liveDynamicRain: 0.8f, liveRainTiltXZ: new(0.18f, -0.06f), liveGustPulse: 0.72f);
+            check(rainIni.Row4.Y > 0.99f && !rainStudio.AnyStudioCoreActive && rainStudio.AnyWeatherRainActive &&
+                rainStudio.RainTiltXZ == new System.Numerics.Vector2(0.18f, -0.06f) && MathF.Abs(rainStudio.GustPulse - 0.72f) < 1e-5f,
+                "R2.9 active custom rain enables NativeRainSuppress, populates wind tilt/gust, and isolates WeatherRain from StudioCore");
+
+            r29Cfg.NativeRainTakeoverEnabled = false;
+            var offTakeoverIni = IniParamsBuffer.FromConfiguration(r29Cfg, SceneMode.Normal, 0.8f, null, out _, out _, out _, out _, out _, out _, out _, liveRainPrecipitation: 1f, liveDynamicRain: 0.8f);
+            check(offTakeoverIni.Row4.Y == 0f, "R2.9 disabling NativeRainTakeoverEnabled forces Row4.Y = 0");
+
+            // Native VS0 b3 (g_GeometryParam) decoder & WindRainSimulation integration.
+            var dir = System.Numerics.Vector3.Normalize(new System.Numerics.Vector3(0.22f, -0.96f, -0.11f));
+            float[] validCb3 =
+            [
+                dir.X, dir.Y, dir.Z, 0.312f,
+                0.97f, 0.22f, 0.0f, 0f,
+                0.0f, -0.11f, 0.99f, 0.2f,
+                0.04f, 0.08f, 30.0f, 0.65f,
+            ];
+            check(WindRainSimulation.TryDecodeGeometryParam(validCb3, out var decoded) && decoded.Valid &&
+                decoded.TrajectoryDir.Y < -0.9f &&
+                MathF.Abs(decoded.TiltXZ.X - dir.X / -dir.Y) < 1e-4f &&
+                MathF.Abs(decoded.TiltXZ.Y - dir.Z / -dir.Y) < 1e-4f &&
+                decoded.MaxDistance == 30.0f,
+                "R2.9 TryDecodeGeometryParam decodes VS0 b3 orthogonal wind/fall basis into downward TrajectoryDir & TiltXZ");
+
+            // Upward-sign input flips cleanly to downward convention; invalid buffers are rejected.
+            var flippedCb3 = (float[])validCb3.Clone();
+            flippedCb3[0] = -dir.X; flippedCb3[1] = -dir.Y; flippedCb3[2] = -dir.Z;
+            check(WindRainSimulation.TryDecodeGeometryParam(flippedCb3, out var flippedDec) &&
+                MathF.Abs(flippedDec.TrajectoryDir.Y - dir.Y) < 1e-4f,
+                "R2.9 TryDecodeGeometryParam normalizes upward trajectory sign to downward convention");
+
+            var nanCb3 = (float[])validCb3.Clone(); nanCb3[2] = float.NaN;
+            var zeroCb3 = new float[16];
+            var badDistCb3 = (float[])validCb3.Clone(); badDistCb3[14] = 0.5f;
+            check(!WindRainSimulation.TryDecodeGeometryParam(nanCb3, out _) &&
+                !WindRainSimulation.TryDecodeGeometryParam(zeroCb3, out _) &&
+                !WindRainSimulation.TryDecodeGeometryParam(badDistCb3, out _),
+                "R2.9 TryDecodeGeometryParam rejects NaN, zero, and out-of-range VS0 b3 buffers");
+
+            var windSim = new WindRainSimulation();
+            for (var step = 0; step < 30; step++)
+                windSim.Update(8, 0.05f, in decoded, nativeFresh: true);
+            check(windSim.UsingNativeWind && windSim.RainTiltXZ.X > 0.10f && windSim.RainTiltXZ.Y < -0.04f &&
+                windSim.GustPulse >= 0f && windSim.GustPulse <= 1f && windSim.GustWindXZ.Length() <= 1.001f,
+                "R2.9 WindRainSimulation tracks fresh native VS0 b3 wind tilt with bounded coherent gusts");
+
+            // Timeout drops back cleanly to synthetic wind without NaN.
+            for (var step = 0; step < 70; step++)
+                windSim.Update(8, 0.05f, default, nativeFresh: false);
+            check(!windSim.UsingNativeWind && float.IsFinite(windSim.GustWindXZ.X) && float.IsFinite(windSim.RainTiltXZ.Y),
+                "R2.9 WindRainSimulation smoothly falls back to synthetic wind after native timeout");
+
+            windSim.Reset();
+            check(!windSim.UsingNativeWind && windSim.GustWindXZ == System.Numerics.Vector2.Zero && windSim.RainTiltXZ == System.Numerics.Vector2.Zero,
+                "R2.9 WindRainSimulation.Reset clears state cleanly");
+        }
     }
 }

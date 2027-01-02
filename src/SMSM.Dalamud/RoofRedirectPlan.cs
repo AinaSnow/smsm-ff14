@@ -17,8 +17,10 @@ public static class RoofRedirectPlan
     public const int MinNativeSize = 128;
     public const int MaxNativeSize = 512;
     public const int MaxCaptureSize = 2048;
-    /// <summary>r18.6: float target keeps the producer's logit-encoded height at full precision (no 8-bit ~0.35 m steps).</summary>
-    public const string HiResFormatName = "R16G16B16A16_FLOAT";
+    /// <summary>r18.7: 16-bit UNORM keeps full 16-bit precision in [0,1] with hardware clamp and halves VRAM vs RGBA16F.</summary>
+    public const string HiResFormatName = "R16G16_UNORM";
+    /// <summary>DXGI_FORMAT_R16G16_UNORM = 35.</summary>
+    public const int HiResDxgiFormat = 35;
 
     public static bool ShouldRedirect(
         bool enabled,
@@ -103,6 +105,14 @@ public static class RoofRedirectPlan
     /// <summary>Accepted roof-map capture sizes for the studio pipeline (native 256 and redirected 2048).</summary>
     public static bool IsAcceptableRoofCaptureSize(int width, int height)
         => width >= MinNativeSize && width <= MaxCaptureSize && width == height;
+
+    /// <summary>
+    /// Accepted roof SRV width/format pairs for RainTrial signature matching: native 256x256 B8G8R8A8_UNORM (87)
+    /// or redirected 2048x2048 R16G16_UNORM (35) / R16G16B16A16_FLOAT (10) / R16G16B16A16_UNORM (11).
+    /// </summary>
+    public static bool IsAcceptableTrialRoof(int width, int format)
+        => (width == 256 && format == 87) ||
+           (width == HiResSize && (format == HiResDxgiFormat || format == 10 || format == 11));
 }
 
 /// <summary>

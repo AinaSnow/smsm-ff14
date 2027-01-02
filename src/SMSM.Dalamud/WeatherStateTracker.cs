@@ -109,10 +109,25 @@ public sealed class WeatherStateTracker
     /// <summary>r17 Weather-aware solar transmittance [0..1] for 3D God Rays (0 in rain/snow/storms, smooth transition on weather change).</summary>
     public float LiveGodRayWeatherFactor { get; private set; } = 1.0f;
 
+    /// <summary>r18 Unified world-space rain trajectory slope (dx/dy, dz/dy) from native VS0 b3 + gusts.</summary>
+    public Vector2 LiveRainTiltXZ => _windSim.RainTiltXZ;
+
+    /// <summary>r18 Coherent multi-band gust envelope [0..1].</summary>
+    public float LiveGustPulse => _windSim.GustPulse;
+
+    /// <summary>True when wind direction is currently driven by live FF14 native weather.shpk VS0 b3.</summary>
+    public bool UsingNativeWind => _windSim.UsingNativeWind;
+
+    /// <summary>Latest normalized 3D trajectory vector decoded from weather.shpk VS0 b3.</summary>
+    public Vector3 LastNativeTrajectoryDir => _windSim.LastNativeTrajectoryDir;
+
+    private readonly WindRainSimulation _windSim = new();
     private bool _hasInitialGodRayWeather;
     private double _weatherClock;
 
-    public void Update(byte weatherId, float dt)
+    public void Update(byte weatherId, float dt) => Update(weatherId, dt, default, false);
+
+    public void Update(byte weatherId, float dt, in NativeRainGeometrySample nativeSample, bool nativeFresh)
     {
         CurrentWeatherId = weatherId;
         IsRaining = WeatherClassifier.IsRainWeather(weatherId);
@@ -140,15 +155,15 @@ public sealed class WeatherStateTracker
             ? Math.Min(targetPrecip, LiveRainPrecipitation + precipStep)
             : Math.Max(targetPrecip, LiveRainPrecipitation - precipStep);
 
-        // r18 Dynamic rain cadence & gusting wind vector (FPS-independent smooth filtering).
+        // r18 Dynamic rain cadence & unified wind field (native VS0 b3 when fresh + coherent gust turbulence).
         var dynamicTarget = WindRainPreview.At(weatherId, _weatherClock);
         var dynRainTarget = Math.Clamp(dynamicTarget.Rain, 0f, 1f);
         var dynRainStep = Math.Clamp(clampedDt * (dynRainTarget > LiveDynamicRainIntensity ? 0.50f : 0.72f), 0f, 0.15f);
         LiveDynamicRainIntensity = LiveDynamicRainIntensity < dynRainTarget
             ? Math.Min(dynRainTarget, LiveDynamicRainIntensity + dynRainStep)
             : Math.Max(dynRainTarget, LiveDynamicRainIntensity - dynRainStep);
-        var windAlpha = 1f - MathF.Exp(-clampedDt * 1.4f);
-        LiveWindXZ = Vector2.Lerp(LiveWindXZ, dynamicTarget.WindXZ, windAlpha);
+        _windSim.Update(weatherId, clampedDt, in nativeSample, nativeFresh);
+        LiveWindXZ = _windSim.GustWindXZ;
 
         // Runoff follows the storm with a lag. A dry roof cannot discharge a full tank.
         if (IsRaining)
@@ -195,6 +210,7 @@ public sealed class WeatherStateTracker
         LiveEaveDrainage = 0f;
         LiveDynamicRainIntensity = 0f;
         LiveWindXZ = Vector2.Zero;
+        _windSim.Reset();
         LiveRainWetness = 0f;
         LiveSnowCoverage = 0f;
         LiveGodRayWeatherFactor = 1.0f;

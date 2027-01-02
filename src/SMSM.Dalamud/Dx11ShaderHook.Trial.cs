@@ -14,7 +14,10 @@ public sealed unsafe partial class Dx11ShaderHook
     private ID3D11BlendState* _rainDofMasked;
     internal bool RainPairReady => _rainPair != null;
     internal bool IsRainPsPointer(ID3D11PixelShader* ps) =>
-        _rainPair is { } pair && ps != null && ((nint)ps == pair.Ps || (pair.PsDof != 0 && (nint)ps == pair.PsDof));
+        ps != null && (
+            (_rainPair is { } pair && ((nint)ps == pair.Ps || (pair.PsDof != 0 && (nint)ps == pair.PsDof))) ||
+            (_slotsByHash.TryGetValue(WeatherRainPs0Hash, out var s0) && (nint)s0.ReplacementShader == (nint)ps) ||
+            (_slotsByHash.TryGetValue(WeatherRainPs1Hash, out var s1) && (nint)s1.ReplacementShader == (nint)ps));
     internal void SetRainPair(nint ps, nint vs, nint psDof = 0)
     {
         _rainPair = ps != 0 && vs != 0 ? new RainPair(ps, vs, psDof) : null;
@@ -48,19 +51,27 @@ public sealed unsafe partial class Dx11ShaderHook
                     Interlocked.Increment(ref trial.Matched);
                     if (trial.CanHide(Environment.TickCount64) && Ssgi.HasRoofMap && Ssgi.RoofMissedFrames <= 1)
                     {
-                        ctx->OMGetBlendState(&original, factors, &samples);
-                        ID3D11BlendState* replacement = null;
-                        bool ready = original != null && (isDofPs
-                            ? PrepareRainDofBlend(original, out replacement)
-                            : PrepareRainBlend(original, out replacement));
-                        if (ready && replacement != null && Ssgi.Trial == trial &&
-                            !_shuttingDown && !_bypassAll && _rainPair == pair && trial.CanHide(Environment.TickCount64))
+                        if (IsWeatherRainTakeoverLoaded)
                         {
-                            restore = true;
-                            ctx->OMSetBlendState(replacement, factors, samples);
+                            // Shader-level PS0/PS1 takeover discards native rain via IniParams[4].y; no OMSetBlendState needed.
                             Interlocked.Increment(ref trial.Masked);
                         }
-                        else Interlocked.Increment(ref trial.Rejected);
+                        else
+                        {
+                            ctx->OMGetBlendState(&original, factors, &samples);
+                            ID3D11BlendState* replacement = null;
+                            bool ready = original != null && (isDofPs
+                                ? PrepareRainDofBlend(original, out replacement)
+                                : PrepareRainBlend(original, out replacement));
+                            if (ready && replacement != null && Ssgi.Trial == trial &&
+                                !_shuttingDown && !_bypassAll && _rainPair == pair && trial.CanHide(Environment.TickCount64))
+                            {
+                                restore = true;
+                                ctx->OMSetBlendState(replacement, factors, samples);
+                                Interlocked.Increment(ref trial.Masked);
+                            }
+                            else Interlocked.Increment(ref trial.Rejected);
+                        }
                     }
                 }
             }
@@ -79,7 +90,7 @@ public sealed unsafe partial class Dx11ShaderHook
         }
     }
 
-    private static bool CheckRainPair(ID3D11DeviceContext* ctx, RainPair pair, out bool isDofPs)
+    private bool CheckRainPair(ID3D11DeviceContext* ctx, RainPair pair, out bool isDofPs)
     {
         isDofPs = false;
         ID3D11PixelShader* ps = null;
@@ -90,9 +101,12 @@ public sealed unsafe partial class Dx11ShaderHook
             ctx->VSGetShader(&vs, null, null);
             if ((nint)vs != pair.Vs || ps == null)
                 return false;
-            if ((nint)ps == pair.Ps)
+            var psPtr = (nint)ps;
+            if (psPtr == pair.Ps ||
+                (_slotsByHash.TryGetValue(WeatherRainPs0Hash, out var s0) && (nint)s0.ReplacementShader == psPtr))
                 return true;
-            if (pair.PsDof != 0 && (nint)ps == pair.PsDof)
+            if ((pair.PsDof != 0 && psPtr == pair.PsDof) ||
+                (_slotsByHash.TryGetValue(WeatherRainPs1Hash, out var s1) && (nint)s1.ReplacementShader == psPtr))
             {
                 isDofPs = true;
                 return true;

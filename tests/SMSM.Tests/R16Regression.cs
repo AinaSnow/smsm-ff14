@@ -588,9 +588,11 @@ internal static class R16Regression
         VerifyComputeShader(assert, Path.Combine(shaderDir, "roof_temporal.bin"), "roof_temporal.bin",
             expectedBindings: ["b0=", "b1=", "b2=", "b3=RoofMatrixCb", "b4=RoofMatParamCb", "t0=", "t1=RoofMapTex", "t2=PrevRoofTex", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "studio_fx_compute.bin"), "studio_fx_compute.bin",
-            expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "b6=WorldRoofParams", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "t6=", "t7=FroxelTex", "t8=RoofMapTex", "t9=DepthWithWaterTex", "t10=StabilizedRoofTex", "t11=EaveAtlas", "t12=WorldRoofHeightTex", "t13=WorldRoofFrameTex", "u0="]);
+            expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "t0=", "t1=", "t2=", "t3=", "t4=", "t5=ShaderTypeTable", "t6=", "t7=FroxelTex", "t8=RoofMapTex", "t9=DepthWithWaterTex", "t10=StabilizedRoofTex", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "eave_anchors.bin"), "eave_anchors.bin",
-            expectedBindings: ["b0=", "b1=", "b3=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "t8=RoofMapTex", "t11=EaveAtlas", "u0=OutScene"]);
+            expectedBindings: ["b0=", "b1=", "b2=", "b3=RoofMatrixCb", "b4=RoofMatParamCb", "t0=RoofMapTex", "t1=EaveAtlas", "u0=OutEaveAtlas"]);
+        VerifyComputeShader(assert, Path.Combine(shaderDir, "weather_rain_compute.bin"), "weather_rain_compute.bin",
+            expectedBindings: ["b0=", "b1=", "b2=", "b4=RoofMatrixCb", "b5=RoofMatParamCb", "b6=WorldRoofParams", "t0=", "t1=", "t2=", "t3=", "t4=ShaderTypeTable", "t5=RoofMapTex", "t6=EaveAtlas", "t7=WorldRoofHeightTex", "t8=WorldRoofFrameTex", "u0="]);
         VerifyComputeShader(assert, Path.Combine(shaderDir, "world_roof_compute.bin"), "world_roof_compute.bin",
             expectedBindings: ["b0=", "b1=WorldRoofParams", "b2=", "t0=", "t1=", "t2=", "u0=OutHeight", "u1=OutFrame"]);
     }

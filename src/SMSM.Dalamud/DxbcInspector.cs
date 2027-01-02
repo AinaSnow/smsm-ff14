@@ -41,6 +41,8 @@ public static class DxbcInspector
         new(0x00f2b6068017c6c6UL, "00f2b6068017c6c6", "00f2b6068017c6c6-ps_replace.bin", "GPose 景深散景", "dof"),
         new(0x8b384acd7a03c836UL, "8b384acd7a03c836", "8b384acd7a03c836-ps.bin", "太阳法线细节阴影 (标准)", "shadows"),
         new(0xe9f57e0834b642f5UL, "e9f57e0834b642f5", "e9f57e0834b642f5-ps.bin", "太阳法线细节阴影 (高光)", "shadows"),
+        new(0x572601c84b1b517fUL, "572601c84b1b517f", "572601c84b1b517f-ps_replace.bin", "原生雨丝接管 (标准 PS0)", "weather_rain"),
+        new(0xb1b9156e8b1607b6UL, "b1b9156e8b1607b6", "b1b9156e8b1607b6-ps_replace.bin", "原生雨丝接管 (景深 PS1)", "weather_rain"),
     ];
 
     /// <summary>

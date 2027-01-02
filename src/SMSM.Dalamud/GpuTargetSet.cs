@@ -82,6 +82,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private ID3D11Device* _device;
 
     private GpuRenderTarget _studio;
+    private GpuRenderTarget _weatherRain;
     private GpuRenderTarget _eaveRead, _eaveWrite;
     // r18.6: 384x384 cells x 0.18 m = 69.12 m ring (half = 34.56 m >= 32 m eave range). Mirrors EaveAnchorPlan.Side / EAVE_SIDE.
     public const uint EaveSide = 384;
@@ -149,6 +150,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     private ID3D11ShaderResourceView* _froxelSrv;
 
     public ref readonly GpuRenderTarget Studio => ref _studio;
+    public ref readonly GpuRenderTarget WeatherRain => ref _weatherRain;
     public ref readonly GpuRenderTarget Dof => ref _dof;
     public ref readonly GpuRenderTarget DofSmooth => ref _dofSmooth;
     public ref readonly GpuRenderTarget SsgiRaw => ref _ssgiRaw;
@@ -228,6 +230,8 @@ internal sealed unsafe class GpuTargetSet : IDisposable
     }
 
     public bool EnsureStudio(uint width, uint height) => _device != null && _studio.Ensure(_device, width, height);
+    public bool EnsureWeatherRain(uint width, uint height) => _device != null && _weatherRain.Ensure(_device, width, height);
+    public void ReleaseWeatherRain() => _weatherRain.Release();
     public bool EnsureBloom(uint width, uint height) => _device != null && _bloom.Ensure(_device, width, height);
     public bool EnsureSsr(uint width, uint height) => _device != null && _ssr.Ensure(_device, width, height);
 
@@ -821,6 +825,7 @@ internal sealed unsafe class GpuTargetSet : IDisposable
         _dof.Release();
         _dofSmooth.Release();
         ReleaseEaves();
+        ReleaseWeatherRain();
         _studio.Release();
         _bloom.Release();
         _ssr.Release();

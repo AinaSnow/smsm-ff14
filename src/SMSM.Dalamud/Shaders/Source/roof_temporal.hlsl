@@ -5,6 +5,8 @@
 //      under FXAA/no-TAA) with strict linear-distance disocclusion rejection.
 // Output RGBA16F: r = stabilized roofOpen [0..1], g = edgeFade [0..1], b = linearDist (meters), a = valid (0 or 1).
 
+#include "RoofCommon.hlsli"
+
 cbuffer RoofTemporalParams : register(b0)
 {
     float2 InvHalfRes;
@@ -123,11 +125,10 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, float3 wpWarp, out boo
     int2 maxTex = int2(rw, rh) - 1;
 
     float2 chW = RoofMatParam[3].xy;
-    bool useWeights = (dot(chW, chW) > 1e-4);
-    // Gentle world-space organic domain warp (±0.9 RoofMap texels, ~11cm) locked to world XZ
+    // Resolution-independent organic domain warp (~20 cm in RoofUV space, constant across 256 & 2048 targets).
     float2 driftWarp = float2(
         ValueNoise2W(wpWarp.xz * 1.15 + float2(3.7, 9.1)) - 0.5,
-        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / size);
+        ValueNoise2W(wpWarp.xz * 1.15 + float2(17.3, 5.4)) - 0.5) * (0.90 / 256.0);
 
     // All 12 half-texel Oct12 taps share the same fractional texel offset f = frac(pos),
     // collapsing 48 bilinear taps into 21 unique discrete RoofMapTex.Load calls (4 corners have 0 weight).
@@ -154,9 +155,7 @@ float SampleFf14RoofOpenPcfWithEdge(float3 viewPosOffset, float3 wpWarp, out boo
             float w = lerp(lerp(K[i], K[j], f.x),
                            lerp(K[(i + 20) % 25], K[(j + 20) % 25], f.x), f.y);
             int2 q = clamp(anchor + int2(x - 2, y - 2), int2(0, 0), maxTex);
-            float2 rawR = clamp(RoofMapTex.Load(int3(q, 0)).xy, 1e-4, 0.9999);
-            float2 decR = 0.5 - log2(1.0 / rawR - 1.0) * 0.069315;
-            float roofH = useWeights ? dot(chW, decR) : decR.x;
+            float roofH = Ff14DecodeRoofLogit(RoofMapTex.Load(int3(q, 0)).xy, chW);
             openSum += w * smoothstep(-0.007, 0.009, roofH - rCoord.z);
         }
     }

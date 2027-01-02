@@ -13,7 +13,7 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
     public Vector4 Row1; // x1=LegacyD2Enable, y1=Blades(0/5/6/8), z1=RotationRad, w1=RadiusScale
     public Vector4 Row2; // x2=HighlightBoost, y2=CatsEye, z2=RimBubble, w2=ChromaticAberration
     public Vector4 Row3; // x3=SsgiEnable, y3=GiBlend, z3=AoBlend, w3=SsgiDebugMode(0/1/2)
-    public Vector4 Row4; // x4=ComputeCinemaDofEnable
+    public Vector4 Row4; // x4=ComputeCinemaDofEnable, y4=NativeRainSuppress (0=native fail-safe, 1=full takeover discard)
     public Vector4 Row5; // x5=NormalShadow, y5=NormalShadowDiag
     public Vector4 Row6; // x6=Sharpen(0..3), y6=Bokeh(0..2), z6=BokehDiag
     public Vector4 Row7; // x7=TonePreset(0/1), y7=CompareLabel, z7=Dither, w7=Radial
@@ -37,7 +37,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
         byte weatherId = 1,
         float liveEaveDrainage = 0f,
         float liveDynamicRain = 0f,
-        Vector2 liveWindXZ = default)
+        Vector2 liveWindXZ = default,
+        Vector2 liveRainTiltXZ = default,
+        float liveGustPulse = 0f)
     {
         shouldBypassAll = !config.Enabled;
 
@@ -194,10 +196,13 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 ? Math.Clamp(config.RainCurtainStrength, 0f, 1.5f) * activePrecip * Math.Clamp(liveDynamicRain, 0f, 1f)
                 : 0f,
             EaveWindXZ = liveWindXZ,
+            RainTiltXZ = liveRainTiltXZ,
+            GustPulse = Math.Clamp(liveGustPulse, 0f, 1f),
             LayerRain = liveDynamicRain,
             EaveStreamRatio = Math.Clamp(Math.Max(config.SsrManualWetness,
                 activePrecip * (0.65f * liveDynamicRain + 0.35f * liveEaveDrainage)), 0f, 1f),
             WorldRoofEnabled = active && config.WorldRoofEnabled && !dutyReduceHeavyFx,
+            NativeRainTakeover = active && config.NativeRainTakeoverEnabled && !dutyReduceHeavyFx,
         };
 
         bloomCompute = new BloomSettings
@@ -299,7 +304,9 @@ public struct IniParamsBuffer : IEquatable<IniParamsBuffer>
                 (float)(config.SsgiDebugMode is 4 or 11 or 12 or 13 ? 4 : Math.Clamp(config.SsgiDebugMode, 0, 10))),
             Row4 = new Vector4(
                 dofCompute.Enabled ? 1f : 0f,
-                0f,
+                (active && !dutyReduceHeavyFx && config.NativeRainTakeoverEnabled && studioCompute.RainCurtain > 0.005f)
+                    ? Math.Clamp(studioCompute.RainCurtain / 0.35f, 0f, 1f)
+                    : 0f,
                 0f,
                 0f),
             Row5 = new Vector4(

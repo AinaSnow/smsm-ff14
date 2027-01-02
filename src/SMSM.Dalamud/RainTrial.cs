@@ -44,13 +44,13 @@ internal sealed class RainTrial(RainTrialMode mode, int weather, long start)
     internal static bool CountMatches(uint count) => count is >= 1200 and <= 2000 && (count & 1) == 0;
     internal static bool Matches(RainDrawProbe.State s) =>
         s is { Vs: 0, Topology: 2, RtMask: 1, Rt0: 10, Rt1: 0, Dsv: 45, WriteMask: 15,
-            Blend: 1, Src: 5, Dst: 6, Independent: 0, DepthWrite: 0, Stencil: 0,
-            RoofWidth: 256, RoofFormat: 87 };
+            Blend: 1, Src: 5, Dst: 6, Independent: 0, DepthWrite: 0, Stencil: 0 } &&
+        RoofRedirectPlan.IsAcceptableTrialRoof(s.RoofWidth, s.RoofFormat);
     // PS1 variant active when FF14 native Depth-of-Field is enabled (o0 = HDR color, o1 = DoF CoC, RoofMap at t1).
     internal static bool MatchesDof(RainDrawProbe.State s) =>
         s is { Vs: 0, Topology: 2, RtMask: 3, Rt0: 10, Dsv: 45, WriteMask: 15,
-            Blend: 1, Src: 5, Dst: 6, DepthWrite: 0, Stencil: 0,
-            RoofWidth: 256, RoofFormat: 87 } && s.Rt1 > 0;
+            Blend: 1, Src: 5, Dst: 6, DepthWrite: 0, Stencil: 0 } &&
+        s.Rt1 > 0 && RoofRedirectPlan.IsAcceptableTrialRoof(s.RoofWidth, s.RoofFormat);
     internal void Apply(ref StudioAtmoSettings cfg, long now = 0)
     {
         var savedEaveAmt = cfg.EaveDripAmount;

@@ -379,7 +379,7 @@ public sealed unsafe class ResourceShaderScanner
             }
             if (roofPsCount > 0 || roofVsCount > 0)
                 _log.Information($"[SMSM] Registered r16 native 3D Roof Map observer (weather.shpk: ps={roofPsCount}, vs={roofVsCount})");
-            return;
+            // Fall through so DxbcInspector.ExtractPixelShaders also matches PS0/PS1 takeover replacement slots.
         }
 
         // Record unique deferred-lighting pixel shader candidate pointers (inventory only; counted separately from replacement matches).

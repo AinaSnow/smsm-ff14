@@ -9,8 +9,8 @@ namespace SMSM.Dalamud;
 /// r18 Route A: native roof-map high-resolution redirect.
 /// The game's roof map is a 256x256 B8G8R8A8_UNORM target cleared to white every rainy frame and written
 /// by four producer draws (river / water / bg / terrain shpk, viewport 256x256, ONE+ONE/MIN blend).
-/// When enabled, a self-built 2048x2048 R16G16B16A16_FLOAT target is bound in place of the native roof RTV0
-/// for those producer draws (float keeps the logit-encoded height at full precision instead of 8-bit steps),
+/// When enabled, a self-built 2048x2048 R16G16_UNORM target is bound in place of the native roof RTV0
+/// for those producer draws (16-bit UNORM keeps full 16-bit logit height precision with hardware [0,1] clamping),
 /// the producer viewport/scissor is scaled 8x, the per-frame native clear is
 /// mirrored onto the high-resolution target, and the native roof SRV is swapped to the 2048 SRV for
 /// consumers (weather.shpk rain sampling and the studio roof-map capture). The native 256x256 target keeps
@@ -77,7 +77,7 @@ public sealed unsafe partial class Dx11ShaderHook
                 Height = RoofRedirectPlan.HiResSize,
                 MipLevels = 1,
                 ArraySize = 1,
-                Format = DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT,
+                Format = DXGI_FORMAT.DXGI_FORMAT_R16G16_UNORM,
                 SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
                 Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
                 BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_RENDER_TARGET | D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE),

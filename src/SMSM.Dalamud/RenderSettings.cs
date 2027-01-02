@@ -115,20 +115,23 @@ public struct StudioAtmoSettings
     public float SnowAccumulationAmount;
     public float SnowSparkleIntensity;
 
-    // r18 Experimental 3D World-Locked Eave Rain Curtains & Falling Droplets
+    // r18 Experimental 3D World-Locked Eave Rain Curtains & Falling Droplets + Wind Field
     public float EaveDripAmount;
     public bool EaveDripDebug;
     public Vector2 EaveWindXZ;
+    public Vector2 RainTiltXZ;
+    public float GustPulse;
     public float EaveStreamRatio;
     public float RainHaze, RainCurtain;
     public float LayerRain, LayerTime;
     public Vector2 LayerOffset;
     public bool WorldRoofEnabled; // r18.5 self-built 2048x2048 world-anchored occlusion map (refines RainExposure)
+    public bool NativeRainTakeover;
 
     public readonly bool NeedsPreWaterDepth =>
         DebugViewMode == 3 || SnowAccumulationAmount > 0.005f;
 
-    public readonly bool AnyActive =>
+    public readonly bool AnyStudioCoreActive =>
         (FillEnabled && FillIntensity > 0.001f) ||
         (RimEnabled && RimIntensity > 0.001f) ||
         (FogEnabled && FogDensity > 0.001f) ||
@@ -136,15 +139,20 @@ public struct StudioAtmoSettings
         (ContactShadowEnabled && ContactShadowIntensity > 0.001f) ||
         (SsssEnabled && SsssIntensity > 0.001f) ||
         (ObjectMotionBlurEnabled && ObjectMotionBlurStrength > 0.001f) ||
-        LensRainAmount > 0.005f ||
         SnowAccumulationAmount > 0.005f ||
-        RainHaze > 0.005f || RainCurtain > 0.005f ||
-        WorldRoofEnabled ||
-        EaveDripAmount > 0.005f ||
-        EaveDripDebug ||
         LocalMaskEnabled ||
         DebugViewMode != 0 ||
         RigLight0ColInt.W > 0.001f || RigLight1ColInt.W > 0.001f || RigLight2ColInt.W > 0.001f;
+
+    public readonly bool AnyWeatherRainActive =>
+        LensRainAmount > 0.005f ||
+        RainHaze > 0.005f ||
+        RainCurtain > 0.005f ||
+        WorldRoofEnabled ||
+        EaveDripAmount > 0.005f ||
+        EaveDripDebug;
+
+    public readonly bool AnyActive => AnyStudioCoreActive || AnyWeatherRainActive;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -216,4 +224,5 @@ public readonly record struct GpuTimingSnapshot(
     double BloomMs,
     double TotalMs,
     double FroxelMs = 0,
-    double SsrMs = 0);
+    double SsrMs = 0,
+    double WeatherMs = 0);

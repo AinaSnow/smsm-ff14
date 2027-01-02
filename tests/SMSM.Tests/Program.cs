@@ -179,12 +179,50 @@ Console.WriteLine("\n=== S03: DxbcInspector Layout Signature Verification Tests 
     Assert(!DxbcInspector.IsLayoutCompatibleForFallback(noReflection, toneLayout, out var rRef),
         $"Candidate without DXBC reflection is REJECTED ({rRef})");
 
-    // Verify all 4 ShCd replacement binaries parse cleanly
-    foreach (var file in new[] { "782e995758bf001d-ps_replace.bin", "91f970e6bbe57d99-ps_replace.bin", "00f2b6068017c6c6-ps_replace.bin" })
+    // Verify all ShCd + weather.shpk PS0/PS1 replacement binaries parse cleanly and match vanilla game-slot ABI.
+    foreach (var file in new[] { "782e995758bf001d-ps_replace.bin", "91f970e6bbe57d99-ps_replace.bin", "00f2b6068017c6c6-ps_replace.bin",
+                                 "572601c84b1b517f-ps_replace.bin", "b1b9156e8b1607b6-ps_replace.bin" })
     {
         var ok = DxbcInspector.TryInspectLayout(File.ReadAllBytes(Path.Combine(shaderDir, file)), out var lay);
         Assert(ok && lay.HasReflection && DxbcInspector.IsLayoutCompatibleForFallback(lay, lay, out _),
             $"Bundled replacement {file} passes self-layout inspection");
+    }
+
+    // Verify weather.shpk PS0 (572601c84b1b517f) and PS1 (b1b9156e8b1607b6) exact ABI against vanilla slots (without t120).
+    {
+        var ok0 = DxbcInspector.TryInspectLayout(File.ReadAllBytes(Path.Combine(shaderDir, "572601c84b1b517f-ps_replace.bin")), out var ps0Lay);
+        var vanillaPs0 = new DxbcLayoutSignature(
+            HasReflection: true,
+            ConstantBuffers: ps0Lay.ConstantBuffers.Where(c => c.BindPoint < DxbcInspector.GameMaxCbSlot).ToList(),
+            Textures: ps0Lay.Textures.Where(t => t.BindPoint < DxbcInspector.GameMaxSrvSlot).ToList(),
+            Samplers: ps0Lay.Samplers.Where(s => s.BindPoint < DxbcInspector.GameMaxSamplerSlot).ToList(),
+            Inputs: ps0Lay.Inputs,
+            Outputs: ps0Lay.Outputs);
+        Assert(ok0 && ps0Lay.Outputs.Count == 1 &&
+            ps0Lay.ConstantBuffers.Any(c => c.BindPoint == 0 && c.ByteSize == 64) &&
+            ps0Lay.ConstantBuffers.Any(c => c.BindPoint == 1 && c.ByteSize == 64) &&
+            ps0Lay.Textures.Any(t => t.BindPoint == 0) &&
+            ps0Lay.Textures.Any(t => t.BindPoint == 120) &&
+            DxbcInspector.IsLayoutCompatibleForFallback(vanillaPs0, ps0Lay, out _),
+            "weather.shpk PS0 replacement matches native b0(64B)/b1(64B)/t0/s0/o0 + t120 IniParams");
+
+        var ok1 = DxbcInspector.TryInspectLayout(File.ReadAllBytes(Path.Combine(shaderDir, "b1b9156e8b1607b6-ps_replace.bin")), out var ps1Lay);
+        var vanillaPs1 = new DxbcLayoutSignature(
+            HasReflection: true,
+            ConstantBuffers: ps1Lay.ConstantBuffers.Where(c => c.BindPoint < DxbcInspector.GameMaxCbSlot).ToList(),
+            Textures: ps1Lay.Textures.Where(t => t.BindPoint < DxbcInspector.GameMaxSrvSlot).ToList(),
+            Samplers: ps1Lay.Samplers.Where(s => s.BindPoint < DxbcInspector.GameMaxSamplerSlot).ToList(),
+            Inputs: ps1Lay.Inputs,
+            Outputs: ps1Lay.Outputs);
+        Assert(ok1 && ps1Lay.Outputs.Count == 2 &&
+            ps1Lay.ConstantBuffers.Any(c => c.BindPoint == 0 && c.ByteSize == 64) &&
+            ps1Lay.ConstantBuffers.Any(c => c.BindPoint == 1 && c.ByteSize == 16) &&
+            ps1Lay.ConstantBuffers.Any(c => c.BindPoint == 2 && c.ByteSize == 64) &&
+            ps1Lay.Textures.Any(t => t.BindPoint == 0) &&
+            ps1Lay.Textures.Any(t => t.BindPoint == 1) &&
+            ps1Lay.Textures.Any(t => t.BindPoint == 120) &&
+            DxbcInspector.IsLayoutCompatibleForFallback(vanillaPs1, ps1Lay, out _),
+            "weather.shpk PS1 replacement matches native b0(64B)/b1(16B)/b2(64B)/t0/t1/s0/s1/o0+o1 + t120 IniParams");
     }
 }
 

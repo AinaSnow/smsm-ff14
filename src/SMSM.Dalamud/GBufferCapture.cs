@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text;
 using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
 
 namespace SMSM.Dalamud;
 
@@ -36,6 +38,15 @@ internal sealed unsafe class GBufferCapture : IDisposable
     private ID3D11ShaderResourceView* _roofMapSrv;
     private ID3D11Buffer* _roofMatrixSnapshotCb;
     private ID3D11Buffer* _roofMatParamSnapshotCb;
+    // r18 Phase 2: 3-slot non-stalling staging ring for reading weather.shpk VS0 b3 (g_GeometryParam, 64B).
+    private const int GeomStagingRingSize = 3;
+    private readonly ID3D11Buffer*[] _geomStagingRing = new ID3D11Buffer*[GeomStagingRingSize];
+    private readonly bool[] _geomStagingPending = new bool[GeomStagingRingSize];
+    private int _geomStagingIndex;
+    private long _lastGeomCopyTimestamp;
+    private readonly object _nativeWindLock = new();
+    private NativeRainGeometrySample _latestNativeWind;
+    private long _latestNativeWindTimestamp;
     private ID3D11Texture2D* _preWaterDepthTex;
     private ID3D11ShaderResourceView* _preWaterDepthSrv;
     private uint _preWaterW;
@@ -356,6 +367,24 @@ internal sealed unsafe class GBufferCapture : IDisposable
         _preWaterTexFmt = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN;
     }
 
+    public bool TryGetFreshNativeWindSample(out NativeRainGeometrySample sample)
+    {
+        lock (_nativeWindLock)
+        {
+            if (_latestNativeWind.Valid && _latestNativeWindTimestamp != 0)
+            {
+                var ageSec = (Stopwatch.GetTimestamp() - _latestNativeWindTimestamp) / (double)Stopwatch.Frequency;
+                if (ageSec >= 0.0 && ageSec <= WindRainSimulation.NativeFreshTimeoutSeconds)
+                {
+                    sample = _latestNativeWind;
+                    return true;
+                }
+            }
+            sample = default;
+            return false;
+        }
+    }
+
     public void TryCaptureRoofMap(ID3D11DeviceContext* context, uint roofSrvSlot, uint matCbSlot, uint vsRoofMatrixSlot)
     {
         if (_device == null)
@@ -411,6 +440,10 @@ internal sealed unsafe class GBufferCapture : IDisposable
             _lastValidRoofCaptureRank = rank;
             _roofMissedFrames = 0;
             RoofMapInfo = $"{rw}x{rh} {rFmt.ToString().Replace("DXGI_FORMAT_", "")} [weather.shpk t{roofSrvSlot}/cb{vsRoofMatrixSlot} {RoofTemporalTracker.FormatRank(rank)}]";
+
+            // VS0 uniquely binds RoofMatrix at b2 and g_GeometryParam (64B wind/trajectory basis) at b3.
+            if (vsRoofMatrixSlot == 2)
+                TrySampleNativeWindGeometryCb(context);
         }
         finally
         {
@@ -448,11 +481,125 @@ internal sealed unsafe class GBufferCapture : IDisposable
         return true;
     }
 
+    private bool EnsureGeomStagingRing()
+    {
+        if (_geomStagingRing[0] != null)
+            return true;
+        if (_device == null)
+            return false;
+
+        var desc = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = 64,
+            Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
+            BindFlags = 0,
+            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
+            MiscFlags = 0,
+        };
+        for (var i = 0; i < GeomStagingRingSize; i++)
+        {
+            ID3D11Buffer* buf = null;
+            if (_device->CreateBuffer(&desc, null, &buf).FAILED || buf == null)
+            {
+                ReleaseGeomStagingRing();
+                return false;
+            }
+            _geomStagingRing[i] = buf;
+            _geomStagingPending[i] = false;
+        }
+        return true;
+    }
+
+    private void TrySampleNativeWindGeometryCb(ID3D11DeviceContext* context)
+    {
+        var nowTs = Stopwatch.GetTimestamp();
+        if (_lastGeomCopyTimestamp != 0 && (nowTs - _lastGeomCopyTimestamp) * 15 < Stopwatch.Frequency)
+            return;
+
+        if (!EnsureGeomStagingRing())
+            return;
+
+        // 1. Non-stalling read of the oldest ring slot (zero GPU pipeline stall).
+        var readIdx = (_geomStagingIndex + 1) % GeomStagingRingSize;
+        if (_geomStagingPending[readIdx] && _geomStagingRing[readIdx] != null)
+        {
+            D3D11_MAPPED_SUBRESOURCE mapped;
+            var hr = context->Map(
+                (ID3D11Resource*)_geomStagingRing[readIdx],
+                0,
+                D3D11_MAP.D3D11_MAP_READ,
+                (uint)D3D11_MAP_FLAG.D3D11_MAP_FLAG_DO_NOT_WAIT,
+                &mapped);
+            if (hr == S.S_OK && mapped.pData != null)
+            {
+                try
+                {
+                    var span = new ReadOnlySpan<float>(mapped.pData, 16);
+                    if (WindRainSimulation.TryDecodeGeometryParam(span, out var decoded))
+                    {
+                        lock (_nativeWindLock)
+                        {
+                            _latestNativeWind = decoded;
+                            _latestNativeWindTimestamp = nowTs;
+                        }
+                    }
+                }
+                finally
+                {
+                    context->Unmap((ID3D11Resource*)_geomStagingRing[readIdx], 0);
+                    _geomStagingPending[readIdx] = false;
+                }
+            }
+        }
+
+        // 2. Copy current VS0 b3 (g_GeometryParam, 64B) into the write slot.
+        ID3D11Buffer* geomCb = null;
+        context->VSGetConstantBuffers(3, 1, &geomCb);
+        if (geomCb == null)
+            return;
+        try
+        {
+            D3D11_BUFFER_DESC desc;
+            geomCb->GetDesc(&desc);
+            if (desc.ByteWidth != 64)
+                return;
+            context->CopyResource((ID3D11Resource*)_geomStagingRing[_geomStagingIndex], (ID3D11Resource*)geomCb);
+            _geomStagingPending[_geomStagingIndex] = true;
+            _geomStagingIndex = (_geomStagingIndex + 1) % GeomStagingRingSize;
+            _lastGeomCopyTimestamp = nowTs;
+        }
+        finally
+        {
+            geomCb->Release();
+        }
+    }
+
+    private void ReleaseGeomStagingRing()
+    {
+        for (var i = 0; i < GeomStagingRingSize; i++)
+        {
+            if (_geomStagingRing[i] != null)
+            {
+                _geomStagingRing[i]->Release();
+                _geomStagingRing[i] = null;
+            }
+            _geomStagingPending[i] = false;
+        }
+        _geomStagingIndex = 0;
+        _lastGeomCopyTimestamp = 0;
+        lock (_nativeWindLock)
+        {
+            _latestNativeWind = default;
+            _latestNativeWindTimestamp = 0;
+        }
+    }
+
     private void ReleaseRoofResources()
     {
         if (_roofMapSrv != null) { _roofMapSrv->Release(); _roofMapSrv = null; }
         if (_roofMatrixSnapshotCb != null) { _roofMatrixSnapshotCb->Release(); _roofMatrixSnapshotCb = null; }
         if (_roofMatParamSnapshotCb != null) { _roofMatParamSnapshotCb->Release(); _roofMatParamSnapshotCb = null; }
+        ReleaseGeomStagingRing();
     }
 
     public void InvalidateRoofMap()

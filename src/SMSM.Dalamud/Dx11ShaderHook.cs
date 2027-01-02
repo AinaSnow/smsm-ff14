@@ -162,17 +162,26 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
     private volatile bool _shuttingDown;
     private int _activeCallbacks;
 
+    public const ulong WeatherRainPs0Hash = 0x572601c84b1b517fUL;
+    public const ulong WeatherRainPs1Hash = 0xb1b9156e8b1607b6UL;
+
     public bool IsInitialized { get; private set; }
     public string StatusMessage { get; private set; } = "未初始化";
     public IReadOnlyCollection<ShaderRuntimeSlot> Slots => _slotsByHash.Values;
     public int MatchedPointerCount => _pointerMap.Count;
     public int RegisteredLightingCandidateCount => _gbufferTriggerPointers.Count;
+    public bool IsWeatherRainTakeoverLoaded =>
+        _slotsByHash.TryGetValue(WeatherRainPs0Hash, out var ps0) &&
+        ps0.ReplacementShader != null &&
+        ps0.LastOriginalPointer != 0;
+    public float LastFlushedNativeRainSuppress { get; private set; }
+    public void MarkIniParamsDirty() => _paramsDirty = true;
 
     public Dx11ShaderHook(IPluginLog log, IGameInteropProvider interop)
     {
         _log = log;
         _interop = interop;
-        Ssgi = new SsgiPipeline(log);
+        Ssgi = new SsgiPipeline(log, MarkIniParamsDirty);
 
         foreach (var spec in DxbcInspector.R11Shaders)
             _slotsByHash[spec.TargetHash] = new ShaderRuntimeSlot(spec);
@@ -481,6 +490,10 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
 
                 slot.ReplacementShader = ps;
                 _replacementMap[(nint)ps] = slot;
+                if (slot.Spec.TargetHash == WeatherRainPs0Hash)
+                    RegisterWeatherRoofPixelShader((nint)ps, roofSrvSlot: 0, matCbSlot: 1, index: 0);
+                else if (slot.Spec.TargetHash == WeatherRainPs1Hash)
+                    RegisterWeatherRoofPixelShader((nint)ps, roofSrvSlot: 1, matCbSlot: 2, index: 1);
                 count++;
             }
         }
@@ -691,6 +704,10 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
                 if (_slotsByHash.ContainsKey(hash))
                 {
                     TryRegisterOriginalShader(hash, (nint)(*ppPixelShader), "CreatePixelShader");
+                    if (hash == WeatherRainPs0Hash)
+                        RegisterWeatherRoofPixelShader((nint)(*ppPixelShader), roofSrvSlot: 0, matCbSlot: 1, index: 0);
+                    else if (hash == WeatherRainPs1Hash)
+                        RegisterWeatherRoofPixelShader((nint)(*ppPixelShader), roofSrvSlot: 1, matCbSlot: 2, index: 1);
                 }
             }
             return hr;
@@ -998,6 +1015,23 @@ public sealed unsafe partial class Dx11ShaderHook : IDisposable
             snapshot = _pendingParams;
             _paramsDirty = false;
         }
+
+        // Render-thread safety gate for weather.shpk PS0/PS1 takeover (Row4.Y = NativeRainSuppress).
+        // Guarantees zero empty-rain frames when RoofMap is unpaired or when a diagnostic Trial is running.
+        if (Ssgi.Trial is { } activeTrial && activeTrial.Alive(Environment.TickCount64))
+        {
+            snapshot.Row4.Y = activeTrial.Mode switch
+            {
+                RainTrialMode.Native => 0f,
+                RainTrialMode.Hidden => 1f,
+                _ => Ssgi.CanSuppressNativeRainNow ? 1f : 0f,
+            };
+        }
+        else if (!Ssgi.CanSuppressNativeRainNow)
+        {
+            snapshot.Row4.Y = 0f;
+        }
+        LastFlushedNativeRainSuppress = snapshot.Row4.Y;
 
         D3D11_MAPPED_SUBRESOURCE mapped;
         var hr = context->Map((ID3D11Resource*)_iniParamsTex, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped);
